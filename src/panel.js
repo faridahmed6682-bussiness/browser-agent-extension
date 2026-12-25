@@ -6865,9 +6865,114 @@ if (typeof globalThis !== 'undefined') {
   function stopDevicePolling() {
     if (cwState.pollTimer) { clearInterval(cwState.pollTimer); cwState.pollTimer = null; }
   }
+
+  var HY = globalThis.BrowserAgentHybrid || null;
+  var hybridFiles = [];
+  function hybridStatus(t) { var el = $('hybrid-status'); if (el) el.textContent = t; }
+  function mountHybrid() {
+    if (!HY) return;
+    var sel = $('hybrid-builder');
+    if (sel && !sel.options.length) {
+      HY.BUILDERS.forEach(function (b) {
+        var o = document.createElement('option');
+        o.value = b.id; o.textContent = b.name + ' — ' + b.free;
+        sel.appendChild(o);
+      });
+    }
+    function syncBuilder() {
+      var b = HY.builderById(sel ? sel.value : 'aistudio');
+      var note = $('hybrid-builder-note');
+      if (note) note.textContent = b.exportMode + '। ' + b.note + '।';
+      var open = $('hybrid-open'); if (open) open.href = b.url;
+    }
+    if (sel) sel.addEventListener('change', syncBuilder);
+    syncBuilder();
+    var promptBtn = $('hybrid-prompt-btn');
+    if (promptBtn) promptBtn.addEventListener('click', async function () {
+      var goal = ($('hybrid-goal') || {}).value || '';
+      var clean = (typeof Logic !== 'undefined' && Logic.redactSensitiveText) ? Logic.redactSensitiveText(goal) : goal;
+      var prompt = HY.buildBuilderPrompt(clean);
+      if (!prompt) { hybridStatus('আগে বাংলায় ওয়েবসাইটের বর্ণনা লিখুন।'); return; }
+      var out = $('hybrid-prompt'); if (out) out.value = prompt;
+      try { await navigator.clipboard.writeText(prompt); hybridStatus('✓ Prompt কপি হয়েছে। Builder খুলে নিজে paste করে পাঠান।'); }
+      catch (e) { hybridStatus('Prompt তৈরি। নিচের বাক্স থেকে কপি করে builder-এ নিজে পাঠান।'); }
+    });
+    var zipInput = $('hybrid-zip');
+    if (zipInput) zipInput.addEventListener('change', async function () {
+      hybridFiles = [];
+      var pushBtn = $('hybrid-push-btn'); if (pushBtn) pushBtn.disabled = true;
+      var file = zipInput.files && zipInput.files[0];
+      if (!file) return;
+      try {
+        if (file.size > HY.MAX_ZIP_BYTES) throw new Error('ZIP ২০MB-এর বেশি।');
+        var buf = new Uint8Array(await file.arrayBuffer());
+        var entries = HY.parseZipCentralDirectory(buf);
+        var check = HY.validateEntries(entries);
+        if (!check.ok) throw new Error('ZIP-এ ঝুঁকিপূর্ণ ফাইল: ' + check.errors.slice(0, 3).join(', '));
+        var skipped = [], actualTotal = 0;
+        var paths = HY.stripCommonRoot(check.accepted.map(function (e) { return e.path; }));
+        for (var i = 0; i < check.accepted.length; i++) {
+          var e = check.accepted[i], path = paths[i];
+          if (!HY.isTextPath(path)) { skipped.push(path); continue; }
+          var range = HY.entryDataRange(buf, e);
+          var raw = buf.subarray(range.start, range.end);
+          var text;
+          if (e.method === 0) text = new TextDecoder().decode(raw);
+          else if (e.method === 8 && typeof DecompressionStream !== 'undefined') {
+            var stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+            var reader = stream.getReader(), chunks = [], got = 0;
+            for (;;) { var part = await reader.read(); if (part.done) break; got += part.value.length;
+              if (got > 2 * 1024 * 1024) { try { await reader.cancel(); } catch (e2) {} throw new Error('ফাইল খুললে ২MB-এর বেশি: ' + path); }
+              chunks.push(part.value); }
+            var merged = new Uint8Array(got), off = 0;
+            chunks.forEach(function (c) { merged.set(c, off); off += c.length; });
+            text = new TextDecoder().decode(merged);
+          } else { skipped.push(path); continue; }
+          if (text.length > 2 * 1024 * 1024) throw new Error('ফাইল ২MB-এর বেশি: ' + path);
+          actualTotal += text.length;
+          if (actualTotal > 50 * 1024 * 1024) throw new Error('সব ফাইল মিলিয়ে ৫০MB-এর বেশি।');
+          if (HY.scanForSecrets(text)) throw new Error('গোপন key-এর মতো লেখা পাওয়া গেছে: ' + path + ' — push বন্ধ।');
+          hybridFiles.push({ path: path, content: text });
+        }
+        var list = $('hybrid-files');
+        if (list) {
+          list.textContent = '';
+          hybridFiles.slice(0, 50).forEach(function (f) {
+            var li = document.createElement('li'); li.textContent = f.path; list.appendChild(li);
+          });
+        }
+        hybridStatus('✓ ' + hybridFiles.length + 'টি text ফাইল import হয়েছে' + (skipped.length ? ' — ⚠️ ' + skipped.length + 'টি ফাইল (ছবি/font/অন্য) বাদ গেছে: ' + skipped.slice(0,3).join(', ') : '') + '। Repo/branch বেছে push করুন।');
+        if (pushBtn && hybridFiles.length) pushBtn.disabled = false;
+      } catch (err) { hybridStatus('Import হয়নি: ' + (err && err.message ? err.message : err)); }
+    });
+    var pushBtn2 = $('hybrid-push-btn');
+    if (pushBtn2) pushBtn2.addEventListener('click', async function () {
+      var repo = ($('gh-repo') || {}).value || cwState.repo;
+      var branch = ($('gh-branch') || {}).value || cwState.branch || 'main';
+      if (!repo) { hybridStatus('আগে উপরে GitHub repo বেছে নিন।'); return; }
+      if (!window.confirm(hybridFiles.length + 'টি ফাইল ' + repo + ' (' + branch + ')-এ push করবেন?')) return;
+      pushBtn2.disabled = true;
+      var done = 0;
+      for (var i = 0; i < hybridFiles.length; i++) {
+        var f = hybridFiles[i];
+        var enc = f.path.split('/').map(encodeURIComponent).join('/');
+        var cur = await sendBg({ type: 'github-api', method: 'GET', path: '/repos/' + repo + '/contents/' + enc + '?ref=' + encodeURIComponent(branch) });
+        var payload = { message: 'Import website from external builder: ' + f.path, content: GH.encodeUtf8Base64(f.content), branch: branch };
+        if (cur.ok && cur.data && cur.data.sha) payload.sha = cur.data.sha;
+        var res = await sendBg({ type: 'github-api', method: 'PUT', path: '/repos/' + repo + '/contents/' + enc, body: payload });
+        if (!res.ok) { hybridStatus('Push থেমেছে ' + f.path + '-এ (' + done + '/' + hybridFiles.length + ' হয়েছে)। কারণ: ' + (res.status || res.error || 'অজানা')); pushBtn2.disabled = false; return; }
+        done++;
+        hybridStatus('Push চলছে… ' + done + '/' + hybridFiles.length);
+      }
+      hybridStatus('✓ Push শেষ: ' + done + ' ফাইল ' + repo + ' (' + branch + ')। এখন Actions/deploy দেখুন; fix লাগলে কোডিং মোডে বলুন।');
+      log('✓ Hybrid import push শেষ: ' + repo, 'done');
+    });
+  }
+
   function ensureCodingWorkspaceMounted() {
     if (cwState.mounted) return;
     cwState.mounted = true;
+    mountHybrid();
     var host = $('cm-editor-host');
     if (host && Ed) {
       cwState.editor = Ed.mountCodeEditor(host, {
@@ -7074,7 +7179,7 @@ if (typeof globalThis !== 'undefined') {
       var card = $('diff-approval-card');
       if (!pending) return;
       saveCheckpoint('কমিটের আগের অবস্থা');
-      if (pending.repo && (pending.repo !== cwState.repo || pending.branch !== cwState.branch)) { log('Repo/branch বদলে গেছে — diff আবার দেখে অনুমোদন করুন।', 'err'); cwState.pendingDiff = null; if (card) card.hidden = true; return; }
+      if (cwState.connected && cwState.repo && ((pending.repo || '') !== cwState.repo || (pending.branch || '') !== (cwState.branch || ''))) { log('Repo/branch বদলে গেছে — diff আবার দেখে অনুমোদন করুন।', 'err'); cwState.pendingDiff = null; if (card) card.hidden = true; return; }
       if (cwState.connected && cwState.repo && GH && pending.path) {
         var msgIn = $('gh-commit-msg');
         var built = GH.buildCommitPayload({

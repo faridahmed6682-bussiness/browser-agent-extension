@@ -327,3 +327,6 @@ asset names always agree).
 - First release: Chrome side panel + Firefox sidebar/Android tab,
   Bengali UI, numbered badges, visible cursor, safety pause-resume,
   confirmation cards, per-site Allow/Ask/Block, multi-lane failover.
+
+## Hybrid website builder
+- Website mode: Bengali request -> builder prompt (AI Studio/Bolt/Lovable/v0), user submits in own account, official ZIP import with safety checks, push to selected GitHub repo/branch, then own coding agent for fixes.

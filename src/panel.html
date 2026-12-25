@@ -115,6 +115,26 @@
           </div>
         </div>
 
+        <div class="cw-card" id="hybrid-card">
+          <div class="live-head"><h2 class="cw-title">🏗️ বাইরের বিল্ডার দিয়ে ওয়েবসাইট</h2></div>
+          <p class="hint">বাংলায় বলুন → prompt তৈরি হবে → নিজের account-এ builder site-এ নিজে পাঠান (login/CAPTCHA/payment নিজে) → ZIP download বা GitHub sync → এখানে ZIP import করে নিজের repo-তে push → fix লাগলে নিজের coding agent।</p>
+          <select id="hybrid-builder" aria-label="বিল্ডার বেছে নিন"></select>
+          <p id="hybrid-builder-note" class="hint"></p>
+          <textarea id="hybrid-goal" rows="3" placeholder="যেমন: আমার মুদি দোকানের ওয়েবসাইট বানাও, পণ্য আর অর্ডারসহ" aria-label="ওয়েবসাইটের বর্ণনা বাংলায়"></textarea>
+          <div class="row cw-row">
+            <button id="hybrid-prompt-btn" type="button" class="btn-secondary">Prompt বানিয়ে কপি করুন</button>
+            <a id="hybrid-open" href="https://aistudio.google.com/apps" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-compact cw-link">Builder খুলুন</a>
+          </div>
+          <textarea id="hybrid-prompt" rows="4" readonly placeholder="তৈরি prompt এখানে আসবে" aria-label="তৈরি prompt"></textarea>
+          <label class="field-label" for="hybrid-zip">Builder থেকে download করা ZIP import করুন</label>
+          <input id="hybrid-zip" type="file" accept=".zip,application/zip">
+          <p id="hybrid-status" class="hint" role="status"></p>
+          <ul id="hybrid-files" class="checkpoint-list"></ul>
+          <div class="row cw-row">
+            <button id="hybrid-push-btn" type="button" class="btn-primary" disabled>বেছে নেওয়া repo/branch-এ push করুন</button>
+          </div>
+        </div>
+
         <div class="cw-card cw-workbench">
           <div class="cw-tree-pane">
             <input id="file-tree-filter" type="search" placeholder="ফাইল খুঁজুন…" aria-label="ফাইল খুঁজুন">
@@ -343,6 +363,7 @@
 <script src="nexus-client.js"></script>
 <script src="github-client.js"></script>
 <script src="editor.js"></script>
+<script src="hybrid-builder.js"></script>
 <script src="panel.js"></script>
 </body>
 </html>
