@@ -58,8 +58,8 @@ var Logic = (function () {
   function digitSeqSrc(secretSplit) {
     var bracketSep = '\\]\\s*\\[|\\)\\s*\\(';
     var sep = secretSplit
-      ? '(?:[ .\\/\\-_:|,]|\\u00A0|\\u202F|\\u2009|\\u200B|\\u200C|\\u200D|\\uFEFF|\\u2060|' + bracketSep + ')'
-      : '(?:[ .\\/\\-]|\\u00A0|\\u202F|\\u2009|\\u200B|\\u200C|\\u200D|\\uFEFF|\\u2060|' + bracketSep + ')';
+      ? '(?:[ .\\/\\-_:|,;~*#+=]|\\u2013|\\u2014|\\u00A0|\\u202F|\\u2009|\\u200B|\\u200C|\\u200D|\\uFEFF|\\u2060|' + bracketSep + ')'
+      : '(?:[ .\\/\\-]|\\u2013|\\u2014|\\u00A0|\\u202F|\\u2009|\\u200B|\\u200C|\\u200D|\\uFEFF|\\u2060|' + bracketSep + ')';
     return '\\+?[\\[(]?' + DIGIT_UNIT_SRC + '(?:' + sep + '?' + DIGIT_UNIT_SRC + ')*[\\])]?';
   }
   /* opts.secretContext: also hide short 4-5 digit codes (a PIN/OTP shown
@@ -74,7 +74,7 @@ var Logic = (function () {
       });
   }
 
-  var SECRET_WORD_SRC = '(?:otp|one[- ]?time|passcode|password|passphrase|passwd|\\bpwd\\b|verification|verify[- ]?(?:code|number|no\\.?|pin)|recovery code|api[ _-]?(?:key|token)|access token|\\btoken\\b|\\bcode\\b|\\bpin\\b|mpin|cvv|cvc|কোড|পাসওয়ার্ড|গোপন|পিন|টোকেন)';
+  var SECRET_WORD_SRC = '(?:otp|one[- ]?time|passcode|password|passphrase|passwd|\\bpwd\\b|verification|verify[- ]?(?:(?:your|the)[- ]?)?(?:code|number|no\\.?|pin)|recovery(?: code)?|api[ _-]?(?:key|token)|access token|\\btoken\\b|\\bcode\\b|\\bpin\\b|mpin|cvv|cvc|কোড|পাসওয়ার্ড|গোপন|পিন|টোকেন)';
   var SECRET_CONTEXT_RE = new RegExp(SECRET_WORD_SRC, 'i');
 
   /* Free text (goal, history, typed text, title): 6+ digit runs always;
@@ -91,7 +91,7 @@ var Logic = (function () {
     t = t.replace(/\b(?:sk|gsk|ghp|gho|ghu|ghs|ghr|github_pat|AIza|xox[baprs]|AKIA|ASIA)[A-Za-z0-9_-]{8,}\b/g, '[গোপন]');
     /* "password: X" / "pwd=X" / 'token: "two words"' — quoted
      * values are taken whole, not just their first word. */
-    t = t.replace(/\b(api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd|passcode|passphrase|pin|otp|verify[ _-]?(?:code|number))\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|(\S+))/gi,
+    t = t.replace(/\b(api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd|passcode|passphrase|pin|mpin|otp|verification(?:[ _-]?(?:code|number|pin))?|verify[ _-]?(?:(?:your|the)[ _-]?)?(?:code|number|pin)|recovery(?:[ _-]?code)?|one[ _-]?time(?:[ _-]?(?:code|password|pin))?)\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|(\S+))/gi,
       function (m, word) { return word + '=[গোপন]'; });
     /* Stated in words: "my password is X", "password is: X",
      * "password is - X", "pwd/passwd is X", "PIN is abcd" — the
@@ -104,17 +104,30 @@ var Logic = (function () {
       was: 1, has: 1, have: 1, must: 1, should: 1, cannot: 1, can: 1,
       will: 1, expired: 1, changed: 1, reset: 1, same: 1, different: 1,
       weak: 1, strong: 1, hidden: 1, visible: 1, set: 1, saved: 1 };
-    t = t.replace(/\b(password|passphrase|passcode|passwd|pwd|pin|mpin|otp|token|api[ _-]?(?:key|token)|access[ _-]?token|secret|verification code|verify[ _-]?(?:code|number)|recovery code)\s+(?:is|was)\b\s*[:\-–—=]?\s*(?:"([^"]+)"|'([^']+)'|(\S+))/gi,
+    t = t.replace(/\b(password|passphrase|passcode|passwd|pwd|pin|mpin|otp|token|api[ _-]?(?:key|token)|access[ _-]?token|secret|verification(?: code| number)?|verify[ _-]?(?:(?:your|the)[ _-]?)?(?:code|number)|recovery(?: code)?|one[ _-]?time(?: code)?)\s+(?:is|was)\b\s*(?:->|::|[:\-–—=>]+)?\s*(?:"([^"]+)"|'([^']+)'|(\S+))/gi,
       function (m, word, dq, sq, bare) {
         var v = dq || sq || bare || '';
         var clean = v.replace(/[.,;!?]+$/, '').toLowerCase();
         if (!dq && !sq && statedStop[clean]) return m;
         return word + ' [গোপন]';
       });
+    /* Dash-stated secret: "password - X", "pwd - X", "token - X",
+     * "api key - X", "verification - X", "recovery - X" (em/en
+     * dash too). A space must touch the dash, so the compound
+     * "password-protected" survives; stopwords keep ordinary
+     * sentences ("password - required") intact. */
+    t = t.replace(/\b(password|pwd|passwd|token|otp|secret|api[ _-]?(?:key|token)|access[ _-]?token|passcode|passphrase|pin|mpin|verification(?: code| number)?|recovery(?: code)?|verify[ _-]?(?:(?:your|the)[ _-]?)?(?:code|number))(\s+[-–—]\s*|\s*[-–—]\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/gi,
+      function (m, word, dash, dq, sq, bare) {
+        var v = dq || sq || bare || '';
+        var clean = v.replace(/[.,;!?]+$/, '').toLowerCase();
+        if (!dq && !sq && (statedStop[clean] || clean === 'protected' ||
+            clean === 'reset' || clean === 'change' || clean === 'manager')) return m;
+        return word + ' [গোপন]';
+      });
     /* Bengali stated secret, with or without হলো/হচ্ছে/is and with
      * colon/dash punctuation: "পাসওয়ার্ড হলো X", "পাসওয়ার্ড: X",
      * "টোকেন: X", "পিন - X". */
-    t = t.replace(/(পাসওয়ার্ড|পিন|কোড|টোকেন|গোপন কোড)\s*(?:(?:হলো|হচ্ছে)\s*[:\-–—=]?\s*|is\b\s*[:\-–—=]?\s*|[:：=]\s*|[-–—]\s*)(?:"([^"]+)"|'([^']+)'|(\S+))/g,
+    t = t.replace(/(পাসওয়ার্ড|পিন|কোড|টোকেন|গোপন কোড|গোপন)\s*(?:(?:হলো|হচ্ছে)\s*(?:->|::|[:\-–—=>]+)?\s*|is\b\s*(?:->|::|[:\-–—=>]+)?\s*|[:：=]\s*|[-–—]\s*)(?:"([^"]+)"|'([^']+)'|(\S+))/g,
       function (m, word) { return word + ' [গোপন]'; });
     t = t.replace(/\b[A-Za-z0-9_-]{40,}\b/g, function (m) {
       return /[A-Za-z]/.test(m) && /[0-9]/.test(m) ? '[গোপন]' : m;
@@ -241,6 +254,11 @@ var Logic = (function () {
      * share a 60-char label prefix, or the same label in different
      * forms, must not share a fingerprint. */
     var form = parts.formContext || {};
+    var labelledForm = (parts.labelledControl || {}).formContext || {};
+    var classHash = function (v) {
+      return hashString(String(v || '').toLowerCase().split(/\s+/)
+        .filter(Boolean).sort().join(' '));
+    };
     /* Form action contributes an identity HASH of the unredacted value
      * (two forms differing only in action query must not collide; the
      * raw action itself is never in the fingerprint). Row/ancestor
@@ -255,6 +273,11 @@ var Logic = (function () {
       /* formtarget/target decide which window the submit opens;
        * a change to _blank is a different gated action. */
       parts.formTargetAttr || '', parts.targetAttr || '',
+      /* The form's own target (_blank vs _self) decides the window
+       * a submit opens; classification class tokens (delete-btn vs
+       * next-btn) are identity too. */
+      form.target || '', classHash(parts.className),
+      hashString(cleanText(parts.contextText || '', 1000)),
       /* The default submitter decides where type+Enter goes; if it
        * (or its formaction) changes, the gated destination changed. */
       hashString(form.defaultSubmitAction || ''),
@@ -277,6 +300,11 @@ var Logic = (function () {
       (parts.labelledControl || {}).formTargetAttr || '',
       (parts.labelledControl || {}).targetAttr || '',
       (parts.labelledControl || {}).formTarget || '',
+      classHash((parts.labelledControl || {}).className),
+      hashString(cleanText((parts.labelledControl || {}).contextText || '', 1000)),
+      labelledForm.id || '', labelledForm.name || '',
+      cleanText(labelledForm.label || '').toLowerCase(),
+      hashString(labelledForm.action || ''), labelledForm.target || '',
       /* Select options are identity: same value, different option
        * set is not the control the snapshot showed. optionsHash
        * (content.js) covers ALL options, past the 20 shown. */
@@ -300,13 +328,13 @@ var Logic = (function () {
 
   /* ---------- safety classification ---------- */
 
-  var SECRET_LABEL_RE = /(password|passphrase|passcode|one[- ]?time|otp|verification (?:code|number|no\.?|pin)|verify[- ]?(?:code|number|no\.?|pin)|security code|auth code|recovery code|backup code|api[ _-]?(?:key|token)|access token|auth token|\btoken\b|\bpin\b|mpin|tfa|2fa|cvv|cvc|card number|cardnumber|credit card|debit card|expiry|expiration|valid thru|পাসওয়ার্ড|যাচাইকরণ কোড|কার্ড নম্বর|কার্ডের নম্বর|গোপন কোড|গোপন নম্বর|ওটিপি|কোড দিন|পিন দিন|কোডটি দিন|পিনটি দিন|পিন|টোকেন)/i;
+  var SECRET_LABEL_RE = /(password|passphrase|passcode|one[- ]?time|otp|verification (?:code|number|no\.?|pin)|verify[- ]?(?:(?:your|the)[- ]?)?(?:code|number|no\.?|pin)|security code|auth code|recovery code|backup code|api[ _-]?(?:key|token)|access token|auth token|\btoken\b|\bpin\b|mpin|tfa|2fa|cvv|cvc|card number|cardnumber|credit card|debit card|expiry|expiration|valid thru|পাসওয়ার্ড|যাচাইকরণ কোড|কার্ড নম্বর|কার্ডের নম্বর|গোপন কোড|গোপন নম্বর|ওটিপি|কোড দিন|পিন দিন|কোডটি দিন|পিনটি দিন|পিন|টোকেন)/i;
   var CAPTCHA_RE = /(recaptcha|hcaptcha|turnstile|captcha|g-recaptcha|h-captcha|cf-turnstile|challenges\.cloudflare\.com)/i;
   /* "I'm not a robot" / "Verify you are human" / "I am human"
    * checkboxes, and identifier forms (notRobot, robot-check,
    * robotCheck, isHuman, human-check) matched against label,
    * aria, context and identWords(id/name/class) alike. */
-  var ROBOT_RE = /(i'?m not a robot|not a robot|notrobot|robot[- ]?check|verify (?:that )?you(?:'re| are) (?:a )?human|prove (?:that )?you(?:'re| are) (?:a )?human|i(?:'m| am) (?:a )?human|\bis human\b|ishuman|human[- ]?check|human verification|আমি রোবট নই|রোবট নই|আমি মানুষ|মানুষ কিনা যাচাই)/i;
+  var ROBOT_RE = /(i'?m not (?:a )?robot|not (?:a )?robot|not[-_ ]?robot|robot[-_ ]?check|(?:confirm|verify|prove) (?:that )?you(?:'re| are) (?:a )?human|are you (?:a )?human|verify[-_ ]?human|human[-_ ]?verify|i(?:'m| am) (?:a )?human|\bis human\b|ishuman|human[-_ ]?check|human verification|আমি রোবট (?:নই|না)|রোবট (?:নই|না)|আমি মানুষ|মানুষ কিনা যাচাই)/i;
   var PAYMENT_RE = /(checkout|payment|pay now|card number|পেমেন্ট|কার্ড নম্বর|কার্ডের নম্বর)/i;
 
   /* Split an identifier into words: userPassword / user_password /
@@ -324,8 +352,8 @@ var Logic = (function () {
     return String(v == null ? '' : v).toLowerCase().replace(/[^a-z0-9]/g, '');
   }
 
-  var SECRET_IDENT_RE = /\b(pass|password|passwd|pwd|passphrase|passcode|otp|totp|mfa|2fa|tfa|one time|verification|verification number|verify code|verify number|verify pin|code verify|number verify|pin|mpin|cvv|cvc|card number|cc number|cc csc|secret|auth token|access token|api key|api token|token|recovery code|backup code|auth code|security code|tfa code|expiry|expiration)\b/;
-  var SECRET_COMPACT_RE = /(password|passphrase|passcode|cardnumber|ccnum|ccnumber|authcode|securitycode|tfacode|verificationcode|verificationnumber|verifycode|verifynumber|verifypin|codeverify|numberverify|onetimecode|apikey|apitoken|accesstoken|authtoken|recoverycode|backupcode|mpin)/;
+  var SECRET_IDENT_RE = /\b(pass|password|passwd|pwd|passphrase|passcode|otp|totp|mfa|2fa|tfa|one time|verification|verification number|verify code|verify number|verify pin|verify your code|verify the code|verify your number|verify the number|code verify|number verify|pin|mpin|cvv|cvc|card number|cc number|cc csc|secret|auth token|access token|api key|api token|token|recovery code|backup code|auth code|security code|tfa code|expiry|expiration)\b/;
+  var SECRET_COMPACT_RE = /(password|passphrase|passcode|cardnumber|ccnum|ccnumber|authcode|securitycode|tfacode|verificationcode|verificationnumber|verifycode|verifynumber|verifypin|verifyyourcode|verifythecode|verifyyournumber|verifythenumber|codeverify|numberverify|onetimecode|apikey|apitoken|accesstoken|authtoken|recoverycode|backupcode|mpin)/;
   var CODE_LABEL_RE = /(^|\s)(code|কোড)(\s|$)/i;
   var NON_SECRET_CODE_RE = /(coupon|promo|voucher|discount|referral|postal|zip|country|dial|area|কুপন|প্রোমো|ছাড়)/i;
 
@@ -356,6 +384,13 @@ var Logic = (function () {
       el.placeholder || '', el.contextText || ''].join(' ');
     var formText = identWords([form.id, form.name, form.label, form.action].join(' '));
     var formCompact = identCompact([form.id, form.name, form.action].join(' '));
+    /* Bare "verify" as the whole name/id, a class token, or the
+     * whole aria/placeholder/label is a verification field. */
+    if (identCompact(el.name) === 'verify' || identCompact(el.id) === 'verify') return true;
+    if (String(el.className || '').toLowerCase().split(/[^a-z0-9]+/)
+        .indexOf('verify') !== -1) return true;
+    if (/^\s*verify\s*[:：]?\s*$/i.test(String(el.ariaLabel || '')) ||
+        /^\s*verify\s*[:：]?\s*$/i.test(String(el.placeholder || ''))) return true;
     if (SECRET_IDENT_RE.test(ident)) return true;
     if (SECRET_COMPACT_RE.test(compact)) return true;
     if (/^(pass|pwd|pin|otp|mpin|token)$/.test(compact)) return true;
@@ -451,7 +486,9 @@ var Logic = (function () {
       var robotText = [el.labelFull || el.label || '', el.ariaLabel || '',
         el.contextText || '', el.id || '', el.name || '', el.className || '',
         identWords([el.id, el.name, el.className].join(' ')),
-        labelledRobot.label || '', labelledRobot.id || '',
+        labelledRobot.labelFull || labelledRobot.label || '',
+        labelledRobot.ariaLabel || '', labelledRobot.contextText || '',
+        labelledRobot.id || '',
         labelledRobot.name || '', labelledRobot.className || '',
         identWords([labelledRobot.id, labelledRobot.name,
           labelledRobot.className].join(' '))].join(' ');
@@ -536,7 +573,27 @@ var Logic = (function () {
     var t = labelTextOf(el) + ' ' + (labelled ? labelTextOf(labelled) : '');
     if (AUTH_RE.test(t) || AUTH_RE.test(identTextOf(el)) ||
         (labelled && AUTH_RE.test(identTextOf(labelled)))) return true;
-    return AUTH_BN.some(function (w) { return t.indexOf(w) !== -1; });
+    if (AUTH_BN.some(function (w) { return t.indexOf(w) !== -1; })) return true;
+    /* A button-like control (or a label firing one) inside an
+     * OTP / verification / login form is an auth action even with
+     * an innocent "Continue" label; a plain field in that form is
+     * not. The labelled control's OWN form counts, not only the
+     * label's (the label may sit outside the form). */
+    var btnLike = function (x) {
+      if (!x) return false;
+      var tg = String(x.tag || '').toLowerCase();
+      var ty = String(x.type || '').toLowerCase();
+      return tg === 'button' || ty === 'submit' || ty === 'image' ||
+        (tg === 'input' && ty === 'button');
+    };
+    if (btnLike(el) || btnLike(labelled)) {
+      var forms = [el.formContext || {}, (labelled || {}).formContext || {}];
+      var ftext = forms.map(function (f) {
+        return identWords([f.id, f.name, f.label, f.action].join(' '));
+      }).join(' ') + ' ' + identWords((labelled || {}).formAction || '');
+      if (/\b(otp|one time|verification|verify|login|log in|sign in|signin|auth|mpin)\b/.test(ftext)) return true;
+    }
+    return false;
   }
   var CONSEQUENTIAL_BN = ['পাঠান', 'পাঠিয়ে দিন', 'পোস্ট করুন', 'মুছুন', 'মুছে ফেলুন', 'কিনুন', 'অর্ডার',
     'পেমেন্ট', 'প্রকাশ করুন', 'শেয়ার করুন', 'সাবস্ক্রাইব', 'আনসাবস্ক্রাইব', 'নিশ্চিত করুন', 'সাবমিট করুন',
@@ -615,6 +672,23 @@ var Logic = (function () {
     try { return new URL(raw, 'https://placeholder.invalid/').pathname; }
     catch (e) { return raw.split('#')[0].split('?')[0]; }
   }
+  /* ?action=pay / ?action=delete (and kin) on an innocent path is
+   * still the consequential action: gate click + navigate alike. */
+  function hasSensitiveActionQuery(dest) {
+    var u;
+    try { u = new URL(String(dest || ''), 'https://placeholder.invalid/'); }
+    catch (e) { return false; }
+    var values = u.searchParams.getAll('action');
+    for (var i = 0; i < values.length; i++) {
+      var tokens = String(values[i]).toLowerCase().split(/[-_\s]+/).filter(Boolean);
+      var compact = tokens.join('');
+      if (/(paynow|deleteaccount|closeaccount|cancelsubscription|cancelorder|sendmoney|buynow|placeorder)/.test(compact)) return true;
+      if (tokens.some(function (t) {
+        return /^(pay|payment|checkout|purchase|buy|delete|remove|cancel|transfer|withdraw|subscribe|unsubscribe|deactivate|donate)$/.test(t);
+      })) return true;
+    }
+    return false;
+  }
 
   /* Actual destinations — the gate must judge where the action
    * really goes, not a neighbouring control's destination:
@@ -643,7 +717,8 @@ var Logic = (function () {
       if (labelledType === 'submit' || labelledType === 'image') {
         if (labelled.hasFormActionAttr) return labelled.formActionAttr || '';
         if (labelled.formActionAttr) return labelled.formActionAttr;
-        return labelled.formAction || form.action || el.formAction || '';
+        return labelled.formAction || (labelled.formContext || {}).action ||
+          form.action || el.formAction || '';
       }
       if (labelled.hasFormActionAttr || labelled.formActionAttr) {
         return labelled.formActionAttr || '';
@@ -693,8 +768,10 @@ var Logic = (function () {
     var type = String(el.type || '').toLowerCase();
     var form = el.formContext || {};
     var dest = destOverride != null ? destOverride : clickDestination(el);
+    var labelledForm = labelled.formContext || {};
     var formText = identWords([form.id, form.name, form.label,
-      form.action, labelled.formAction, dest].join(' '));
+      form.action, labelled.formAction, labelledForm.id, labelledForm.name,
+      labelledForm.label, labelledForm.action, dest].join(' '));
     var labelledType = String(labelled.type || '').toLowerCase() ||
       (String(labelled.tag || '').toLowerCase() === 'button' ? 'submit' : '');
     var submitLike = type === 'submit' || type === 'image' ||
@@ -706,6 +783,8 @@ var Logic = (function () {
     }
     if (/(checkout|payment|purchase|buy|order|delete|remove|unsubscribe|transfer|subscribe|withdraw|donate|send money|cancel)/.test(formText)) return true;
     if (isSensitiveActionPath(pathOfDest(el.href || dest))) return true;
+    if (hasSensitiveActionQuery(dest) || hasSensitiveActionQuery(el.href) ||
+        hasSensitiveActionQuery(labelled.href)) return true;
     var href = String(el.href || labelled.href || '').toLowerCase();
     if (/(checkout|\/pay\b|\/payment\b|purchase|buy-now|send-money|cancel-subscription|cancel-order|place-order|orders?\/confirm|\/subscribe\b|\/transfer\b|delete|remove|unsubscribe|deactivate|withdraw)/.test(href)) return true;
     return false;
@@ -720,13 +799,26 @@ var Logic = (function () {
     if (isPaymentOrDeleteLabel(labelled)) return true;
     if (PAYMENT_DELETE_RE.test(identTextOf(labelled))) return true;
     var form = el.formContext || {};
+    var labelledForm = labelled.formContext || {};
     var dest = destOverride != null ? destOverride : clickDestination(el);
     /* dest is the ACTUAL destination (own/labelled formaction ||
      * form action): a safe formaction must not inherit payment/
-     * delete from the form action it overrides. */
-    var formText = identWords([form.id, form.name, form.label, dest].join(' '));
+     * delete from the form action it overrides. But a type=button
+     * control has no destination of its own: sitting in a payment
+     * form (its own, or the labelled control's) is the signal, so
+     * the form action counts as context when nothing overrides it. */
+    var formActionCtx = (!dest && !el.hasFormActionAttr &&
+        !labelled.hasFormActionAttr)
+      ? [form.action, labelledForm.action, labelled.formAction, el.formAction].join(' ')
+      : '';
+    var formText = identWords([form.id, form.name, form.label,
+      labelledForm.id, labelledForm.name, labelledForm.label,
+      formActionCtx, dest].join(' '));
     if (/(checkout|payment|purchase|buy|order|delete|remove|unsubscribe|withdraw|donate|send money|cancel)/.test(formText)) return true;
     if (isSensitiveActionPath(pathOfDest(dest || el.href || labelled.href))) return true;
+    if (hasSensitiveActionQuery(dest) || hasSensitiveActionQuery(el.href) ||
+        hasSensitiveActionQuery(labelled.href) ||
+        hasSensitiveActionQuery(formActionCtx)) return true;
     return /(checkout|payment|purchase|buy-now|send-money|cancel-subscription|cancel-order|orders?\/confirm|delete|remove|unsubscribe|withdraw)/.test(
       (String(el.href || '') + ' ' + String(labelled.href || '') + ' ' + dest).toLowerCase());
   }
@@ -772,7 +864,9 @@ var Logic = (function () {
     if (isPrivateHost(u.hostname) && u.origin !== opts.origin) {
       return { confirm: true, reason: 'private-host' };
     }
-    if (isSensitiveActionPath(u.pathname)) return { confirm: true, reason: 'sensitive-path' };
+    if (isSensitiveActionPath(u.pathname) || hasSensitiveActionQuery(u.href)) {
+      return { confirm: true, reason: 'sensitive-path' };
+    }
     if (u.username || u.password) return { confirm: true, reason: 'credential-url' };
     return null;
   }
@@ -829,7 +923,8 @@ var Logic = (function () {
       targetAttr: (target.labelledControl &&
           (target.labelledControl.formTargetAttr ||
            target.labelledControl.targetAttr ||
-           target.labelledControl.formTarget)) ||
+           target.labelledControl.formTarget ||
+           (target.labelledControl.formContext || {}).target)) ||
         target.formTargetAttr || target.targetAttr || form2.target || ''
     });
     if (dest2 && (dest2.blocked || dest2.confirm)) return dest2;
@@ -868,7 +963,9 @@ var Logic = (function () {
     if (siteModeFor(siteModes, u.origin) === 'block') {
       return { blocked: 'block-origin', confirm: false, reason: 'block-origin' };
     }
-    if (isSensitiveActionPath(u.pathname)) return { confirm: true, reason: 'sensitive-path' };
+    if (isSensitiveActionPath(u.pathname) || hasSensitiveActionQuery(u.href)) {
+      return { confirm: true, reason: 'sensitive-path' };
+    }
     if (u.username || u.password) return { confirm: true, reason: 'credential-url' };
     if (isPrivateHost(u.hostname)) return { confirm: true, reason: 'private-host' };
     if (currentOrigin && u.origin !== currentOrigin) return { confirm: true, reason: 'cross-origin' };
@@ -1778,6 +1875,7 @@ var Logic = (function () {
     effectiveFormAction: effectiveFormAction, clickDestination: clickDestination,
     submitDestination: submitDestination, actualDestination: actualDestination,
     isSensitiveActionPath: isSensitiveActionPath,
+    hasSensitiveActionQuery: hasSensitiveActionQuery,
     isConsequentialElement: isConsequentialElement,
     isPaymentOrDeleteLabel: isPaymentOrDeleteLabel,
     isPaymentOrDeleteElement: isPaymentOrDeleteElement,

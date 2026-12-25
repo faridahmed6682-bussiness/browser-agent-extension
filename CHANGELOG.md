@@ -32,6 +32,19 @@ asset names always agree).
   per-step timing receipt with p50/p95.
 
 ### Fixed
+- Labelled controls capture the control's own text/value/aria
+  untruncated (`labelFull`) plus its form/context, so an innocent
+  label into an OTP/payment form is gated. Stated secrets with a
+  dash ("password - X", "api key - X", "verification - X"), extra
+  colon forms ("mpin:", "recovery:", "one-time:", "গোপন:") and
+  "password is -> / > / :: X" are redacted. CAPTCHA phrases/ids
+  (`not_robot`, `verifyHuman`, "Confirm you are human", "আমি রোবট
+  না") pause; "Verify your/the code" and bare `verify`
+  name/id/class/aria/placeholder fields are secret.
+  `?action=pay`/`?action=delete` confirm on click and navigate;
+  a type=button control in a payment form confirms in Allow mode;
+  fingerprints carry form target and class tokens. Split codes
+  with em/en dash and `; ~ * # + =` separators are redacted.
 - Labelled controls gate on the labelled control itself: an
   innocent label for a Pay/Delete/Cancel-subscription/Log-in
   button confirms even in Allow mode, label→button `formaction`

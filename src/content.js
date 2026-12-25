@@ -428,6 +428,44 @@
     return el.name || el.id || '';
   }
 
+  /* A control's OWN text/value/aria, never its <label>'s text:
+   * labelOf() returns the labelling element first, so an innocent
+   * "Go" label for a "Pay now" button (or a button whose value is
+   * "Delete") would hide the real action. Text-field values are
+   * never read here — only button/submit/reset/image values,
+   * which are labels, not user data. */
+  function ownTextOf(el) {
+    var tag = el.tagName.toLowerCase();
+    var type = (el.type || '').toLowerCase();
+    if (tag === 'input' && /^(button|submit|reset|image)$/.test(type)) {
+      return el.value || el.alt || '';
+    }
+    if (tag === 'select') {
+      var sel = el.selectedOptions && el.selectedOptions[0];
+      return sel ? (sel.text || '') : '';
+    }
+    if (tag === 'input' || tag === 'textarea') return '';
+    return (el.innerText || el.textContent || '').trim();
+  }
+  function ownLabelOf(el) {
+    var parts = [];
+    var own = ownTextOf(el);
+    if (own) parts.push(own);
+    var aria = el.getAttribute && el.getAttribute('aria-label');
+    if (aria && aria !== own) parts.push(aria);
+    var labelledby = el.getAttribute && el.getAttribute('aria-labelledby');
+    if (labelledby) {
+      labelledby.split(/\s+/).forEach(function (id) {
+        var n = document.getElementById(id);
+        if (n && (n.innerText || n.textContent)) parts.push(n.innerText || n.textContent);
+      });
+    }
+    if (!parts.length && el.placeholder) parts.push(el.placeholder);
+    if (!parts.length && el.title) parts.push(el.title);
+    if (!parts.length && el.alt) parts.push(el.alt);
+    return parts.join(' ');
+  }
+
   function roleOf(el) {
     var explicit = el.getAttribute && el.getAttribute('role');
     if (explicit) return explicit;
@@ -491,6 +529,10 @@
     /* label is display-truncated; labelFull/ariaLabel/placeholder/name/id
      * stay untruncated for secret + consequential classification. */
     var fullLabel = labelOf(el);
+    var ownText = ownTextOf(el);
+    if (ownText && fullLabel.indexOf(ownText) === -1) {
+      fullLabel = (fullLabel ? fullLabel + ' ' : '') + ownText;
+    }
     var formContext = formContextOf(el);
     var info = {
       ref: ref,
@@ -539,13 +581,23 @@
         (el.htmlFor ? document.getElementById(el.htmlFor) : null) ||
         (el.querySelector ? el.querySelector('input, button, select, textarea') : null);
       if (control && control !== el) {
+        var controlOwnLabel = ownLabelOf(control);
         info.labelledControl = {
           tag: control.tagName.toLowerCase(),
           type: (control.type || '').toLowerCase(),
           id: control.id || '',
           name: control.name || '',
           className: typeof control.className === 'string' ? control.className : '',
-          label: Logic.cleanText(labelOf(control), 120),
+          /* Own text/value/aria, untruncated like labelFull: the
+           * outer label's innocent text must not mask a Pay/Delete/
+           * Verify control, however long its real label is. */
+          label: Logic.cleanText(controlOwnLabel, Logic.MAX_LABEL),
+          labelFull: Logic.cleanText(controlOwnLabel, 10000),
+          contextText: contextTextOf(control),
+          formContext: formContextOf(control),
+          maxLength: typeof control.maxLength === 'number' && control.maxLength > 0
+            ? control.maxLength : undefined,
+          inputMode: control.getAttribute ? (control.getAttribute('inputmode') || '') : '',
           ariaLabel: control.getAttribute ? (control.getAttribute('aria-label') || '') : '',
           placeholder: control.placeholder || '',
           autocomplete: control.getAttribute ? (control.getAttribute('autocomplete') || '') : '',
@@ -690,7 +742,13 @@
       'div[class*="recaptcha"], div[class*="turnstile"], div[class*="hcaptcha"],' +
       '[id*="notrobot" i], [name*="notrobot" i],' +
       '[id*="robot-check" i], [name*="robot-check" i],' +
-      '[id*="robotcheck" i], [name*="robotcheck" i]');
+      '[id*="robotcheck" i], [name*="robotcheck" i],' +
+      '[id*="not-robot" i], [name*="not-robot" i], [class*="not-robot" i],' +
+      '[id*="not_robot" i], [name*="not_robot" i], [class*="not_robot" i],' +
+      '[id*="verifyhuman" i], [name*="verifyhuman" i], [class*="verifyhuman" i],' +
+      '[id*="humanverify" i], [name*="humanverify" i], [class*="humanverify" i],' +
+      '[id*="verify-human" i], [name*="verify-human" i], [class*="verify-human" i],' +
+      '[id*="human-verify" i], [name*="human-verify" i], [class*="human-verify" i]');
     var captchaTruncated = allCaptcha.length > 10;
     var captchaElements = Array.prototype.slice.call(allCaptcha)
     .slice(0, 10).filter(function (n) { return !isOverlayNode(n); }).map(function (n) {
