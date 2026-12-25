@@ -7,69 +7,95 @@
 <link rel="stylesheet" href="panel.css">
 </head>
 <body>
-<header>
-  <h1>ব্রাউজার এজেন্ট</h1>
-  <p id="status" role="status">প্রস্তুত</p>
-  <button id="open-tab" type="button" aria-label="প্যানেল পুরো ট্যাবে খুলুন">প্যানেল ট্যাবে খুলুন</button>
+<div class="app-shell">
+<header class="app-header">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="16" rx="3"/>
+        <path d="M3 9h18"/>
+        <path d="M10 14l2.5 2.5L16 13"/>
+      </svg>
+    </div>
+    <div class="brand-text">
+      <h1>ব্রাউজার এজেন্ট</h1>
+      <p id="status" role="status">প্রস্তুত</p>
+    </div>
+  </div>
+  <button id="open-tab" type="button" class="btn-ghost btn-compact" aria-label="প্যানেল পুরো ট্যাবে খুলুন">প্যানেল ট্যাবে খুলুন</button>
 </header>
 
-<main>
-  <section aria-label="লগ">
+<main class="app-main">
+  <section class="panel-section log-section" aria-label="লগ">
     <div id="log" aria-live="polite"></div>
     <div id="card" hidden role="alertdialog" aria-live="assertive" aria-label="নিশ্চিতকরণ কার্ড"></div>
   </section>
 
-  <section aria-label="নির্দেশ">
-    <label for="goal">কী করতে হবে, বাংলায় লিখুন</label>
+  <section class="panel-section composer-section" aria-label="নির্দেশ">
+    <label for="goal" class="field-label">কী করতে হবে, বাংলায় লিখুন</label>
     <textarea id="goal" rows="3" aria-label="কী করতে হবে, বাংলায় লিখুন" placeholder="যেমন: এই পেজে দামটা খুঁজে বলো"></textarea>
-    <div class="row actions">
-      <button id="start" type="button" disabled aria-label="কাজ শুরু করুন">শুরু করুন</button>
-      <button id="stop" type="button" class="danger" aria-label="কাজ থামুন">থামুন</button>
-    </div>
     <div class="row voice-row">
       <button id="micBtn" type="button" aria-label="ভয়েসে বলুন">🎤 বলুন</button>
       <button id="liveBtn" type="button" aria-label="Gemini Live ভয়েস চালু বা বন্ধ করুন" aria-pressed="false">🔴 Live বলুন</button>
       <label class="voice-check" for="voiceAutoStart">
         <input id="voiceAutoStart" type="checkbox" aria-label="বললেই শুরু">
-        বললেই শুরু
+        <span>বললেই শুরু</span>
       </label>
       <span id="voiceStatus" role="status" aria-live="polite">ভয়েস প্রস্তুত</span>
     </div>
-    <p class="hint" id="pinned-tab">কাজের ট্যাব: —</p>
-    <p class="hint">থামুন বোতাম সবসময় দেখা যাবে। পাসওয়ার্ড/OTP/কার্ডের ধাপ এলে এজেন্ট থেমে যাবে — সেটা আপনি নিজে করে "আবার শুরু" চাপলে বাকি কাজ এগোবে, গোপন ঘরে এজেন্ট লিখবে না।</p>
+    <div class="row actions">
+      <button id="start" type="button" disabled aria-label="কাজ শুরু করুন">শুরু করুন</button>
+      <button id="stop" type="button" class="danger" aria-label="কাজ থামুন">থামুন</button>
+    </div>
+    <div class="meta-block">
+      <p class="hint meta-tab" id="pinned-tab">কাজের ট্যাব: —</p>
+      <p class="hint meta-safety">থামুন বোতাম সবসময় দেখা যাবে। পাসওয়ার্ড/OTP/কার্ডের ধাপ এলে এজেন্ট থেমে যাবে — সেটা আপনি নিজে করে "আবার শুরু" চাপলে বাকি কাজ এগোবে, গোপন ঘরে এজেন্ট লিখবে না।</p>
+    </div>
   </section>
 
-  <details id="settings">
+  <details id="settings" class="settings-card">
     <summary>সেটিংস — মডেলের লেন ও চাবি</summary>
-    <p class="hint">চাবি এই ব্রাউজারের storage-এ সেভ থাকে; শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছেই পাঠানো হয়, ডেভেলপারের কোনো সার্ভারে নয়। লগে কখনো দেখানো হয় না। চ্যাটে চাবি পাঠাবেন না। Base URL হলো API-র মূল ঠিকানা (শেষে /chat/completions এজেন্ট নিজে যোগ করে), https:// হতে হবে।</p>
-    <div id="lanes"></div>
-    <button id="add-lane" type="button" disabled aria-label="আরেকটি লেন যোগ করুন">+ আরেকটি লেন</button>
-    <h2>Gemini Live ভয়েস</h2>
-    <p class="hint">🔴 Live বলুন বোতামে Gemini লেনের সেভ করা চাবি দিয়ে সরাসরি বাংলায় কথা বলা যায়; শোনা কথা নির্দেশের ঘরে বসবে ("বললেই শুরু" চালু থাকলে কাজও শুরু হবে)। একটা চাবির quota শেষ হলে পরের চাবি, সব চাবি শেষ হলে পরের মডেল ধরা হবে; সব ব্যর্থ হলে সাধারণ ভয়েস (bn-BD) চালু হবে। মাইকের শব্দ Google-এর Gemini সার্ভারে যাবে — চাবি লগে কখনো দেখানো হয় না।</p>
-    <label for="liveModel">Live মডেল (ব্যর্থ হলে এই ক্রমেই পরেরটা)</label>
-    <select id="liveModel" aria-label="Gemini Live মডেল">
-      <option value="gemini-4-live">Gemini 4 Live</option>
-      <option value="gemini-3.8-live">Gemini 3.8 Live (GA, সুপারিশ করা)</option>
-      <option value="gemini-live-1">Gemini Live 1 (GA)</option>
-      <option value="gemini-live-2.5-flash-native-audio">Gemini Live 2.5 Flash Native Audio (GA)</option>
-      <option value="custom">নিজের মডেল (নিচে নাম লিখুন)</option>
-    </select>
-    <label for="liveModelCustom">নিজের Live মডেলের নাম</label>
-    <input id="liveModelCustom" type="text" autocomplete="off" spellcheck="false" placeholder="যেমন: gemini-4-live" aria-label="নিজের Gemini Live মডেলের নাম">
-    <label for="max-steps">সর্বোচ্চ ধাপ (৫–৪০)</label>
-    <input id="max-steps" type="number" min="5" max="40" step="1" value="20" aria-label="সর্বোচ্চ ধাপ">
-    <h2>এই সাইটের অনুমতি</h2>
-    <p class="hint" id="site-origin">সাইট: —</p>
-    <div class="row" role="group" aria-label="সাইটের অনুমতি">
-      <button type="button" data-mode="allow" aria-label="এই সাইটের অনুমতি Allow">Allow</button>
-      <button type="button" data-mode="ask" aria-label="এই সাইটের অনুমতি Ask">Ask</button>
-      <button type="button" data-mode="block" aria-label="এই সাইটের অনুমতি Block">Block</button>
+    <div class="settings-body">
+      <p class="hint">চাবি এই ব্রাউজারের storage-এ সেভ থাকে; শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছেই পাঠানো হয়, ডেভেলপারের কোনো সার্ভারে নয়। লগে কখনো দেখানো হয় না। চ্যাটে চাবি পাঠাবেন না। Base URL হলো API-র মূল ঠিকানা (শেষে /chat/completions এজেন্ট নিজে যোগ করে), https:// হতে হবে।</p>
+      <div id="lanes"></div>
+      <button id="add-lane" type="button" class="btn-secondary btn-full" disabled aria-label="আরেকটি লেন যোগ করুন">+ আরেকটি লেন</button>
+
+      <div class="settings-group">
+        <h2>Gemini Live ভয়েস</h2>
+        <p class="hint">🔴 Live বলুন বোতামে Gemini লেনের সেভ করা চাবি দিয়ে সরাসরি বাংলায় কথা বলা যায়; শোনা কথা নির্দেশের ঘরে বসবে ("বললেই শুরু" চালু থাকলে কাজও শুরু হবে)। একটা চাবির quota শেষ হলে পরের চাবি, সব চাবি শেষ হলে পরের মডেল ধরা হবে; সব ব্যর্থ হলে সাধারণ ভয়েস (bn-BD) চালু হবে। মাইকের শব্দ Google-এর Gemini সার্ভারে যাবে — চাবি লগে কখনো দেখানো হয় না।</p>
+        <label for="liveModel" class="field-label">Live মডেল (ব্যর্থ হলে এই ক্রমেই পরেরটা)</label>
+        <select id="liveModel" aria-label="Gemini Live মডেল">
+          <option value="gemini-4-live">Gemini 4 Live</option>
+          <option value="gemini-3.8-live">Gemini 3.8 Live (GA, সুপারিশ করা)</option>
+          <option value="gemini-live-1">Gemini Live 1 (GA)</option>
+          <option value="gemini-live-2.5-flash-native-audio">Gemini Live 2.5 Flash Native Audio (GA)</option>
+          <option value="custom">নিজের মডেল (নিচে নাম লিখুন)</option>
+        </select>
+        <label for="liveModelCustom" class="field-label">নিজের Live মডেলের নাম</label>
+        <input id="liveModelCustom" type="text" autocomplete="off" spellcheck="false" placeholder="যেমন: gemini-4-live" aria-label="নিজের Gemini Live মডেলের নাম">
+        <label for="max-steps" class="field-label">সর্বোচ্চ ধাপ (৫–৪০)</label>
+        <input id="max-steps" type="number" min="5" max="40" step="1" value="20" aria-label="সর্বোচ্চ ধাপ">
+      </div>
+
+      <div class="settings-group">
+        <h2>এই সাইটের অনুমতি</h2>
+        <p class="hint" id="site-origin">সাইট: —</p>
+        <div class="row permission-group" role="group" aria-label="সাইটের অনুমতি">
+          <button type="button" data-mode="allow" aria-label="এই সাইটের অনুমতি Allow">Allow</button>
+          <button type="button" data-mode="ask" aria-label="এই সাইটের অনুমতি Ask">Ask</button>
+          <button type="button" data-mode="block" aria-label="এই সাইটের অনুমতি Block">Block</button>
+        </div>
+        <p class="hint">Ask (সাধারণ): পাঠানো/কেনা/মোছার মতো কাজে আগে জিজ্ঞেস করবে। Allow: জিজ্ঞেস না করে করবে, তবে পেমেন্ট/মোছার কাজে তবু জিজ্ঞেস করবে, আর পাসওয়ার্ড/OTP/কার্ডে থামবে। Block: এই সাইটে এজেন্ট চলবে না।</p>
+      </div>
+
+      <div class="settings-footer">
+        <button id="save" type="button" class="btn-primary btn-full" disabled aria-label="সেটিংস সেভ করুন">সেভ করুন</button>
+        <p id="save-note" class="hint" role="status">সেটিংস পড়া হচ্ছে… পড়া শেষ হলে সেভ/শুরু চালু হবে।</p>
+      </div>
     </div>
-    <p class="hint">Ask (সাধারণ): পাঠানো/কেনা/মোছার মতো কাজে আগে জিজ্ঞেস করবে। Allow: জিজ্ঞেস না করে করবে, তবে পেমেন্ট/মোছার কাজে তবু জিজ্ঞেস করবে, আর পাসওয়ার্ড/OTP/কার্ডে থামবে। Block: এই সাইটে এজেন্ট চলবে না।</p>
-    <button id="save" type="button" disabled aria-label="সেটিংস সেভ করুন">সেভ করুন</button>
-    <p id="save-note" class="hint" role="status">সেটিংস পড়া হচ্ছে… পড়া শেষ হলে সেভ/শুরু চালু হবে।</p>
   </details>
 </main>
+</div>
 
 <script src="logic.js"></script>
 <script src="panel.js"></script>
