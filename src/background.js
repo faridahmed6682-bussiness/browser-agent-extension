@@ -425,7 +425,9 @@ if (typeof globalThis !== 'undefined') {
     var restoreGeneration = ghDeviceGeneration;
     var store = ghDeviceStore();
     if (!store) { ghDeviceRestored = true; return Promise.resolve(); }
-    return Promise.resolve(store.get(['baGithubDevice'])).then(function (data) {
+    return ghDevicePersistChain.then(function () {
+      return store.get(['baGithubDevice']);
+    }).then(function (data) {
       ghDeviceRestored = true;
       var saved = data && data.baGithubDevice;
       if (saved && typeof saved === 'object' && !ghDevice && restoreGeneration === ghDeviceGeneration) {
@@ -438,7 +440,9 @@ if (typeof globalThis !== 'undefined') {
           }
         }
       }
-    }).catch(function () { ghDeviceRestored = false; });
+    }).catch(function () {
+      if (restoreGeneration === ghDeviceGeneration) ghDeviceRestored = false;
+    });
   }
   if (api.alarms && api.alarms.onAlarm) {
     api.alarms.onAlarm.addListener(function (alarm) {
@@ -564,7 +568,10 @@ if (typeof globalThis !== 'undefined') {
               }
               if (!persisted) {
                 ghDevice = null;
-                sendResponse({ ok: false, error: 'storage' }); return;
+                ghDeviceSchedule();
+                return ghDevicePersist().then(function () {
+                  sendResponse({ ok: false, error: 'storage' });
+                });
               }
               ghDeviceSchedule();
               var out = ghDevicePublic();
