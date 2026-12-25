@@ -244,6 +244,205 @@ if (typeof globalThis !== 'undefined') {
   /* Lease decisions wait for the initial restore, then run one at a
    * time in message order: each check-and-set is synchronous, so two
    * panels acquiring at once cannot both be granted. */
+
+  /* GitHub Device Flow is owned by the background, NOT the panel tab.
+   * On Lemur/Firefox Android the panel is a tab: switching to the
+   * GitHub authorize tab throttles/discards its timers, so panel-only
+   * polling could sit on "waiting" forever after Authorize. The
+   * background polls on the server interval, stores the token itself,
+   * and the panel only reads status. State (incl. device_code) lives
+   * in storage.session where available; alarms wake a killed worker. */
+  var ghDevice = null;
+  var ghDeviceTimer = null;
+  var ghDevicePolling = false;
+  var ghDeviceRestored = false;
+  var ghDeviceGeneration = 0;
+  function ghDeviceStore() {
+    return (api.storage && (api.storage.session || api.storage.local)) || null;
+  }
+  function ghDevicePublic() {
+    if (!ghDevice) return { ok: true, status: 'idle' };
+    return {
+      ok: ghDevice.status !== 'error',
+      status: ghDevice.status,
+      userCode: ghDevice.userCode || '',
+      verificationUri: ghDevice.verificationUri || 'https://github.com/login/device',
+      verificationUriComplete: ghDevice.verificationUriComplete || ghDevice.verificationUri || 'https://github.com/login/device',
+      expiresAt: ghDevice.expiresAt || 0,
+      expiresIn: Math.max(0, Math.ceil(((ghDevice.expiresAt || 0) - Date.now()) / 1000)),
+      interval: Math.round((ghDevice.intervalMs || 5000) / 1000),
+      nextPollInMs: Math.max(0, (ghDevice.nextPollAt || 0) - Date.now()),
+      error: ghDevice.error || '',
+      masked: ghDevice.masked || ''
+    };
+  }
+  function ghDevicePersist() {
+    var store = ghDeviceStore();
+    if (!store) return Promise.resolve();
+    return Promise.resolve(store.set({ baGithubDevice: ghDevice })).catch(function () {});
+  }
+  function ghDeviceSchedule() {
+    if (ghDeviceTimer) { clearTimeout(ghDeviceTimer); ghDeviceTimer = null; }
+    if (!ghDevice || ghDevice.status !== 'pending') {
+      if (api.alarms && api.alarms.clear) {
+        try { Promise.resolve(api.alarms.clear('ba-github-device')).catch(function () {}); } catch (e) {}
+      }
+      return;
+    }
+    var delay = Math.max(0, (ghDevice.nextPollAt || 0) - Date.now());
+    ghDeviceTimer = setTimeout(function () { ghDevicePoll(); }, delay);
+    if (api.alarms && api.alarms.create) {
+      try {
+        Promise.resolve(api.alarms.create('ba-github-device', {
+          delayInMinutes: Math.max(0.5, delay / 60000)
+        })).catch(function () {});
+      } catch (e) {}
+    }
+  }
+  function ghDeviceFinish(status, error, masked) {
+    ghDevice = {
+      status: status, error: error || '', masked: masked || '',
+      userCode: ghDevice ? ghDevice.userCode : '',
+      verificationUri: ghDevice ? ghDevice.verificationUri : 'https://github.com/login/device',
+      verificationUriComplete: ghDevice ? (ghDevice.verificationUriComplete || '') : '',
+      expiresAt: ghDevice ? ghDevice.expiresAt : 0,
+      intervalMs: ghDevice ? ghDevice.intervalMs : 5000,
+      nextPollAt: 0, updatedAt: Date.now()
+    };
+    ghDeviceSchedule();
+    return ghDevicePersist().then(function () { return ghDevicePublic(); });
+  }
+  function ghDevicePoll() {
+    if (ghDevicePolling) return Promise.resolve(ghDevicePublic());
+    ghDevicePolling = true;
+    var generation = ghDeviceGeneration;
+    return ghDeviceRestore().then(function () {
+      if (!ghDevice || ghDevice.status !== 'pending' || !ghDevice.deviceCode) {
+        return ghDevicePublic();
+      }
+      if (Date.now() > ghDevice.expiresAt) return ghDeviceFinish('expired', 'expired_token');
+      if (Date.now() < (ghDevice.nextPollAt || 0)) {
+        ghDeviceSchedule();
+        return ghDevicePublic();
+      }
+      var GH = globalThis.BrowserAgentGitHub;
+      if (!GH) return ghDeviceFinish('error', 'missing-helper');
+      var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var fetchTimer = controller ? setTimeout(function () { controller.abort(); }, 20000) : null;
+      return fetch(GH.GITHUB_ORIGIN + '/login/oauth/access_token', {
+        method: 'POST',
+        headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'client_id=' + encodeURIComponent(GH.DEFAULT_CLIENT_ID) +
+          '&device_code=' + encodeURIComponent(ghDevice.deviceCode) +
+          '&grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:device_code'),
+        credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+        signal: controller ? controller.signal : undefined
+      }).then(function (r) {
+        if (fetchTimer) clearTimeout(fetchTimer);
+        return r.json().catch(function () { return null; }).then(function (data) {
+          if (r.status >= 500 && !(data && data.access_token)) return { error: 'network' };
+          return data;
+        });
+      }).then(function (data) {
+        if (generation !== ghDeviceGeneration || !ghDevice || ghDevice.status !== 'pending') return ghDevicePublic();
+        var parsed = GH.parseAccessTokenResponse(data);
+        if (parsed.status === 'pending') {
+          ghDevice.networkFailures = 0;
+          ghDevice.nextPollAt = Date.now() + ghDevice.intervalMs;
+          ghDevice.updatedAt = Date.now();
+          return ghDevicePersist().then(function () {
+            ghDeviceSchedule(); return ghDevicePublic();
+          });
+        }
+        if (parsed.status === 'slow_down') {
+          /* GitHub requires +5s on slow_down; ignoring it keeps the
+           * flow in slow_down and Authorize is never observed. */
+          ghDevice.intervalMs = Math.max(ghDevice.intervalMs + 5000,
+            (Number(parsed.interval) || 10) * 1000);
+          ghDevice.nextPollAt = Date.now() + ghDevice.intervalMs;
+          ghDevice.updatedAt = Date.now();
+          return ghDevicePersist().then(function () {
+            ghDeviceSchedule(); return ghDevicePublic();
+          });
+        }
+        if (parsed.status === 'ok' && parsed.token) {
+          var masked = parsed.masked || GH.maskToken(parsed.token);
+          var local = api.storage && api.storage.local;
+          var save = local
+            ? Promise.resolve(local.set({ baGithubToken: parsed.token }))
+            : Promise.reject(new Error('no-storage'));
+          return save.then(function () {
+            if (generation !== ghDeviceGeneration) {
+              if (local && !ghDevice) {
+                return Promise.resolve(local.set({ baGithubToken: '' }))
+                  .catch(function () {}).then(function () { return ghDevicePublic(); });
+              }
+              return ghDevicePublic();
+            }
+            return ghDeviceFinish('ok', '', masked);
+          }, function () {
+            if (generation !== ghDeviceGeneration) return ghDevicePublic();
+            return ghDeviceFinish('error', 'storage');
+          });
+        }
+        if (parsed.status === 'error' && (parsed.error === 'bad-response' || parsed.error === 'unknown' || parsed.error === 'network')) {
+          ghDevice.networkFailures = (ghDevice.networkFailures || 0) + 1;
+          if (ghDevice.networkFailures > 8) return ghDeviceFinish('error', 'network');
+          ghDevice.nextPollAt = Date.now() + Math.max(ghDevice.intervalMs,
+            Math.min(30000, ghDevice.intervalMs * ghDevice.networkFailures));
+          return ghDevicePersist().then(function () { ghDeviceSchedule(); return ghDevicePublic(); });
+        }
+        if (parsed.status === 'expired') return ghDeviceFinish('expired', parsed.error);
+        if (parsed.status === 'denied') return ghDeviceFinish('denied', parsed.error);
+        return ghDeviceFinish('error', parsed.error || 'unknown');
+      }).catch(function () {
+        if (fetchTimer) clearTimeout(fetchTimer);
+        if (generation !== ghDeviceGeneration || !ghDevice || ghDevice.status !== 'pending') return ghDevicePublic();
+        ghDevice.networkFailures = (ghDevice.networkFailures || 0) + 1;
+        if (ghDevice.networkFailures > 8) return ghDeviceFinish('error', 'network');
+        ghDevice.nextPollAt = Date.now() + Math.max(ghDevice.intervalMs,
+          Math.min(30000, ghDevice.intervalMs * ghDevice.networkFailures));
+        ghDevice.updatedAt = Date.now();
+        return ghDevicePersist().then(function () {
+          ghDeviceSchedule(); return ghDevicePublic();
+        });
+      });
+    }).then(function (out) {
+      ghDevicePolling = false;
+      return out;
+    }, function () {
+      ghDevicePolling = false;
+      return ghDevicePublic();
+    });
+  }
+  function ghDeviceRestore() {
+    if (ghDeviceRestored) return Promise.resolve();
+    var store = ghDeviceStore();
+    if (!store) { ghDeviceRestored = true; return Promise.resolve(); }
+    return Promise.resolve(store.get(['baGithubDevice'])).then(function (data) {
+      ghDeviceRestored = true;
+      var saved = data && data.baGithubDevice;
+      if (saved && typeof saved === 'object' && !ghDevice) {
+        ghDevice = saved;
+        if (ghDevice.status === 'pending') {
+          if (Date.now() > (ghDevice.expiresAt || 0)) {
+            ghDevice.status = 'expired'; ghDevice.deviceCode = ''; ghDevicePersist();
+          } else {
+            ghDeviceSchedule();
+          }
+        }
+      }
+    }).catch(function () { ghDeviceRestored = true; });
+  }
+  if (api.alarms && api.alarms.onAlarm) {
+    api.alarms.onAlarm.addListener(function (alarm) {
+      if (alarm && alarm.name === 'ba-github-device') ghDevicePoll();
+    });
+  }
+  ghDeviceRestore().then(function () {
+    if (ghDevice && ghDevice.status === 'pending') ghDevicePoll();
+  });
+
   var initialRestore = restore();
   var LEASE_ACTIONS = {
     'run-lease-acquire': 'acquire',
@@ -312,7 +511,7 @@ if (typeof globalThis !== 'undefined') {
         }
         return true;
       }
-      if (msg.type === 'github-device-start' || msg.type === 'github-device-poll' || msg.type === 'github-api') {
+      if (msg.type === 'github-device-start' || msg.type === 'github-device-poll' || msg.type === 'github-device-status' || msg.type === 'github-device-cancel' || msg.type === 'github-api') {
         /* Reject content-script callers: GitHub auth & API run only for the panel. */
         if (!sender.url || !/^((chrome|moz|chrome-extension|moz-extension):|extension:)/.test(sender.url)) {
           sendResponse({ ok: false, error: 'panel-only' });
@@ -321,40 +520,59 @@ if (typeof globalThis !== 'undefined') {
         var GH = globalThis.BrowserAgentGitHub;
         if (!GH) { sendResponse({ ok: false, error: 'missing-helper' }); return; }
         if (msg.type === 'github-device-start') {
+          var startGeneration = ++ghDeviceGeneration;
           var cid = GH.DEFAULT_CLIENT_ID;
           if (!GH.isValidClientId(cid)) { sendResponse({ ok: false, error: 'bad-client-id' }); return; }
+          var startController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          var startTimer = startController ? setTimeout(function () { startController.abort(); }, 20000) : null;
           fetch(GH.GITHUB_ORIGIN + '/login/device/code', {
             method: 'POST',
             headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
             body: 'client_id=' + encodeURIComponent(cid) + '&scope=' + encodeURIComponent('public_repo'),
-            credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer'
+            credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+            signal: startController ? startController.signal : undefined
           }).then(function (r) {
-            return r.json().catch(function () { return null; }).then(function (data) {
-              var parsed = GH.parseDeviceCodeResponse(data);
-              sendResponse(parsed);
+            if (startTimer) clearTimeout(startTimer);
+            return r.json().catch(function () { return null; });
+          }).then(function (data) {
+            if (startGeneration !== ghDeviceGeneration) {
+              sendResponse({ ok: false, error: 'cancelled' }); return;
+            }
+            var parsed = GH.parseDeviceCodeResponse(data);
+            if (!parsed.ok) { sendResponse(parsed); return; }
+            ghDeviceRestored = true;
+            ghDevice = {
+              status: 'pending',
+              deviceCode: parsed.deviceCode,
+              userCode: parsed.userCode,
+              verificationUri: parsed.verificationUri,
+              verificationUriComplete: parsed.verificationUriComplete || parsed.verificationUri,
+              expiresAt: Date.now() + parsed.expiresIn * 1000,
+              intervalMs: Math.max(5000, parsed.interval * 1000),
+              nextPollAt: Date.now() + Math.max(5000, parsed.interval * 1000),
+              networkFailures: 0, error: '', masked: '', updatedAt: Date.now()
+            };
+            return ghDevicePersist().then(function () {
+              ghDeviceSchedule();
+              var out = ghDevicePublic();
+              out.ok = true;
+              sendResponse(out);
             });
-          }).catch(function () { sendResponse({ ok: false, error: 'network' }); });
+          }).catch(function () { if (startTimer) clearTimeout(startTimer); sendResponse({ ok: false, error: 'network' }); });
           return true;
         }
-        if (msg.type === 'github-device-poll') {
-          var pollCid = GH.DEFAULT_CLIENT_ID;
-          var devCode = String(msg.deviceCode || '').trim();
-          if (!GH.isValidClientId(pollCid) || !devCode || devCode.length > 256) {
-            sendResponse({ status: 'error', error: 'bad-request' });
-            return;
-          }
-          fetch(GH.GITHUB_ORIGIN + '/login/oauth/access_token', {
-            method: 'POST',
-            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: 'client_id=' + encodeURIComponent(pollCid) +
-              '&device_code=' + encodeURIComponent(devCode) +
-              '&grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:device_code'),
-            credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer'
-          }).then(function (r) {
-            return r.json().catch(function () { return null; }).then(function (data) {
-              sendResponse(GH.parseAccessTokenResponse(data));
-            });
-          }).catch(function () { sendResponse({ status: 'error', error: 'network' }); });
+        if (msg.type === 'github-device-poll' || msg.type === 'github-device-status') {
+          ghDevicePoll().then(function (out) { sendResponse(out); });
+          return true;
+        }
+        if (msg.type === 'github-device-cancel') {
+          ghDeviceRestored = true;
+          ghDeviceGeneration += 1;
+          ghDevice = null;
+          ghDeviceSchedule();
+          ghDevicePersist().then(function () {
+            sendResponse({ ok: true, status: 'idle' });
+          });
           return true;
         }
         if (msg.type === 'github-api') {

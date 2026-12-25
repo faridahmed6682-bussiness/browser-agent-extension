@@ -6585,21 +6585,35 @@ if (typeof globalThis !== 'undefined') {
     activeSha: '',
     originalContent: '',
     pendingDiff: null,
-    pollTimer: null
+    pollTimer: null,
+    pollGeneration: 0,
+    pollInFlight: false,
+    pollDueAt: 0
   };
   function sendBg(msg) {
+    /* Exactly ONE sendMessage call. The old code called it, and if the
+     * return value was not a promise (callback-style Chromium/Lemur)
+     * called it AGAIN — duplicating device-start/device-poll, which
+     * drives GitHub into slow_down and can orphan the shown code. */
     return new Promise(function (resolve) {
+      var settled = false;
+      var timer = setTimeout(function () { done(null); }, 25000);
+      function done(resp) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        var err = api.runtime && api.runtime.lastError;
+        if (err && !resp) resolve({ ok: false, error: 'runtime' });
+        else resolve(resp || { ok: false, error: 'empty' });
+      }
       try {
-        var r = api.runtime.sendMessage(msg);
-        if (r && typeof r.then === 'function') {
-          r.then(function (resp) { resolve(resp || { ok: false, error: 'empty' }); },
-            function () { resolve({ ok: false, error: 'runtime' }); });
+        if (globalThis.browser) {
+          Promise.resolve(api.runtime.sendMessage(msg)).then(done, function () { done(null); });
         } else {
-          api.runtime.sendMessage(msg, function (resp) {
-            resolve(resp || { ok: false, error: 'empty' });
-          });
+          var r = api.runtime.sendMessage(msg, done);
+          if (r && typeof r.then === 'function') r.then(done, function () { done(null); });
         }
-      } catch (e) { resolve({ ok: false, error: 'runtime' }); }
+      } catch (e) { done(null); }
     });
   }
   function updateGhStatus(text) {
@@ -6863,7 +6877,19 @@ if (typeof globalThis !== 'undefined') {
     }
   }
   function stopDevicePolling() {
-    if (cwState.pollTimer) { clearInterval(cwState.pollTimer); cwState.pollTimer = null; }
+    cwState.pollGeneration += 1;
+    cwState.pollInFlight = false;
+    cwState.pollDueAt = 0;
+    if (cwState.pollTimer) { clearTimeout(cwState.pollTimer); cwState.pollTimer = null; }
+  }
+  function deviceMessage(text, stateName) {
+    var banner = $('gh-device-banner');
+    var msgText = $('gh-device-msg-text');
+    if (msgText) msgText.textContent = text;
+    if (banner) {
+      banner.classList.toggle('is-error', stateName === 'error');
+      banner.classList.toggle('is-done', stateName === 'done');
+    }
   }
 
   var HY = globalThis.BrowserAgentHybrid || null;
@@ -7006,59 +7032,128 @@ if (typeof globalThis !== 'undefined') {
       loadGithubRepos();
     });
     var devBtn = $('gh-device-btn');
-    if (devBtn) devBtn.addEventListener('click', async function () {
-      if (!GH) return;
-      stopDevicePolling();
-      var cidIn = $('gh-client-id');
-      var cid = (cidIn ? cidIn.value.trim() : '') || (GH.DEFAULT_CLIENT_ID || '');
-      if (cidIn && !cidIn.value.trim()) cidIn.value = cid;
-      if (!GH.isValidClientId(cid)) {
-        log('সঠিক GitHub OAuth Client ID বসান (secret নয়)।', 'err');
-        return;
-      }
-      cwState.clientId = cid;
-      storageSet({ baGithubClientId: cid }).catch(function () {});
-      var start = await sendBg({ type: 'github-device-start', clientId: cid });
-      if (!start.ok) {
-        log('GitHub Device Flow শুরু হয়নি (' + (start.error || 'ত্রুটি') + ')।', 'err');
-        return;
-      }
+    function renderDeviceStatus(st) {
       var banner = $('gh-device-banner');
       var codeEl = $('gh-user-code');
-      var msgEl = $('gh-device-msg');
+      var retryBtn = $('gh-device-retry');
+      var checkBtn = $('gh-device-check');
+      var cancelBtn = $('gh-device-cancel');
+      if (!st || st.status === 'idle') { if (banner) banner.hidden = true; return false; }
       if (banner) banner.hidden = false;
-      if (codeEl) codeEl.textContent = start.userCode;
-      if (msgEl) msgEl.textContent = 'অনুমোদনের অপেক্ষায়…';
-      var expiresAt = Date.now() + start.expiresIn * 1000;
-      cwState.pollTimer = setInterval(async function () {
-        if (Date.now() > expiresAt) {
-          stopDevicePolling();
-          if (msgEl) msgEl.textContent = 'কোডের মেয়াদ শেষ — আবার চেষ্টা করুন।';
-          return;
-        }
-        var poll = await sendBg({ type: 'github-device-poll', clientId: cid, deviceCode: start.deviceCode });
-        if (poll.status === 'pending' || poll.status === 'slow_down') return;
-        stopDevicePolling();
-        if (poll.status === 'ok' && poll.token) {
-          await storageSet({ baGithubToken: poll.token }).catch(function () {});
-          var me = await sendBg({ type: 'github-api', method: 'GET', path: '/user' });
+      if (codeEl && st.userCode) codeEl.textContent = st.userCode;
+      var verifyLink = $('gh-verify-link');
+      var uri = st.verificationUriComplete || st.verificationUri || '';
+      if (verifyLink && /^https:\/\/github\.com\//.test(uri)) verifyLink.href = uri;
+      var sec = Math.max(0, Number(st.expiresIn) || 0);
+      var remain = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+      if (st.status === 'pending') {
+        if (retryBtn) retryBtn.hidden = true;
+        if (checkBtn) { checkBtn.hidden = false; checkBtn.disabled = false; }
+        if (cancelBtn) cancelBtn.hidden = false;
+        if (devBtn) { devBtn.disabled = true; devBtn.textContent = 'অনুমোদনের অপেক্ষায়…'; }
+        deviceMessage('GitHub পেজে কোড বসিয়ে Authorize করুন, তারপর এখানে ফিরুন — পেছনে নিজে যাচাই চলছে, লগইন নিজে ধরা পড়বে। মেয়াদ বাকি ' + remain + '।');
+        return true;
+      }
+      stopDevicePolling();
+      if (devBtn) { devBtn.disabled = false; devBtn.textContent = 'Device লগইন (public repo)'; }
+      if (checkBtn) checkBtn.hidden = true;
+      if (cancelBtn) cancelBtn.hidden = true;
+      if (st.status === 'ok') {
+        if (retryBtn) retryBtn.hidden = true;
+        deviceMessage('অনুমোদন পাওয়া গেছে — GitHub যুক্ত হচ্ছে…', 'done');
+        sendBg({ type: 'github-api', method: 'GET', path: '/user' }).then(function (me) {
           cwState.connected = true;
-          cwState.tokenMasked = poll.masked || GH.maskToken(poll.token);
+          cwState.tokenMasked = st.masked || '••••';
           if (banner) banner.hidden = true;
           updateGhStatus('✓ ' + ((me.data && me.data.login) || 'GitHub') + ' (' + cwState.tokenMasked + ')');
           log('✓ GitHub Device Flow লগইন সফল হয়েছে।', 'done');
           loadGithubRepos();
-        } else {
-          if (msgEl) msgEl.textContent = 'লগইন বাতিল/ব্যর্থ (' + (poll.error || poll.status) + ')।';
+        });
+      } else {
+        if (retryBtn) retryBtn.hidden = false;
+        if (st.status === 'expired') deviceMessage('কোডের মেয়াদ শেষ হয়ে গেছে — “নতুন কোড নিন” চেপে আবার অনুমোদন করুন।', 'error');
+        else if (st.status === 'denied') deviceMessage('GitHub-এ অনুমোদন বাতিল হয়েছে — আবার করতে “নতুন কোড নিন” চাপুন।', 'error');
+        else deviceMessage('GitHub লগইন সম্পূর্ণ হয়নি — ইন্টারনেট দেখে “নতুন কোড নিন” চেপে আবার চেষ্টা করুন।', 'error');
+      }
+      return false;
+    }
+    function watchDeviceStatus() {
+      stopDevicePolling();
+      var generation = cwState.pollGeneration;
+      async function tick() {
+        if (generation !== cwState.pollGeneration || cwState.pollInFlight) return;
+        cwState.pollInFlight = true;
+        var st = await sendBg({ type: 'github-device-status' }).catch(function () { return null; });
+        if (generation === cwState.pollGeneration) cwState.pollInFlight = false;
+        if (generation !== cwState.pollGeneration) return;
+        if (!st || !st.status) {
+          cwState.pollDueAt = Date.now() + 2000;
+          cwState.pollTimer = setTimeout(tick, 2000);
+          return;
         }
-      }, start.interval * 1000);
+        if (renderDeviceStatus(st)) {
+          cwState.pollDueAt = Date.now() + 1000;
+          cwState.pollTimer = setTimeout(tick, 1000);
+        }
+      }
+      cwState.pollNow = function () {
+        if (generation !== cwState.pollGeneration || cwState.pollInFlight) return;
+        if (cwState.pollTimer) { clearTimeout(cwState.pollTimer); cwState.pollTimer = null; }
+        tick();
+      };
+      tick();
+    }
+    async function startGithubDeviceLogin() {
+      if (!GH) return;
+      stopDevicePolling();
+      if (devBtn) { devBtn.disabled = true; devBtn.textContent = 'কোড তৈরি হচ্ছে…'; }
+      var st = await sendBg({ type: 'github-device-start' }).catch(function () { return null; });
+      if (!st || st.status !== 'pending') {
+        if (devBtn) { devBtn.disabled = false; devBtn.textContent = 'Device লগইন (public repo)'; }
+        var banner = $('gh-device-banner'); if (banner) banner.hidden = false;
+        var retryBtn = $('gh-device-retry'); if (retryBtn) retryBtn.hidden = false;
+        var checkBtn = $('gh-device-check'); if (checkBtn) checkBtn.hidden = true;
+        deviceMessage('GitHub থেকে কোড আনা যায়নি — ইন্টারনেট দেখে “নতুন কোড নিন” চাপুন।', 'error');
+        log('GitHub Device Flow শুরু হয়নি।', 'err');
+        return;
+      }
+      renderDeviceStatus(st);
+      watchDeviceStatus();
+    }
+    if (devBtn) devBtn.addEventListener('click', startGithubDeviceLogin);
+    var deviceRetryBtn = $('gh-device-retry');
+    if (deviceRetryBtn) deviceRetryBtn.addEventListener('click', startGithubDeviceLogin);
+    var deviceCheckBtn = $('gh-device-check');
+    if (deviceCheckBtn) deviceCheckBtn.addEventListener('click', function () {
+      if (cwState.pollNow) cwState.pollNow();
     });
+    var deviceCancelBtn = $('gh-device-cancel');
+    if (deviceCancelBtn) deviceCancelBtn.addEventListener('click', async function () {
+      stopDevicePolling();
+      await sendBg({ type: 'github-device-cancel' }).catch(function () {});
+      var banner = $('gh-device-banner'); if (banner) banner.hidden = true;
+      if (devBtn) { devBtn.disabled = false; devBtn.textContent = 'Device লগইন (public repo)'; }
+      log('GitHub Device লগইন বাতিল করা হয়েছে।', 'step');
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && cwState.pollNow) cwState.pollNow();
+    });
+    window.addEventListener('focus', function () {
+      if (cwState.pollNow) cwState.pollNow();
+    });
+    sendBg({ type: 'github-device-status' }).then(function (st) {
+      if (st && st.status === 'pending') { renderDeviceStatus(st); watchDeviceStatus(); }
+      else if (st && (st.status === 'expired' || st.status === 'denied' || st.status === 'error')) renderDeviceStatus(st);
+    }).catch(function () {});
     var copyBtn = $('gh-copy-code');
-    if (copyBtn) copyBtn.addEventListener('click', function () {
+    if (copyBtn) copyBtn.addEventListener('click', async function () {
       var codeEl = $('gh-user-code');
-      if (codeEl && navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(codeEl.textContent).catch(function () {});
+      try {
+        if (!codeEl || !navigator.clipboard || !navigator.clipboard.writeText) throw new Error('no-clipboard');
+        await navigator.clipboard.writeText(codeEl.textContent);
         log('Device কোড কপি হয়েছে।', 'step');
+      } catch (e) {
+        log('কপি হয়নি — কোডটা দেখে GitHub পেজে নিজে বসান।', 'err');
       }
     });
     var logoutBtn = $('gh-logout-btn');
@@ -7228,6 +7323,8 @@ if (typeof globalThis !== 'undefined') {
           updateGhStatus('✓ ' + me.data.login + ' (' + cwState.tokenMasked + ')');
           loadGithubRepos();
         }
+      } else {
+        /* Resume is handled by watchDeviceStatus on mount. */
       }
     }).catch(function () {});
   }

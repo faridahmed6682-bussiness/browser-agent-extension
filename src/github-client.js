@@ -106,11 +106,14 @@
     if (!data.device_code || !data.user_code) return { ok: false, error: 'missing-device-code' };
     var verifyUri = String(data.verification_uri || DEVICE_VERIFY_URL);
     if (!/^https:\/\/github\.com\//.test(verifyUri)) verifyUri = DEVICE_VERIFY_URL;
+    var verifyComplete = String(data.verification_uri_complete || '');
+    if (!/^https:\/\/github\.com\//.test(verifyComplete)) verifyComplete = verifyUri;
     return {
       ok: true,
       deviceCode: String(data.device_code),
       userCode: String(data.user_code).slice(0, 32),
       verificationUri: verifyUri,
+      verificationUriComplete: verifyComplete,
       expiresIn: Math.max(60, Math.min(3600, Number(data.expires_in) || 900)),
       interval: Math.max(5, Math.min(60, Number(data.interval) || 5))
     };

@@ -34,6 +34,7 @@ asset names always agree).
   button in the panel and the mini overlay, and a persisted
   Bengali task-history list (capped, sensitive goals never stored).
 ### Fixed
+- 360px panel layout: header actions, composer controls and GitHub device-code card now wrap into grids instead of overlapping. Device Flow shows Bengali authorize steps, remaining time, check/retry/cancel, background-owned polling (panel-tab timer throttling no longer hides Authorize), single-send runtime messages, slow-down +5s, alarms wake-up, token stored by background, and resume after panel discard.
 - Pairing client now redeems `pairingId` and sends `x-nexus-pairing`
   (clearing legacy raw `baServerToken` values).
 - Unbound bulk paste: keys pasted while `baseUrl` is empty/invalid are

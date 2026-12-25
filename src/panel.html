@@ -88,13 +88,23 @@
               <button id="gh-pat-save" type="button" class="btn-secondary">টোকেন দিয়ে যুক্ত করুন</button>
             </div>
             <div id="gh-device-banner" class="cw-device" hidden role="status" aria-live="polite">
-              <p class="hint">ব্রাউজারে <b>github.com/login/device</b> খুলে এই কোড বসান:</p>
-              <div class="row cw-row">
+              <p class="cw-device-title">GitHub অনুমোদন বাকি</p>
+              <ol class="cw-device-steps">
+                <li><b>খুলুন</b> চেপে GitHub পেজে যান</li>
+                <li>নিচের কোড বসিয়ে <b>Continue</b>, তারপর <b>Authorize</b> চাপুন</li>
+                <li>এই পেজে ফিরে আসুন — লগইন নিজে ধরা পড়বে</li>
+              </ol>
+              <div class="cw-code-row">
                 <code id="gh-user-code" class="cw-code">----</code>
                 <button id="gh-copy-code" type="button" class="btn-ghost btn-compact">কপি</button>
                 <a id="gh-verify-link" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-compact cw-link">খুলুন</a>
               </div>
-              <p id="gh-device-msg" class="hint">অনুমোদনের অপেক্ষায়…</p>
+              <p id="gh-device-msg" class="cw-device-msg"><span class="cw-spinner" aria-hidden="true"></span><span id="gh-device-msg-text">অনুমোদনের অপেক্ষায়…</span></p>
+              <div class="row cw-row cw-device-actions">
+                <button id="gh-device-check" type="button" class="btn-secondary btn-compact">এখন যাচাই করুন</button>
+                <button id="gh-device-retry" type="button" class="btn-secondary btn-compact" hidden>নতুন কোড নিন</button>
+                <button id="gh-device-cancel" type="button" class="btn-ghost btn-compact">বাতিল</button>
+              </div>
             </div>
           </div>
           <div id="gh-repo-box" class="cw-repo" hidden>

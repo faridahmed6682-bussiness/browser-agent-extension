@@ -17,7 +17,7 @@ function baseManifest(version) {
     description: 'বাংলায় নির্দেশ দিন, এজেন্ট পেজে কাজ করবে। পাসওয়ার্ড/OTP/কার্ডের ধাপে থেমে যাবে।',
     action: { default_title: 'ব্রাউজার এজেন্ট', default_icon: 'icons/icon-48.png' },
     icons: { 16: 'icons/icon-16.png', 32: 'icons/icon-32.png', 48: 'icons/icon-48.png', 128: 'icons/icon-128.png' },
-    permissions: ['tabs', 'scripting', 'storage'],
+    permissions: ['tabs', 'scripting', 'storage', 'alarms'],
     host_permissions: ['<all_urls>'],
     content_scripts: [{
       matches: ['<all_urls>'],

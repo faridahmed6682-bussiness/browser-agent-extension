@@ -261,7 +261,7 @@ test('android manifest: panel-as-tab (no popup), no sidePanel, guarded calls, CI
   assert.equal(m.action.default_popup, undefined, 'no popup: action opens panel as tab');
   assert.ok(!m.permissions.includes('sidePanel'));
   assert.equal(m.side_panel, undefined);
-  assert.deepEqual(m.permissions, ['tabs', 'scripting', 'storage']);
+  assert.deepEqual(m.permissions, ['tabs', 'scripting', 'storage', 'alarms']);
   assert.deepEqual(m.host_permissions, ['<all_urls>']);
   assert.match(background, /api\.sidePanel && typeof api\.sidePanel\.open === 'function'/);
   assert.match(ci, /browser-agent-extension-android-lemur-v1\.0\./);
