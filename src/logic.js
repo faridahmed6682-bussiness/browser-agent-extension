@@ -2601,6 +2601,41 @@ var Logic = (function () {
    * unique fingerprint match elsewhere on the page is not proof it is
    * the same control the user/model saw.
    */
+  function stripPlaceholderField(info) {
+    if (!info || typeof info !== 'object') return info;
+    var ph = cleanText(info.placeholder || '', 1000);
+    if (!ph) return info;
+    var stripOne = function (raw) {
+      var s = cleanText(raw || '', 10000);
+      if (!s) return '';
+      if (s.toLowerCase() === ph.toLowerCase()) return '';
+      var escaped = ph.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      s = s.replace(new RegExp('(?:^|\\s+)' + escaped + '(?:\\s+|$)', 'ig'), ' ');
+      return cleanText(s, 10000);
+    };
+    return Object.assign({}, info, {
+      placeholder: '',
+      label: stripOne(info.label || ''),
+      labelFull: stripOne(info.labelFull || info.label || '')
+    });
+  }
+
+  function canIgnoreAnimatedPlaceholderDrift(expectedInfo, currentInfo) {
+    if (!expectedInfo || !currentInfo) return false;
+    if (!isInputLike(expectedInfo) || !isInputLike(currentInfo)) return false;
+    var expType = String(expectedInfo.type || '').toLowerCase();
+    var curType = String(currentInfo.type || '').toLowerCase();
+    if (/^(button|submit|reset|image|checkbox|radio|file|hidden)$/.test(expType) ||
+        /^(button|submit|reset|image|checkbox|radio|file|hidden)$/.test(curType)) return false;
+    if (isSecretElement(expectedInfo) || isSecretElement(currentInfo)) return false;
+    if (isAuthElement(expectedInfo) || isAuthElement(currentInfo)) return false;
+    if (isPaymentOrDeleteElement(expectedInfo) || isPaymentOrDeleteElement(currentInfo)) return false;
+    if (cleanText(expectedInfo.placeholder || '', 1000).toLowerCase() ===
+        cleanText(currentInfo.placeholder || '', 1000).toLowerCase()) return false;
+    return fingerprint(stripPlaceholderField(expectedInfo)) ===
+      fingerprint(stripPlaceholderField(currentInfo));
+  }
+
   function decideRevalidation(expected, current) {
     if (!expected) return { decision: 'stale', reason: 'no-expected' };
     if (!current || !current.connected) return { decision: 'stale', reason: 'disconnected' };
@@ -5317,7 +5352,8 @@ var Logic = (function () {
     compactRole: compactRole,
     compactHref: compactHref,
     formatA11yOutline: formatA11yOutline,
-    formatCompactA11ySnapshot: formatCompactA11ySnapshot
+    formatCompactA11ySnapshot: formatCompactA11ySnapshot,
+    canIgnoreAnimatedPlaceholderDrift: canIgnoreAnimatedPlaceholderDrift
   };
 })();
 

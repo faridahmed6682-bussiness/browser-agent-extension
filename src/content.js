@@ -16,7 +16,7 @@
     '[contenteditable="plaintext-only"]', '[contenteditable]', '[tabindex]'
   ].join(',');
 
-  var state = { snapshotId: 0, refs: new Map(), stoppedRunId: null, activeRunId: null };
+  var state = { snapshotId: 0, refs: new Map(), stoppedRunId: null, activeRunId: null, openRoots: [] };
 
   /* Password-ness memory: once an element is seen as
    * type=password (or password autocomplete), it stays
@@ -103,7 +103,7 @@
       var refId = entries[i][0];
       var el = entries[i][1];
       if (!el || !el.isConnected || typeof el.getBoundingClientRect !== 'function') continue;
-      var r = el.getBoundingClientRect();
+      var r = viewportRect(el);
       if (r.width < 6 || r.height < 6) continue;
       if (r.bottom < 0 || r.right < 0 || (vw && r.left > vw) || (vh && r.top > vh)) continue;
       var box = document.createElement('div');
@@ -865,7 +865,7 @@
     var fresh = elements.map(function (info) {
       var entry = state.refs.get(info.ref);
       if (!entry || !entry.el.isConnected) return info;
-      var r = entry.el.getBoundingClientRect();
+      var r = viewportRect(entry.el);
       return { ref: info.ref, rect: { left: r.left, top: r.top, width: r.width, height: r.height } };
     });
     var positions = Logic.badgePositions(fresh,
@@ -896,7 +896,7 @@
 
   function showRing(el) {
     ensureOverlay();
-    var r = el.getBoundingClientRect();
+    var r = viewportRect(el);
     var pad = 5;
     var local = overlayLocalPoint(cursor.host, r.left - pad, r.top - pad);
     cursor.ring.style.width =
@@ -966,8 +966,141 @@
     });
   }
 
-  function elementCenter(el) {
+  function parentOrHost(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    var pn = node.parentNode;
+    if (pn && pn.nodeType === 11 && pn.host) return pn.host;
+    var doc = node.ownerDocument;
+    if (doc && doc !== document && (node === doc.documentElement || pn === doc)) {
+      try {
+        var view = doc.defaultView;
+        if (view && view.frameElement) return view.frameElement;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function parentOrHostSameDoc(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    var pn = node.parentNode;
+    if (pn && pn.nodeType === 11 && pn.host) return pn.host;
+    return null;
+  }
+
+  function deepContains(ancestor, node) {
+    var cur = node;
+    for (var hops = 0; cur && hops < 64; hops++) {
+      if (cur === ancestor) return true;
+      cur = parentOrHost(cur);
+    }
+    return false;
+  }
+
+  function rootNodeFor(el) {
+    try {
+      if (el && typeof el.getRootNode === 'function') {
+        var r = el.getRootNode();
+        if (r) return r;
+      }
+    } catch (e) {}
+    return (el && el.ownerDocument) || document;
+  }
+
+  function findById(el, id) {
+    if (!id) return null;
+    var root = rootNodeFor(el);
+    try {
+      if (root && typeof root.getElementById === 'function') {
+        var direct = root.getElementById(id);
+        if (direct) return direct;
+      } else if (root && typeof root.querySelector === 'function' && typeof CSS !== 'undefined' && CSS.escape) {
+        var q = root.querySelector('#' + CSS.escape(id));
+        if (q) return q;
+      }
+    } catch (e) {}
+    var doc = (el && el.ownerDocument) || document;
+    try { return doc.getElementById(id); } catch (e) { return null; }
+  }
+
+  function findLabelFor(el) {
+    if (!el || !el.id) return null;
+    var esc = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(el.id) : String(el.id).replace(/"/g, '\\"');
+    var sel = 'label[for="' + esc + '"]';
+    var root = rootNodeFor(el);
+    try {
+      if (root && typeof root.querySelector === 'function') {
+        var hit = root.querySelector(sel);
+        if (hit) return hit;
+      }
+    } catch (e) {}
+    var doc = (el && el.ownerDocument) || document;
+    try { return doc.querySelector(sel); } catch (e) { return null; }
+  }
+
+  function deepClosest(el, selector) {
+    var cur = el;
+    for (var hops = 0; cur && hops < 32; hops++) {
+      try {
+        if (cur.closest) {
+          var found = cur.closest(selector);
+          if (found) return found;
+        } else if (cur.matches && cur.matches(selector)) {
+          return cur;
+        }
+      } catch (e) {}
+      cur = parentOrHostSameDoc(cur);
+    }
+    return null;
+  }
+
+  function deepActiveElement(doc) {
+    try {
+      var active = (doc || document).activeElement;
+      for (var d = 0; active && d < 8; d++) {
+        if (active.shadowRoot && active.shadowRoot.activeElement) {
+          active = active.shadowRoot.activeElement;
+        } else {
+          break;
+        }
+      }
+      return active;
+    } catch (e) { return null; }
+  }
+
+  function shadowHostLabelOf(el) {
+    var root = rootNodeFor(el);
+    if (!root || !root.host) return '';
+    var host = root.host;
+    return (host.getAttribute && (
+      host.getAttribute('aria-label') ||
+      host.getAttribute('label') ||
+      host.getAttribute('placeholder') ||
+      host.getAttribute('title')
+    )) || '';
+  }
+
+  function viewportRect(el) {
     var r = el.getBoundingClientRect();
+    var left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+    try {
+      var doc = el.ownerDocument;
+      var win = doc && doc.defaultView;
+      for (var hops = 0; win && win !== window && win.frameElement && hops < 6; hops++) {
+        var fr = win.frameElement.getBoundingClientRect();
+        left += fr.left; right += fr.left;
+        top += fr.top; bottom += fr.top;
+        doc = win.frameElement.ownerDocument;
+        win = doc && doc.defaultView;
+      }
+    } catch (e) {}
+    return { left: left, top: top, right: right, bottom: bottom, width: r.width, height: r.height };
+  }
+
+  function elementCenter(el) {
+    var r = viewportRect(el);
     return {
       x: Math.min(Math.max(r.left + r.width / 2, 0), window.innerWidth - 1),
       y: Math.min(Math.max(r.top + r.height / 2, 0), window.innerHeight - 1)
@@ -982,7 +1115,7 @@
       setTimeout(resolve, (reducedMotion() ? 120 : 800) + 200); /* rAF may not fire in a background tab */
       var lastTop = null, stable = 0;
       var check = function () {
-        var top = el && el.isConnected ? el.getBoundingClientRect().top : window.scrollY;
+        var top = el && el.isConnected ? viewportRect(el).top : window.scrollY;
         if (lastTop !== null && Math.abs(top - lastTop) < 0.5) stable++;
         else stable = 0;
         lastTop = top;
@@ -994,7 +1127,7 @@
   }
 
   async function ensureVisible(el) {
-    var r = el.getBoundingClientRect();
+    var r = viewportRect(el);
     var inView = r.bottom > 0 && r.top < window.innerHeight &&
       r.right > 0 && r.left < window.innerWidth &&
       r.top >= 0 && r.bottom <= window.innerHeight;
@@ -1057,20 +1190,25 @@
   function isVisible(el) {
     if (!el || !el.isConnected) return false;
     if (el.type === 'hidden') return false;
-    /* Every ancestor, no hop cap: a display:none / clipped /
-     * scaleX(0) wrapper 20 levels up still hides the control. */
+    /* Every ancestor across Shadow DOM hosts and same-origin iframes:
+     * a display:none / clipped / scaleX(0) wrapper still hides the control. */
     var node = el;
     while (node && node !== document.documentElement) {
       if (node.inert) return false;
       if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return false;
-      var style = getComputedStyle(node);
+      var view = (node.ownerDocument && node.ownerDocument.defaultView) || window;
+      var style = view.getComputedStyle(node);
       if (style.display === 'none' || style.visibility === 'hidden' ||
           style.visibility === 'collapse' || Number(style.opacity) === 0) return false;
       if (style.contentVisibility === 'hidden') return false;
       if (node === el && style.pointerEvents === 'none') return false;
+      if (node.tagName && node.tagName.toLowerCase() === 'iframe') {
+        var fr = node.getBoundingClientRect();
+        if (fr.width === 0 && fr.height === 0) return false;
+      }
       if (clipHides(style)) return false;
       if (transformCollapses(style)) return false;
-      node = node.parentElement;
+      node = parentOrHost(node);
     }
     var r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) return false;
@@ -1083,11 +1221,11 @@
     var describedby = el.getAttribute && el.getAttribute('aria-describedby');
     if (describedby) {
       describedby.split(/\s+/).forEach(function (id) {
-        var n = document.getElementById(id);
+        var n = findById(el, id);
         if (n) parts.push(n.innerText || n.textContent || '');
       });
     }
-    var fieldset = el.closest && el.closest('fieldset');
+    var fieldset = deepClosest(el, 'fieldset');
     if (fieldset) {
       var legend = fieldset.querySelector('legend');
       if (legend) parts.push(legend.innerText || '');
@@ -1100,7 +1238,7 @@
   /* Row/ancestor context (hash only) so identical buttons in
    * different rows get different fingerprints. */
   function ancestorContextHash(el) {
-    var row = el.closest && el.closest('tr, li, [role="row"], [role="listitem"], article');
+    var row = deepClosest(el, 'tr, li, [role="row"], [role="listitem"], article');
     if (!row) return '';
     return Logic.hashString(Logic.cleanText(row.innerText || row.textContent || '', 500));
   }
@@ -1111,14 +1249,14 @@
     var labelledby = el.getAttribute && el.getAttribute('aria-labelledby');
     if (labelledby) {
       var parts = labelledby.split(/\s+/).map(function (id) {
-        var n = document.getElementById(id);
+        var n = findById(el, id);
         return n ? n.innerText : '';
       }).filter(Boolean);
       if (parts.length) return parts.join(' ');
     }
     if (el.labels && el.labels.length) return el.labels[0].innerText;
     if (el.id) {
-      var lab = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      var lab = findLabelFor(el);
       if (lab) return lab.innerText;
     }
     if (el.placeholder) return el.placeholder;
@@ -1128,6 +1266,8 @@
     if (tag === 'input' && /^(button|submit|reset)$/i.test(el.type || '') && el.value) return el.value;
     var text = (el.innerText || el.textContent || '').trim();
     if (text) return text;
+    var hostLabel = shadowHostLabelOf(el);
+    if (hostLabel) return hostLabel;
     return el.name || el.id || '';
   }
 
@@ -1159,7 +1299,7 @@
     var labelledby = el.getAttribute && el.getAttribute('aria-labelledby');
     if (labelledby) {
       labelledby.split(/\s+/).forEach(function (id) {
-        var n = document.getElementById(id);
+        var n = findById(el, id);
         if (n && (n.innerText || n.textContent)) parts.push(n.innerText || n.textContent);
       });
     }
@@ -1203,7 +1343,7 @@
   /* Button/span/label inside <a href>: clicking it also navigates
    * to the ancestor link, so the gate needs that href/target. */
   function ancestorLinkOf(el) {
-    var a = el.closest && el.closest('a[href]');
+    var a = (el.closest && el.closest('a[href]')) || deepClosest(el, 'a[href]');
     if (!a || a === el) return { href: '', target: '' };
     return {
       href: a.getAttribute('href') || '',
@@ -1221,7 +1361,7 @@
   }
 
   function formContextOf(el) {
-    var form = el.form || (el.closest && el.closest('form'));
+    var form = el.form || (el.closest && el.closest('form')) || deepClosest(el, 'form');
     if (!form) return null;
     var label = '';
     var aria = form.getAttribute && form.getAttribute('aria-label');
@@ -1340,7 +1480,7 @@
   function describe(el, ref, opts) {
     var light = !!(opts && opts.light);
     var tag = el.tagName.toLowerCase();
-    var rect = el.getBoundingClientRect();
+    var rect = viewportRect(el);
     var fold = rect.bottom < 0 ? 'above' : (rect.top > window.innerHeight ? 'below' : 'in');
     /* label is display-truncated; labelFull/ariaLabel/placeholder/name/id
      * stay untruncated for secret + consequential classification. */
@@ -1398,7 +1538,7 @@
       expanded: el.getAttribute && el.hasAttribute('aria-expanded')
         ? el.getAttribute('aria-expanded') === 'true' : undefined,
       pressed: !!(el.getAttribute && el.getAttribute('aria-pressed') === 'true'),
-      focused: document.activeElement === el,
+      focused: deepActiveElement(el.ownerDocument) === el,
       fold: fold,
       rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
     };
@@ -1409,7 +1549,7 @@
      * as secret. No values are captured. */
     if (tag === 'label') {
       var control = el.control ||
-        (el.htmlFor ? document.getElementById(el.htmlFor) : null) ||
+        (el.htmlFor ? findById(el, el.htmlFor) : null) ||
         (el.querySelector ? el.querySelector('input, button, select, textarea') : null);
       if (control && control !== el) {
         var controlOwnLabel = ownLabelOf(control);
@@ -1655,6 +1795,125 @@
     return out;
   }
 
+  function findDialogs() {
+    var selector = 'dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"]';
+    var out = [];
+    var seen = new Set();
+    try {
+      var top = document.querySelectorAll(selector);
+      for (var i = 0; i < top.length; i++) {
+        if (!seen.has(top[i])) { seen.add(top[i]); out.push(top[i]); }
+      }
+    } catch (e) {}
+    /* Also catch modal dialogs hosted inside open shadow roots (bounded). */
+    try {
+      var hosts = document.querySelectorAll('*');
+      var checked = 0;
+      for (var h = 0; h < hosts.length && checked < 40 && h < 4000; h++) {
+        var sr = hosts[h].shadowRoot;
+        if (!sr || isOverlayNode(hosts[h])) continue;
+        checked++;
+        var nestedDialogs = sr.querySelectorAll(selector);
+        for (var d = 0; d < nestedDialogs.length; d++) {
+          if (!seen.has(nestedDialogs[d])) { seen.add(nestedDialogs[d]); out.push(nestedDialogs[d]); }
+        }
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  function collectDeepInteractive(startRoot, opts) {
+    var selector = (opts && opts.selector) || SELECTOR;
+    var maxMatched = (opts && opts.maxMatched) || 3000;
+    var maxVisited = (opts && opts.maxVisited) || 15000;
+    var maxMs = (opts && opts.maxMs) || 400;
+    var maxDepth = (opts && opts.maxDepth) || 6;
+    var start = Date.now();
+    var out = [];
+    var seen = new Set();
+    var openRoots = [];
+    var visitedRoots = new Set();
+    var truncated = false;
+    var visited = 0;
+
+    var walk = function (root, depth) {
+      if (!root || truncated || depth > maxDepth || visitedRoots.has(root)) return;
+      visitedRoots.add(root);
+      if (root !== document && root !== document.body && root !== startRoot) {
+        openRoots.push(root);
+      }
+      try {
+        if (root.matches && !isOverlayNode(root) && root.matches(selector) && !seen.has(root)) {
+          seen.add(root);
+          out.push(root);
+        }
+      } catch (e) {}
+      var all;
+      try { all = root.querySelectorAll('*'); } catch (e) { return; }
+      for (var i = 0; i < all.length; i++) {
+        visited++;
+        if (out.length >= maxMatched || visited >= maxVisited ||
+            (i % 50 === 49 && Date.now() - start > maxMs)) {
+          truncated = true;
+          return;
+        }
+        var node = all[i];
+        if (isOverlayNode(node)) continue;
+        try {
+          if (node.matches && node.matches(selector) && !seen.has(node)) {
+            seen.add(node);
+            out.push(node);
+          }
+        } catch (e) {}
+        if (node.shadowRoot) {
+          walk(node.shadowRoot, depth + 1);
+          if (truncated) return;
+        }
+        if (node.tagName && node.tagName.toLowerCase() === 'iframe') {
+          var fdoc = null;
+          try { fdoc = node.contentDocument; } catch (e) { fdoc = null; }
+          if (fdoc && fdoc.body && isVisible(node)) {
+            walk(fdoc.body, depth + 1);
+            if (truncated) return;
+          }
+        }
+      }
+    };
+    walk(startRoot, 0);
+    return { nodes: out, openRoots: openRoots, truncated: truncated, visited: visited };
+  }
+
+  function shadowTextSnippet(openRoots, maxLen) {
+    if (!openRoots || !openRoots.length) return '';
+    var parts = [];
+    var total = 0;
+    for (var ri = 0; ri < openRoots.length && total < maxLen; ri++) {
+      var sr = openRoots[ri];
+      try {
+        var doc = (sr.host && sr.host.ownerDocument) || sr.ownerDocument || document;
+        var rootEl = sr.host ? sr : (sr.body || sr);
+        if (sr.host && (!sr.host.isConnected || isOverlayNode(sr.host))) continue;
+        var walker = doc.createTreeWalker(
+          rootEl,
+          typeof NodeFilter !== 'undefined' ? NodeFilter.SHOW_TEXT : 4,
+          null
+        );
+        var tn;
+        while ((tn = walker.nextNode()) && total < maxLen) {
+          var p = tn.parentElement;
+          if (!p) continue;
+          var pt = (p.tagName || '').toUpperCase();
+          if (pt === 'STYLE' || pt === 'SCRIPT' || pt === 'TEMPLATE' || pt === 'NOSCRIPT') continue;
+          var s = (tn.nodeValue || '').replace(/\s+/g, ' ').trim();
+          if (s.length < 2) continue;
+          parts.push(s);
+          total += s.length + 1;
+        }
+      } catch (e) {}
+    }
+    return Logic.cleanText(parts.join(' '), maxLen);
+  }
+
   function takeSnapshot() {
     state.snapshotId += 1;
     var snapshotId = state.snapshotId;
@@ -1667,7 +1926,7 @@
      * second modal — snapshotting it would offer dead refs. */
     var dialog = null;
     var dialogScore = -1;
-    var dialogs = document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"]');
+    var dialogs = findDialogs();
     for (var d = 0; d < dialogs.length; d++) {
       if (!isVisible(dialogs[d])) continue;
       var stackIdx = topLayerStack.indexOf(dialogs[d]);
@@ -1675,12 +1934,15 @@
       if (score > dialogScore) { dialogScore = score; dialog = dialogs[d]; }
     }
     var root = dialog || document.body;
-    var nodes = root ? Array.prototype.slice.call(root.querySelectorAll(SELECTOR)) : [];
-    if (dialog && dialog.matches && dialog.matches(SELECTOR)) nodes.unshift(dialog);
+    var collected = root
+      ? collectDeepInteractive(root, { selector: SELECTOR, maxMatched: 3000, maxVisited: 15000, maxMs: 400 })
+      : { nodes: [], openRoots: [], truncated: false, visited: 0 };
+    var nodes = collected.nodes;
+    state.openRoots = collected.openRoots || [];
 
     var seen = new Set();
     var candidates = [];
-    var snapshotTruncated = false;
+    var snapshotTruncated = !!collected.truncated;
     var scanStart0 = Date.now();
     for (var i = 0; i < nodes.length; i++) {
       /* Bounded scan: a huge DOM cannot stall the agent; the
@@ -1707,7 +1969,7 @@
     /* Viewport-first before the 100-ref cap; describe() (expensive)
      * runs only for the elements that make the cap. */
     var folded = candidates.map(function (el) {
-      var r = el.getBoundingClientRect();
+      var r = viewportRect(el);
       return { el: el, fold: r.bottom < 0 ? 'above' : (r.top > window.innerHeight ? 'below' : 'in') };
     });
     var ordered = Logic.viewportFirst(folded);
@@ -1735,6 +1997,12 @@
 
     var excerptRoot = dialog || document.querySelector('main') || document.body;
     var excerpt = excerptRoot ? Logic.cleanText((excerptRoot.innerText || '').slice(0, 20000), Logic.MAX_EXCERPT) : '';
+    if (excerpt.length < 120 && state.openRoots.length) {
+      var shadowExcerpt = shadowTextSnippet(state.openRoots, Math.max(200, Logic.MAX_EXCERPT - excerpt.length));
+      if (shadowExcerpt) {
+        excerpt = Logic.cleanText((excerpt ? excerpt + ' ' : '') + shadowExcerpt, Logic.MAX_EXCERPT);
+      }
+    }
 
     /* Safety scan: every input-like field in the WHOLE document,
      * ignoring the 100-ref cap and dialog scoping, so a password/OTP/
@@ -1793,18 +2061,24 @@
     var collectA11yOutline = function () {
       var out = [];
       try {
-        var nodes = document.querySelectorAll('h1, h2, h3, [role="heading"], [role="alert"], [role="status"], main, nav');
-        for (var oi = 0; oi < nodes.length && out.length < 10; oi++) {
-          var nd = nodes[oi];
-          if (!nd || isOverlayNode(nd) || !isVisible(nd)) continue;
-          var otag = nd.tagName ? nd.tagName.toLowerCase() : '';
-          var orole = (nd.getAttribute && nd.getAttribute('role')) || otag;
-          var otext = '';
-          if (otag === 'h1' || otag === 'h2' || otag === 'h3' || orole === 'heading' || orole === 'alert' || orole === 'status') {
-            otext = Logic.cleanText((nd.getAttribute && nd.getAttribute('aria-label')) || nd.innerText || '', 60);
-            if (!otext) continue;
+        var outlineSel = 'h1, h2, h3, [role="heading"], [role="alert"], [role="status"], main, nav';
+        var searchRoots = [document].concat(state.openRoots || []);
+        for (var srIdx = 0; srIdx < searchRoots.length && out.length < 10; srIdx++) {
+          var sroot = searchRoots[srIdx];
+          if (!sroot || typeof sroot.querySelectorAll !== 'function') continue;
+          var nodes = sroot.querySelectorAll(outlineSel);
+          for (var oi = 0; oi < nodes.length && out.length < 10; oi++) {
+            var nd = nodes[oi];
+            if (!nd || isOverlayNode(nd) || !isVisible(nd)) continue;
+            var otag = nd.tagName ? nd.tagName.toLowerCase() : '';
+            var orole = (nd.getAttribute && nd.getAttribute('role')) || otag;
+            var otext = '';
+            if (otag === 'h1' || otag === 'h2' || otag === 'h3' || orole === 'heading' || orole === 'alert' || orole === 'status') {
+              otext = Logic.cleanText((nd.getAttribute && nd.getAttribute('aria-label')) || nd.innerText || '', 60);
+              if (!otext) continue;
+            }
+            out.push({ tag: otag, role: orole, text: otext });
           }
-          out.push({ tag: otag, role: orole, text: otext });
         }
       } catch (oe) {}
       return out;
@@ -1866,6 +2140,22 @@
     var html = document.documentElement ? document.documentElement.innerHTML : '';
     if (cursor.host) html = html.replace(cursor.host.outerHTML, '');
     if (mini.host) html = html.replace(mini.host.outerHTML, '');
+    if (state.openRoots && state.openRoots.length) {
+      var extraHtml = [];
+      for (var i = 0; i < state.openRoots.length && i < 25; i++) {
+        var sr = state.openRoots[i];
+        try {
+          if (sr && sr.host && sr.host.isConnected && !isOverlayNode(sr.host)) {
+            extraHtml.push(String(sr.innerHTML || '').slice(0, 1500));
+          } else if (sr && sr.ownerDocument && sr.ownerDocument.defaultView &&
+              sr.ownerDocument.defaultView.frameElement &&
+              sr.ownerDocument.defaultView.frameElement.isConnected) {
+            extraHtml.push(String(sr.innerHTML || '').slice(0, 1500));
+          }
+        } catch (e) {}
+      }
+      if (extraHtml.length) html += '\n<!--openRoots-->\n' + extraHtml.join('|');
+    }
     return {
       url: location.href,
       scrollY: window.scrollY,
@@ -1874,15 +2164,93 @@
     };
   }
 
+  function elementAtViewportPoint(x, y) {
+    var top = document.elementFromPoint(x, y);
+    var lx = x, ly = y;
+    for (var depth = 0; top && depth < 12; depth++) {
+      if (isOverlayNode(top)) return top;
+      if (top.shadowRoot && typeof top.shadowRoot.elementFromPoint === 'function') {
+        var innerS = top.shadowRoot.elementFromPoint(lx, ly);
+        if (innerS && innerS !== top) {
+          top = innerS;
+          continue;
+        }
+      }
+      if (top.tagName && top.tagName.toLowerCase() === 'iframe') {
+        var fdoc = null;
+        try { fdoc = top.contentDocument; } catch (e) { fdoc = null; }
+        if (fdoc && typeof fdoc.elementFromPoint === 'function') {
+          var fr = top.getBoundingClientRect();
+          lx = lx - fr.left;
+          ly = ly - fr.top;
+          var innerF = fdoc.elementFromPoint(lx, ly);
+          if (innerF && innerF !== top) {
+            top = innerF;
+            continue;
+          }
+        }
+      }
+      break;
+    }
+    return top;
+  }
+
+  function hitsTargetNode(top, el) {
+    if (!top || isOverlayNode(top) || top === el || deepContains(el, top) || deepContains(top, el)) return true;
+    return false;
+  }
+
+  function isMajorModalBlocker(top) {
+    if (!top) return false;
+    var tag = (top.tagName || '').toUpperCase();
+    if (tag === 'DIALOG' || tag === 'IFRAME') return true;
+    try {
+      var dlg = deepClosest(top, 'dialog[open], [role="dialog"], [aria-modal="true"]');
+      if (dlg) return true;
+    } catch (e) {}
+    return false;
+  }
+
+  function isDecorativeParticleBlocker(top) {
+    if (!top || isMajorModalBlocker(top)) return false;
+    try {
+      if (top.getAttribute && top.getAttribute('aria-hidden') === 'true') return true;
+      if (deepClosest(top, '[aria-hidden="true"]')) return true;
+    } catch (e) {}
+    try {
+      var br = viewportRect(top);
+      if (br && br.width <= 90 && br.height <= 90) return true;
+    } catch (e) {}
+    return false;
+  }
+
   function occluded(el) {
-    var r = el.getBoundingClientRect();
+    var r = viewportRect(el);
     var x = Math.min(Math.max(r.left + r.width / 2, 0), window.innerWidth - 1);
     var y = Math.min(Math.max(r.top + r.height / 2, 0), window.innerHeight - 1);
     if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) return false;
     var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     if (cx < 0 || cy < 0 || cx >= window.innerWidth || cy >= window.innerHeight) return false;
-    var top = document.elementFromPoint(x, y);
-    if (!top || isOverlayNode(top) || top === el || el.contains(top) || top.contains(el)) return false;
+    var top = elementAtViewportPoint(x, y);
+    if (!top || isOverlayNode(top) || top === el || deepContains(el, top) || deepContains(top, el)) return false;
+    if (!isMajorModalBlocker(top) && r.width >= 16 && r.height >= 16) {
+      var vl = Math.max(0, r.left), vr = Math.min(window.innerWidth - 1, r.right);
+      var vt = Math.max(0, r.top), vb = Math.min(window.innerHeight - 1, r.bottom);
+      var vw = vr - vl, vh = vb - vt;
+      if (vw >= 8 && vh >= 8) {
+        var pts = [
+          [vl + vw * 0.2, vt + vh * 0.2],
+          [vl + vw * 0.8, vt + vh * 0.2],
+          [vl + vw * 0.2, vt + vh * 0.8],
+          [vl + vw * 0.8, vt + vh * 0.8]
+        ];
+        var hits = 0;
+        for (var pi = 0; pi < pts.length; pi++) {
+          if (hitsTargetNode(elementAtViewportPoint(pts[pi][0], pts[pi][1]), el)) hits++;
+        }
+        if ((isDecorativeParticleBlocker(top) && hits >= 2) || hits >= 3) return false;
+      }
+    }
     return true;
   }
 
@@ -1890,11 +2258,18 @@
     var entry = state.refs.get(action.ref);
     if (!entry) return { decision: 'stale', reason: 'unknown-ref' };
     var el = entry.el;
-    var rect = el.isConnected ? el.getBoundingClientRect() : null;
+    var rect = el.isConnected ? viewportRect(el) : null;
+    var liveInfo = el.isConnected ? describe(el, action.ref) : null;
+    var liveFp = liveInfo ? liveInfo.fingerprint : '';
+    if (liveInfo && liveFp !== entry.info.fingerprint &&
+        typeof Logic.canIgnoreAnimatedPlaceholderDrift === 'function' &&
+        Logic.canIgnoreAnimatedPlaceholderDrift(entry.info, liveInfo)) {
+      liveFp = entry.info.fingerprint;
+    }
     var current = {
       snapshotId: state.snapshotId,
       connected: !!el.isConnected,
-      fingerprint: el.isConnected ? describe(el, action.ref).fingerprint : '',
+      fingerprint: liveFp,
       visible: isVisible(el),
       /* Only judged when the caller has already scrolled the
        * target into view (post-scroll viewport check). */
@@ -1917,13 +2292,16 @@
   }
 
   function nativeClick(el) {
+    var doc = el.ownerDocument || document;
+    var view = doc.defaultView || window;
     var tag = el.tagName.toLowerCase();
     var native = /^(a|button|input|select|summary|label)$/.test(tag);
     if (native && typeof el.click === 'function') { el.click(); return; }
     var r = el.getBoundingClientRect();
     var opts = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
     ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (name) {
-      var Ev = name.indexOf('pointer') === 0 && typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent;
+      var Ev = name.indexOf('pointer') === 0 && typeof view.PointerEvent !== 'undefined'
+        ? view.PointerEvent : (view.MouseEvent || MouseEvent);
       el.dispatchEvent(new Ev(name, opts));
     });
   }
@@ -1977,12 +2355,22 @@
     };
     el.focus();
     if (!isTypable(el)) return false; /* focus handler swapped state */
+    var doc = el.ownerDocument || document;
+    var view = doc.defaultView || window;
+    var InputEv = view.InputEvent || InputEvent;
+    var Ev = view.Event || Event;
+    var KeyEv = view.KeyboardEvent || KeyboardEvent;
     if (el.isContentEditable) {
-      document.execCommand('selectAll', false, null);
-      var ok = document.execCommand('insertText', false, text);
+      var ok = false;
+      try {
+        if (typeof doc.execCommand === 'function') {
+          doc.execCommand('selectAll', false, null);
+          ok = !!doc.execCommand('insertText', false, text);
+        }
+      } catch (e) { ok = false; }
       if (!ok) {
         el.textContent = text;
-        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
+        el.dispatchEvent(new InputEv('input', { bubbles: true, data: text }));
       }
     } else if (el.tagName.toLowerCase() === 'select') {
       var matched = false;
@@ -1993,15 +2381,16 @@
         }
       }
       if (!matched) return false;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new Ev('input', { bubbles: true }));
+      el.dispatchEvent(new Ev('change', { bubbles: true }));
     } else {
       var proto = el.tagName.toLowerCase() === 'textarea'
-        ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        ? (view.HTMLTextAreaElement || HTMLTextAreaElement).prototype
+        : (view.HTMLInputElement || HTMLInputElement).prototype;
       var setter = Object.getOwnPropertyDescriptor(proto, 'value');
       if (setter && setter.set) setter.set.call(el, text); else el.value = text;
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new InputEv('input', { bubbles: true, data: text }));
+      el.dispatchEvent(new Ev('change', { bubbles: true }));
     }
     /* Wait/recheck: two checkpoints (~90ms, ~240ms) so a value
      * applied asynchronously gets its chance and a value
@@ -2030,7 +2419,7 @@
        * from one to the other after a throw: that would submit
        * to an ungated destination. A form-less JS chat box gets
        * the Enter key events its handler listens for. */
-      var form = el.form || (el.closest && el.closest('form'));
+      var form = el.form || (el.closest && el.closest('form')) || deepClosest(el, 'form');
       if (form && typeof form.requestSubmit === 'function') {
         var defaultSubmitter = form.querySelector
           ? form.querySelector('input[type="submit"], input[type="image"],' +
@@ -2045,7 +2434,7 @@
         } catch (e) { return false; }
       } else {
         ['keydown', 'keypress', 'keyup'].forEach(function (name) {
-          el.dispatchEvent(new KeyboardEvent(name, {
+          el.dispatchEvent(new KeyEv(name, {
             bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13
           }));
         });
