@@ -32,6 +32,23 @@ asset names always agree).
   per-step timing receipt with p50/p95.
 
 ### Fixed
+- Labelled controls gate on the labelled control itself: an
+  innocent label for a Pay/Delete/Cancel-subscription/Log-in
+  button confirms even in Allow mode, label→button `formaction`
+  (submit, no-type and type=button) is destination-gated, and
+  the fingerprint carries labelled id/name/label plus
+  `formtarget`. Stated secrets with punctuation/Bengali forms
+  ("password is: X", "password is - X", "পাসওয়ার্ড: X",
+  "টোকেন: X", "pwd/passwd is X") are redacted; Verify
+  code/number and `verifyCode` fields are secret. "Verify you
+  are human" / "I am human" checkboxes and `notRobot` /
+  `robot-check` name/id/class pause as CAPTCHA. Sensitive paths
+  /buy-now, /send-money, /cancel-subscription, /cancel-order,
+  /orders/confirm, /purchase and /confirm-purchase confirm on
+  click and navigate. Split codes with pipe/comma/parentheses/
+  NBSP and mathematical digits are redacted; the route cache
+  refuses shorter token-like segments; select fingerprints hash
+  all options, not just the 20 shown.
 - Destination gates judge the actual destination: click uses the
   control's own `formaction` || form action (label[for] uses its
   labelled submit's), type+Enter uses the default submitter's

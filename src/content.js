@@ -503,6 +503,9 @@
       placeholder: el.placeholder || '',
       id: el.id || '',
       name: el.name || '',
+      /* className is a classification signal (robot-check,
+       * verify-code, delete-btn); never shown to the model. */
+      className: typeof el.className === 'string' ? el.className : '',
       maxLength: typeof el.maxLength === 'number' && el.maxLength > 0 ? el.maxLength : undefined,
       autocomplete: el.getAttribute ? (el.getAttribute('autocomplete') || '') : '',
       inputMode: el.getAttribute ? (el.getAttribute('inputmode') || '') : '',
@@ -541,13 +544,21 @@
           type: (control.type || '').toLowerCase(),
           id: control.id || '',
           name: control.name || '',
+          className: typeof control.className === 'string' ? control.className : '',
           label: Logic.cleanText(labelOf(control), 120),
+          ariaLabel: control.getAttribute ? (control.getAttribute('aria-label') || '') : '',
           placeholder: control.placeholder || '',
           autocomplete: control.getAttribute ? (control.getAttribute('autocomplete') || '') : '',
           formActionAttr: control.getAttribute ? (control.getAttribute('formaction') || '') : '',
           hasFormActionAttr: !!(control.hasAttribute && control.hasAttribute('formaction')),
           formAction: control.form && control.form.getAttribute
-            ? (control.form.getAttribute('action') || '') : ''
+            ? (control.form.getAttribute('action') || '') : '',
+          /* The labelled control's formtarget (else its form's
+           * target) decides which window a label click opens. */
+          formTargetAttr: control.getAttribute ? (control.getAttribute('formtarget') || '') : '',
+          targetAttr: control.getAttribute ? (control.getAttribute('target') || '') : '',
+          formTarget: control.form && control.form.getAttribute
+            ? (control.form.getAttribute('target') || '') : ''
         };
       }
     }
@@ -560,6 +571,18 @@
         return { label: Logic.cleanText(o.text || o.value || '', 60),
           selected: !!o.selected, valueHash: Logic.hashString(o.value || '') };
       });
+      /* optionsHash covers ALL options (incremental hash, values
+       * only as hashes), not just the 20 shown: an option past
+       * the cap changing must still change the fingerprint. */
+      var optionsHash = '';
+      for (var oi = 0; oi < el.options.length; oi++) {
+        var opt = el.options[oi];
+        optionsHash = Logic.hashString(optionsHash + '|' +
+          Logic.cleanText(opt.text || opt.value || '', 200) + '|' +
+          Logic.hashString(opt.value || '') + (opt.selected ? '*' : ''));
+      }
+      info.optionsHash = optionsHash;
+      info.optionsCount = el.options.length;
     }
     if (info.secret || info.sensitiveValue || info.type === 'file') info.value = null;
     else if (tag === 'input' || tag === 'textarea' || tag === 'select') info.value = el.value || '';
@@ -664,13 +687,16 @@
     /* Div-based CAPTCHA widgets. */
     var allCaptcha = document.querySelectorAll(
       '.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey],' +
-      'div[class*="recaptcha"], div[class*="turnstile"], div[class*="hcaptcha"]');
+      'div[class*="recaptcha"], div[class*="turnstile"], div[class*="hcaptcha"],' +
+      '[id*="notrobot" i], [name*="notrobot" i],' +
+      '[id*="robot-check" i], [name*="robot-check" i],' +
+      '[id*="robotcheck" i], [name*="robotcheck" i]');
     var captchaTruncated = allCaptcha.length > 10;
     var captchaElements = Array.prototype.slice.call(allCaptcha)
     .slice(0, 10).filter(function (n) { return !isOverlayNode(n); }).map(function (n) {
       return {
         tag: n.tagName.toLowerCase(), className: String(n.className || ''),
-        id: n.id || '', title: n.title || '',
+        id: n.id || '', name: n.name || '', title: n.title || '',
         ariaLabel: n.getAttribute ? (n.getAttribute('aria-label') || '') : '',
         /* Boolean only — the sitekey value itself is never sent. */
         dataSitekey: !!(n.getAttribute && n.getAttribute('data-sitekey'))
