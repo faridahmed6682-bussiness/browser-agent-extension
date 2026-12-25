@@ -1,0 +1,291 @@
+#!/usr/bin/env node
+/**
+ * Browser Agent — Standalone Long-Run Worker (Playwright / CDP)
+ * বহু-ঘণ্টার আন-অ্যাটেন্ডেড কাজের জন্য আলাদা Node.js ওয়ার্কার।
+ *
+ * Security rules:
+ * - API keys are read ONLY from environment variables (GEMINI_API_KEY /
+ *   GROQ_API_KEY / OPENROUTER_API_KEY). Never passed on CLI, never logged,
+ *   and never written into checkpoint files.
+ * - Secret/password/OTP/payment pages stop cleanly and save the checkpoint
+ *   so a human can finish the sensitive step and resume with --resume.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const Logic = require('../src/logic.js');
+
+export function parseArgs(argv) {
+  const out = {
+    url: '',
+    goal: '',
+    checkpoint: './tmp/agent-checkpoint.json',
+    maxSteps: 100,
+    maxMinutes: 120,
+    headless: true,
+    resume: false,
+    provider: 'gemini',
+    model: '',
+    cdpUrl: ''
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => {
+      if (i + 1 >= argv.length) throw new Error(`মান দেওয়া হয়নি: ${a}`);
+      return argv[++i];
+    };
+    if (a === '--url') out.url = next();
+    else if (a === '--goal') out.goal = next();
+    else if (a === '--checkpoint') out.checkpoint = next();
+    else if (a === '--max-steps') out.maxSteps = Math.max(5, Math.min(2000, Number(next()) || 100));
+    else if (a === '--max-minutes') out.maxMinutes = Math.max(1, Math.min(1440, Number(next()) || 120));
+    else if (a === '--provider') out.provider = next().toLowerCase();
+    else if (a === '--model') out.model = next();
+    else if (a === '--cdp') out.cdpUrl = next();
+    else if (a === '--headed') out.headless = false;
+    else if (a === '--resume') out.resume = true;
+    else if (a === '--help' || a === '-h') out.help = true;
+    else throw new Error(`অজানা অপশন: ${a}`);
+  }
+  return out;
+}
+
+export function resolveProviderConfig(provider, modelOverride) {
+  const keyMap = {
+    gemini: {
+      env: 'GEMINI_API_KEY',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      defaultModel: 'gemini-2.5-flash'
+    },
+    groq: {
+      env: 'GROQ_API_KEY',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      defaultModel: 'llama-3.3-70b-versatile'
+    },
+    openrouter: {
+      env: 'OPENROUTER_API_KEY',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      defaultModel: 'google/gemini-2.0-flash-001'
+    }
+  };
+  const cfg = keyMap[provider];
+  if (!cfg) throw new Error(`অসমর্থিত provider: ${provider} (gemini | groq | openrouter)`);
+  const apiKey = (process.env[cfg.env] || '').trim();
+  if (!apiKey) {
+    throw new Error(`পরিবেশ ভেরিয়েবল ${cfg.env} সেট করা নেই।`);
+  }
+  return {
+    provider,
+    apiKey,
+    baseUrl: cfg.baseUrl,
+    model: modelOverride || cfg.defaultModel
+  };
+}
+
+export function writeCheckpointAtomic(filePath, data) {
+  const target = resolve(filePath);
+  const dir = dirname(target);
+  mkdirSync(dir, { recursive: true });
+  const safe = Logic.serializeCheckpoint(data, Date.now());
+  if (!safe) return null;
+  const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmp, JSON.stringify(safe, null, 2) + '\n', { mode: 0o600 });
+  renameSync(tmp, target);
+  return safe;
+}
+
+export function readCheckpoint(filePath) {
+  const target = resolve(filePath);
+  if (!existsSync(target)) return null;
+  const raw = JSON.parse(readFileSync(target, 'utf8'));
+  return Logic.sanitizeCheckpoint(raw, Date.now());
+}
+
+async function callModel(cfg, messages) {
+  const endpoint = `${cfg.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${cfg.apiKey}`
+    },
+    body: JSON.stringify({
+      model: cfg.model,
+      messages,
+      temperature: 0.1
+    })
+  });
+  if (!res.ok) {
+    throw new Error(`মডেল API ত্রুটি: HTTP ${res.status}`);
+  }
+  const body = await res.json();
+  const content = body?.choices?.[0]?.message?.content || '';
+  return Logic.parseAction(content);
+}
+
+async function capturePageSnapshot(page) {
+  return page.evaluate(() => {
+    const els = [];
+    const seen = new Set();
+    const candidates = document.querySelectorAll('a, button, input, select, textarea, [role="button"], [role="link"]');
+    let ref = 1;
+    for (const el of candidates) {
+      if (ref > 100 || seen.has(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      seen.add(el);
+      const tag = el.tagName.toLowerCase();
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      const label = (el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '').trim().slice(0, 100);
+      const isPassword = type === 'password' || /password|otp|cvv|card/i.test(`${el.name || ''} ${el.id || ''} ${el.autocomplete || ''}`);
+      els.push({
+        ref: ref++,
+        tag,
+        type,
+        role: el.getAttribute('role') || tag,
+        label,
+        value: isPassword ? '' : (el.value || '').slice(0, 60),
+        secret: isPassword,
+        href: el.getAttribute('href') || ''
+      });
+    }
+    return {
+      url: location.href,
+      title: document.title || '',
+      elements: els,
+      excerpt: (document.body?.innerText || '').slice(0, 1800)
+    };
+  });
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    console.log('Usage: GEMINI_API_KEY=... node scripts/long-run-worker.mjs --url https://example.com --goal "কাজের নির্দেশ" [--resume] [--checkpoint ./tmp/cp.json] [--max-steps 100] [--max-minutes 120] [--cdp http://127.0.0.1:9222] [--headed]');
+    return;
+  }
+
+  let checkpoint = args.resume ? readCheckpoint(args.checkpoint) : null;
+  const goal = args.goal || checkpoint?.goal || '';
+  const startUrl = args.url || checkpoint?.url || '';
+  if (!goal || !/^https?:\/\//i.test(startUrl)) {
+    throw new Error('--url (https://...) এবং --goal দিতে হবে (অথবা বৈধ --resume চেকপয়েন্ট)।');
+  }
+  const cfg = resolveProviderConfig(args.provider, args.model);
+
+  let playwright;
+  try {
+    playwright = await import('playwright');
+  } catch {
+    console.error('Playwright ইনস্টল করা নেই। চালাতে রান করুন: npm install -D playwright && npx playwright install chromium');
+    process.exitCode = 1;
+    return;
+  }
+
+  const browser = args.cdpUrl
+    ? await playwright.chromium.connectOverCDP(args.cdpUrl)
+    : await playwright.chromium.launch({ headless: args.headless });
+
+  try {
+    const context = browser.contexts()[0] || await browser.newContext();
+    const page = context.pages()[0] || await context.newPage();
+    await page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+    const startedAt = Date.now();
+    const deadline = startedAt + args.maxMinutes * 60 * 1000;
+    let plan = checkpoint?.plan || Logic.createTaskPlan(goal);
+    const history = Array.isArray(checkpoint?.history) ? [...checkpoint.history] : [];
+    const recentOutcomes = [];
+    let step = checkpoint?.step || 0;
+
+    while (step < args.maxSteps && Date.now() < deadline) {
+      step += 1;
+      const snapshot = await capturePageSnapshot(page);
+      const safety = Logic.classifySafety(snapshot);
+      if (safety.pause) {
+        writeCheckpointAtomic(args.checkpoint, {
+          goal, url: page.url(), step, maxSteps: args.maxSteps,
+          elapsedMs: Date.now() - startedAt, status: 'paused', plan, history
+        });
+        console.log(`সংবেদনশীল ধাপ (${safety.reasons.join(', ')}) — চেকপয়েন্ট সেভ করে থামলাম। নিজে সম্পন্ন করে --resume দিয়ে চালান।`);
+        return;
+      }
+
+      const messages = Logic.buildMessages({
+        goal,
+        history,
+        snapshotText: Logic.formatSnapshot(snapshot)
+      });
+      const parsed = await callModel(cfg, messages);
+      if (!parsed.ok) {
+        throw new Error(`মডেল থেকে বৈধ অ্যাকশন পাওয়া যায়নি: ${parsed.error}`);
+      }
+      const action = parsed.action;
+      if (action.a === 'done') {
+        plan = Logic.advanceTaskPlan(plan, { status: 'done' });
+        writeCheckpointAtomic(args.checkpoint, {
+          goal, url: page.url(), step, maxSteps: args.maxSteps,
+          elapsedMs: Date.now() - startedAt, status: 'paused', plan, history
+        });
+        console.log(action.note || 'কাজ সম্পন্ন।');
+        return;
+      }
+      if (action.a === 'ask') {
+        writeCheckpointAtomic(args.checkpoint, {
+          goal, url: page.url(), step, maxSteps: args.maxSteps,
+          elapsedMs: Date.now() - startedAt, status: 'paused', plan, history
+        });
+        console.log(`ব্যবহারকারীর উত্তর প্রয়োজন: ${action.note || ''}`);
+        return;
+      }
+
+      const beforeUrl = page.url();
+      let change = 'no_change';
+      if (action.a === 'navigate' && /^https?:\/\//i.test(action.url || '')) {
+        await page.goto(action.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        change = 'navigated';
+      } else if (action.a === 'scroll') {
+        await page.evaluate((dir) => window.scrollBy(0, dir === 'up' ? -500 : 500), action.dir || 'down');
+        change = 'scrolled';
+      } else if (action.a === 'wait') {
+        await page.waitForTimeout(Math.max(200, Math.min(5000, Number(action.ms) || 1000)));
+        change = 'waited';
+      } else if (action.a === 'back') {
+        await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        change = page.url() !== beforeUrl ? 'navigated' : 'no_change';
+      }
+
+      const verified = Logic.isActionVerified({
+        action, change, beforeUrl, afterUrl: page.url()
+      });
+      recentOutcomes.push({
+        change, verified: verified.verified,
+        url: Logic.redactUrl(page.url()),
+        sig: '', actionSig: Logic.actionSignature(action)
+      });
+      if (recentOutcomes.length > 10) recentOutcomes.shift();
+      history.push({ summary: `ধাপ ${step}: ${action.a} → ${change}` });
+      writeCheckpointAtomic(args.checkpoint, {
+        goal, url: page.url(), step, maxSteps: args.maxSteps,
+        elapsedMs: Date.now() - startedAt, status: 'running', plan, history
+      });
+
+      if (Logic.isProgressStalled(recentOutcomes, 6)) {
+        console.log('একই চক্রে আটকে গেছে, চেকপয়েন্ট সেভ করে থামলাম।');
+        return;
+      }
+    }
+    console.log(`সীমা শেষ (ধাপ ${step}/${args.maxSteps}) — চালিয়ে যেতে --resume ব্যবহার করুন।`);
+  } finally {
+    if (!args.cdpUrl) await browser.close();
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().catch((err) => {
+    console.error(err && err.message ? err.message : String(err));
+    process.exitCode = 1;
+  });
+}

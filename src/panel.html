@@ -27,6 +27,8 @@
 
 <main class="app-main">
   <section class="panel-section log-section" aria-label="লগ">
+    <div id="plan-bar" class="plan-bar" hidden aria-live="polite"></div>
+    <div id="checkpoint-card" class="checkpoint-card" hidden role="region" aria-label="আগের কাজের চেকপয়েন্ট"></div>
     <div id="log" aria-live="polite"></div>
     <div id="card" hidden role="alertdialog" aria-live="assertive" aria-label="নিশ্চিতকরণ কার্ড"></div>
   </section>
@@ -75,6 +77,19 @@
         <input id="liveModelCustom" type="text" autocomplete="off" spellcheck="false" placeholder="যেমন: gemini-4-live" aria-label="নিজের Gemini Live মডেলের নাম">
         <label for="max-steps" class="field-label">সর্বোচ্চ ধাপ (৫–৪০)</label>
         <input id="max-steps" type="number" min="5" max="40" step="1" value="20" aria-label="সর্বোচ্চ ধাপ">
+      </div>
+
+      <div class="settings-group">
+        <h2>দীর্ঘ কাজ ও ভিশন সেটিংস</h2>
+        <label class="toggle-row" for="longRunMode">
+          <input id="longRunMode" type="checkbox" aria-label="দীর্ঘ কাজের মোড">
+          <span>দীর্ঘ কাজের মোড (অগ্রগতি থাকলে প্রতিবার জিজ্ঞেস করে সর্বোচ্চ ২০০ ধাপ / ৬০ মিনিট পর্যন্ত বাড়াবে)</span>
+        </label>
+        <label class="toggle-row" for="visionFallback">
+          <input id="visionFallback" type="checkbox" aria-label="দরকারে স্ক্রিনশট ফলব্যাক">
+          <span>দরকারে স্ক্রিনশট ফলব্যাক (DOM খালি/আটকে গেলে; পাসওয়ার্ড/OTP/পেমেন্ট পেজে কখনো নয়)</span>
+        </label>
+        <p class="hint">প্রতি ধাপ শেষে প্রগতি ব্রাউজারে সেভ থাকে (গোপন তথ্য ছাড়া), যাতে প্যানেল রিলোড হলেও আগের ধাপ থেকে চালিয়ে যাওয়া যায়। বহু-ঘণ্টার আন-অ্যাটেন্ডেড কাজের জন্য রেপোর <code>scripts/long-run-worker.mjs</code> ব্যবহার করুন।</p>
       </div>
 
       <div class="settings-group">

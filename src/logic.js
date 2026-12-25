@@ -4110,6 +4110,256 @@ var Logic = (function () {
       p50: percentile(values, 50), p95: percentile(values, 95) };
   }
 
+  /* ---------- long-running tasks: planner, checkpoint, budget, self-heal ---------- */
+  var CHECKPOINT_TTL_MS = 24 * 60 * 60 * 1000;
+  var ADAPTIVE_STEP_CHUNK = 20;
+  var ADAPTIVE_MAX_STEPS_TOTAL = 200;
+  var ADAPTIVE_TIME_CHUNK_MS = 5 * 60 * 1000;
+  var ADAPTIVE_MAX_WALL_MS = 60 * 60 * 1000;
+  var MAX_SUBTASKS = 8;
+
+  function createTaskPlan(goal) {
+    var raw = cleanText(String(goal || ''));
+    if (!raw) return { goal: '', subtasks: [], currentIndex: 0 };
+    /* Split compound Bengali/English goals into ordered sub-tasks
+     * without inventing steps that were not asked for. */
+    var parts = raw
+      .split(/\s*(?:তারপর|এরপর|তাছাড়া|এর পরে|and then|\bthen\b|->|→|;|\n+)\s*/i)
+      .map(function (p) { return cleanText(p).replace(/^[।,.;:\-–—\s]+|[।,.;:\-–—\s]+$/g, ''); })
+      .filter(function (p) { return p.length >= 2; });
+    if (!parts.length) parts = [raw];
+    if (parts.length > MAX_SUBTASKS) {
+      var head = parts.slice(0, MAX_SUBTASKS - 1);
+      head.push(parts.slice(MAX_SUBTASKS - 1).join(' → '));
+      parts = head;
+    }
+    var subtasks = parts.map(function (title, i) {
+      return {
+        index: i,
+        title: redactSensitiveText(title.slice(0, 120)),
+        status: i === 0 ? 'active' : 'pending'
+      };
+    });
+    return {
+      goal: redactSensitiveText(raw.slice(0, 400)),
+      subtasks: subtasks,
+      currentIndex: 0
+    };
+  }
+
+  function advanceTaskPlan(plan, info) {
+    if (!plan || !Array.isArray(plan.subtasks) || !plan.subtasks.length) {
+      return plan || { goal: '', subtasks: [], currentIndex: 0 };
+    }
+    info = info || {};
+    var subtasks = plan.subtasks.map(function (t) { return Object.assign({}, t); });
+    var idx = Math.max(0, Math.min(subtasks.length - 1, plan.currentIndex || 0));
+    if (info.status === 'done') {
+      for (var i = 0; i < subtasks.length; i++) subtasks[i].status = 'done';
+      return Object.assign({}, plan, { subtasks: subtasks, currentIndex: subtasks.length - 1 });
+    }
+    if (info.status === 'paused') {
+      subtasks[idx].status = 'paused';
+      return Object.assign({}, plan, { subtasks: subtasks, currentIndex: idx });
+    }
+    if (info.subtaskCompleted && idx < subtasks.length - 1) {
+      subtasks[idx].status = 'done';
+      idx += 1;
+      subtasks[idx].status = 'active';
+    } else if (subtasks[idx].status !== 'done') {
+      subtasks[idx].status = 'active';
+    }
+    return Object.assign({}, plan, { subtasks: subtasks, currentIndex: idx });
+  }
+
+  function serializeCheckpoint(input, now) {
+    input = input || {};
+    now = now == null ? Date.now() : now;
+    var goalRaw = String(input.goal || '').trim();
+    if (!goalRaw) return null;
+    /* Never persist credentials, API keys, OTPs, or payment details. */
+    var safeGoal = redactSensitiveText(goalRaw.slice(0, 400));
+    var safeUrl = input.url ? redactUrl(String(input.url)) : '';
+    var safeOrigin = safeUrl ? originOf(safeUrl) : '';
+    var hist = Array.isArray(input.history) ? input.history.slice(-8) : [];
+    var safeHist = hist.map(function (h) {
+      var s = typeof h === 'string' ? h : (h && h.summary ? String(h.summary) : '');
+      return { summary: redactSensitiveText(s.slice(0, 220)) };
+    }).filter(function (h) { return !!h.summary; });
+    var plan = input.plan && Array.isArray(input.plan.subtasks)
+      ? {
+          goal: safeGoal,
+          currentIndex: Math.max(0, Math.min(MAX_SUBTASKS - 1, Number(input.plan.currentIndex) || 0)),
+          subtasks: input.plan.subtasks.slice(0, MAX_SUBTASKS).map(function (t, i) {
+            var st = (t && t.status === 'done') ? 'done'
+              : (t && t.status === 'paused') ? 'paused'
+              : (t && t.status === 'active') ? 'active' : 'pending';
+            return {
+              index: i,
+              title: redactSensitiveText(String(t && t.title || '').slice(0, 120)),
+              status: st
+            };
+          })
+        }
+      : createTaskPlan(safeGoal);
+    return {
+      version: 1,
+      goal: safeGoal,
+      sensitiveGoal: hasSensitiveText(goalRaw),
+      tabId: typeof input.tabId === 'number' && isFinite(input.tabId) ? input.tabId : null,
+      url: /^https?:\/\//i.test(safeUrl) ? safeUrl : '',
+      origin: safeOrigin || '',
+      step: Math.max(0, Math.floor(Number(input.step) || 0)),
+      maxSteps: Math.max(MIN_MAX_STEPS, Math.min(ADAPTIVE_MAX_STEPS_TOTAL, Math.floor(Number(input.maxSteps) || DEFAULT_MAX_STEPS))),
+      elapsedMs: Math.max(0, Math.floor(Number(input.elapsedMs) || 0)),
+      extensionsUsed: Math.max(0, Math.floor(Number(input.extensionsUsed) || 0)),
+      status: input.status === 'paused' ? 'paused' : (input.status === 'interrupted' ? 'interrupted' : 'running'),
+      plan: plan,
+      history: safeHist,
+      updatedAt: now
+    };
+  }
+
+  function sanitizeCheckpoint(raw, now) {
+    if (!raw || typeof raw !== 'object') return null;
+    now = now == null ? Date.now() : now;
+    if (typeof raw.updatedAt !== 'number' || !isFinite(raw.updatedAt)) return null;
+    if (now - raw.updatedAt > CHECKPOINT_TTL_MS || raw.updatedAt > now + 5 * 60 * 1000) {
+      return null;
+    }
+    var cp = serializeCheckpoint(raw, raw.updatedAt);
+    if (!cp || !cp.goal) return null;
+    return cp;
+  }
+
+  function formatCheckpointSummaryBn(cp) {
+    if (!cp || !cp.goal) return '';
+    var doneCount = 0;
+    var total = 0;
+    if (cp.plan && Array.isArray(cp.plan.subtasks)) {
+      total = cp.plan.subtasks.length;
+      for (var i = 0; i < total; i++) {
+        if (cp.plan.subtasks[i].status === 'done') doneCount++;
+      }
+    }
+    var part = total > 1 ? ' (সাব-কাজ ' + doneCount + '/' + total + ')' : '';
+    var site = cp.origin ? ' • ' + cp.origin : '';
+    var mins = cp.elapsedMs ? ' • ' + Math.max(1, Math.round(cp.elapsedMs / 60000)) + ' মিনিট' : '';
+    return '"' + redactSensitiveText(cp.goal.slice(0, 120)) + '" — ধাপ ' +
+      (cp.step || 0) + '/' + (cp.maxSteps || DEFAULT_MAX_STEPS) + part + site + mins;
+  }
+
+  function shouldOfferBudgetExtension(opts) {
+    opts = opts || {};
+    var step = Number(opts.step) || 0;
+    var maxSteps = Number(opts.maxSteps) || DEFAULT_MAX_STEPS;
+    var now = opts.now == null ? Date.now() : opts.now;
+    var deadline = Number(opts.deadline) || 0;
+    var startedAt = Number(opts.startedAt) || now;
+    var totalStepsCap = Math.min(ADAPTIVE_MAX_STEPS_TOTAL, Number(opts.totalStepsCap) || ADAPTIVE_MAX_STEPS_TOTAL);
+    var totalWallCap = Math.min(ADAPTIVE_MAX_WALL_MS, Number(opts.totalWallCap) || ADAPTIVE_MAX_WALL_MS);
+    var noExt = { extend: false, reason: null, addSteps: 0, addMs: 0, nextMaxSteps: maxSteps, nextDeadline: deadline };
+    if (!opts.hasProgress || opts.stalled) return noExt;
+    var elapsed = Math.max(0, now - startedAt);
+    var stepsExhausted = step >= maxSteps;
+    var timeExhausted = deadline > 0 && now >= deadline - 10000;
+    if (!stepsExhausted && !timeExhausted) return noExt;
+    if (stepsExhausted && maxSteps >= totalStepsCap) return noExt;
+    if (elapsed >= totalWallCap) return noExt;
+    var addSteps = stepsExhausted ? Math.min(ADAPTIVE_STEP_CHUNK, totalStepsCap - maxSteps) : 0;
+    var remainingWall = Math.max(0, totalWallCap - elapsed);
+    var addMs = Math.min(ADAPTIVE_TIME_CHUNK_MS, remainingWall);
+    if (addSteps <= 0 && addMs < 30000) return noExt;
+    return {
+      extend: true,
+      reason: stepsExhausted ? 'steps' : 'time',
+      addSteps: addSteps,
+      addMs: addMs,
+      nextMaxSteps: maxSteps + addSteps,
+      nextDeadline: Math.max(deadline, now) + addMs
+    };
+  }
+
+  function shouldUseVisionFallback(opts) {
+    opts = opts || {};
+    if (!opts.visionEnabled) return { use: false, reason: 'disabled' };
+    /* Never capture screenshots while a secret/OTP/payment page is active. */
+    if (opts.safetyPause) return { use: false, reason: 'safety-pause' };
+    if ((Number(opts.elementCount) || 0) === 0) return { use: true, reason: 'empty-dom' };
+    if ((Number(opts.consecutiveStale) || 0) >= 2) return { use: true, reason: 'stale-dom' };
+    if ((Number(opts.consecutiveNoChange) || 0) >= 2) return { use: true, reason: 'no-change' };
+    if (opts.actionFailed) return { use: true, reason: 'action-failed' };
+    return { use: false, reason: 'dom-sufficient' };
+  }
+
+  function sanitizeCaptureDataUrl(dataUrl) {
+    if (typeof dataUrl !== 'string') return '';
+    var trimmed = dataUrl.trim();
+    if (!/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) return '';
+    if (trimmed.length > 2 * 1024 * 1024) return '';
+    return trimmed;
+  }
+
+  function isActionVerified(opts) {
+    opts = opts || {};
+    var change = opts.change || 'no_change';
+    var action = opts.action || {};
+    if (change === 'error') return { verified: false, reason: 'error' };
+    if (action.a === 'wait') return { verified: true, reason: 'waited' };
+    if (opts.beforeUrl && opts.afterUrl && opts.beforeUrl !== opts.afterUrl) {
+      return { verified: true, reason: 'url-changed' };
+    }
+    if (opts.beforeSig && opts.afterSig && opts.beforeSig !== opts.afterSig) {
+      return { verified: true, reason: 'dom-changed' };
+    }
+    if (change === 'navigated' || change === 'dom_changed' || change === 'value_changed' || change === 'scrolled') {
+      return { verified: true, reason: change };
+    }
+    return { verified: false, reason: 'no-observable-change' };
+  }
+
+  function isProgressStalled(recentOutcomes, windowSize) {
+    var size = Math.max(4, Math.floor(Number(windowSize) || 6));
+    if (!Array.isArray(recentOutcomes) || recentOutcomes.length < size) return false;
+    var win = recentOutcomes.slice(-size);
+    /* 1. Every action in window had zero observable change. */
+    var allNoChange = win.every(function (o) {
+      return o && (o.change === 'no_change' || o.verified === false);
+    });
+    if (allNoChange) return true;
+    /* 2. Two-state oscillation (A -> B -> A -> B) across signatures/URLs. */
+    if (win.length >= 4) {
+      var last4 = win.slice(-4);
+      var k0 = (last4[0].url || '') + '|' + (last4[0].sig || '');
+      var k1 = (last4[1].url || '') + '|' + (last4[1].sig || '');
+      var k2 = (last4[2].url || '') + '|' + (last4[2].sig || '');
+      var k3 = (last4[3].url || '') + '|' + (last4[3].sig || '');
+      if (k0 !== '|' && k0 !== k1 && k0 === k2 && k1 === k3) {
+        return true;
+      }
+    }
+    /* 3. Repeating 2-action signature cycle (X, Y, X, Y). */
+    if (win.length >= 4) {
+      var a = win.slice(-4).map(function (o) { return o && o.actionSig || ''; });
+      if (a[0] && a[1] && a[0] !== a[1] && a[0] === a[2] && a[1] === a[3]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function nextSelfHealStrategy(opts) {
+    opts = opts || {};
+    var attempt = Math.max(0, Math.floor(Number(opts.attempt) || 0));
+    var reason = String(opts.reason || '');
+    if (reason === 'secret-field' || reason === 'blocked') return 'abort-stuck';
+    if (reason === 'stale') {
+      return attempt < 2 ? 're-snapshot' : 'wait-settle';
+    }
+    var chain = ['wait-settle', 'scroll-into-view', 're-snapshot', 'retry-alt-action', 'abort-stuck'];
+    return chain[Math.min(attempt, chain.length - 1)];
+  }
+
   return {
     MAX_REFS: MAX_REFS, MAX_LABEL: MAX_LABEL, MAX_EXCERPT: MAX_EXCERPT,
     CURSOR_MIN_MS: CURSOR_MIN_MS, CURSOR_MAX_MS: CURSOR_MAX_MS,
@@ -4200,7 +4450,24 @@ var Logic = (function () {
     parseLiveServerMessage: parseLiveServerMessage,
     mergeTranscript: mergeTranscript,
     floatToPcm16Base64: floatToPcm16Base64,
-    pcm16Base64ToFloat: pcm16Base64ToFloat
+    pcm16Base64ToFloat: pcm16Base64ToFloat,
+    CHECKPOINT_TTL_MS: CHECKPOINT_TTL_MS,
+    ADAPTIVE_STEP_CHUNK: ADAPTIVE_STEP_CHUNK,
+    ADAPTIVE_MAX_STEPS_TOTAL: ADAPTIVE_MAX_STEPS_TOTAL,
+    ADAPTIVE_TIME_CHUNK_MS: ADAPTIVE_TIME_CHUNK_MS,
+    ADAPTIVE_MAX_WALL_MS: ADAPTIVE_MAX_WALL_MS,
+    MAX_SUBTASKS: MAX_SUBTASKS,
+    createTaskPlan: createTaskPlan,
+    advanceTaskPlan: advanceTaskPlan,
+    serializeCheckpoint: serializeCheckpoint,
+    sanitizeCheckpoint: sanitizeCheckpoint,
+    formatCheckpointSummaryBn: formatCheckpointSummaryBn,
+    shouldOfferBudgetExtension: shouldOfferBudgetExtension,
+    shouldUseVisionFallback: shouldUseVisionFallback,
+    sanitizeCaptureDataUrl: sanitizeCaptureDataUrl,
+    isActionVerified: isActionVerified,
+    isProgressStalled: isProgressStalled,
+    nextSelfHealStrategy: nextSelfHealStrategy
   };
 })();
 

@@ -2151,6 +2151,61 @@
       catch (err) { sendResponse({ ok: false, error: String(err && err.message || err) }); }
       return;
     }
+    if (msg.type === 'wait-settle') {
+      var settleMax = Math.max(150, Math.min(5000, Number(msg.timeoutMs) || 1200));
+      var settleStart = Date.now();
+      var doneSettle = function (settled) {
+        var iframeCount = 0;
+        var accessibleCount = 0;
+        try {
+          var frames = document.querySelectorAll('iframe');
+          iframeCount = frames.length;
+          for (var fi = 0; fi < frames.length; fi++) {
+            try {
+              if (frames[fi].contentDocument && frames[fi].contentDocument.body) {
+                accessibleCount++;
+              }
+            } catch (crossErr) { /* cross-origin frame skipped safely */ }
+          }
+        } catch (e) {}
+        sendResponse({
+          ok: true,
+          settled: !!settled,
+          waitedMs: Date.now() - settleStart,
+          iframeCount: iframeCount,
+          accessibleIframeCount: accessibleCount
+        });
+      };
+      if (typeof MutationObserver !== 'function' || !document.documentElement) {
+        setTimeout(function () { doneSettle(true); }, Math.min(250, settleMax));
+        return true;
+      }
+      var finished = false;
+      var quietTimer = null;
+      var hardTimer = null;
+      var obs = null;
+      var finish = function (settled) {
+        if (finished) return;
+        finished = true;
+        if (quietTimer) clearTimeout(quietTimer);
+        if (hardTimer) clearTimeout(hardTimer);
+        if (obs) { try { obs.disconnect(); } catch (e) {} }
+        doneSettle(settled);
+      };
+      var resetQuiet = function () {
+        if (quietTimer) clearTimeout(quietTimer);
+        quietTimer = setTimeout(function () { finish(true); }, 220);
+      };
+      try {
+        obs = new MutationObserver(resetQuiet);
+        obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+        resetQuiet();
+        hardTimer = setTimeout(function () { finish(false); }, settleMax);
+      } catch (e) {
+        finish(true);
+      }
+      return true;
+    }
     if (msg.type === 'execute') {
       var validated = Logic.validateAction(msg.action);
       var snapshotId = parseInt(msg.snapshotId, 10);

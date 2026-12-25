@@ -1419,8 +1419,222 @@ if (typeof globalThis !== 'undefined') {
      * appended, never overwritten. */
     taskQueue: [],
     pendingNewTasks: [],
-    leaseGeneration: 0
+    leaseGeneration: 0,
+    longRunMode: false,
+    visionFallback: false,
+    wakeLock: null,
+    activeCheckpoint: null
   };
+
+  /* ---------- long-running tasks: plan, checkpoint, wake lock, vision, AMO consent ---------- */
+  var VOICE_DATA_CATEGORIES = ['personalCommunications', 'personallyIdentifyingInfo'];
+
+  async function ensureVoiceDataConsent() {
+    if (!api || !api.permissions || typeof api.permissions.getAll !== 'function') {
+      return true;
+    }
+    try {
+      var perms = await api.permissions.getAll();
+      var dc = perms && Array.isArray(perms.data_collection) ? perms.data_collection : null;
+      /* Chrome/Lemur/older browsers have no data_collection field: nothing to gate. */
+      if (!dc) return true;
+      var missing = VOICE_DATA_CATEGORIES.filter(function (c) { return dc.indexOf(c) === -1; });
+      if (!missing.length) return true;
+      if (typeof api.permissions.request !== 'function') return false;
+      var granted = await api.permissions.request({ data_collection: missing });
+      if (!granted) {
+        log('ভয়েস ব্যবহারের জন্য মাইক/কণ্ঠস্বর ডেটা-অনুমতি দেওয়া হয়নি। লিখে কাজ চালিয়ে যেতে পারেন।', 'err');
+        return false;
+      }
+      return true;
+    } catch (e) {
+      /* If the browser does not implement data_collection requests, do not block typed/mic fallback. */
+      return true;
+    }
+  }
+
+  async function acquireWakeLock() {
+    try {
+      if (!navigator || !navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') {
+        return;
+      }
+      if (state.wakeLock) return;
+      state.wakeLock = await navigator.wakeLock.request('screen');
+      if (state.wakeLock && typeof state.wakeLock.addEventListener === 'function') {
+        state.wakeLock.addEventListener('release', function () { state.wakeLock = null; });
+      }
+    } catch (e) {
+      state.wakeLock = null;
+    }
+  }
+
+  function releaseWakeLock() {
+    try {
+      if (state.wakeLock && typeof state.wakeLock.release === 'function') {
+        var p = state.wakeLock.release();
+        if (p && p.catch) p.catch(function () {});
+      }
+    } catch (e) {}
+    state.wakeLock = null;
+  }
+
+  function renderPlanBar(plan, step, maxSteps, elapsedMs) {
+    var el = $('plan-bar');
+    if (!el) return;
+    if (!plan || !Array.isArray(plan.subtasks) || !plan.subtasks.length) {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    el.hidden = false;
+    el.textContent = '';
+    var head = document.createElement('div');
+    head.className = 'plan-head';
+    var title = document.createElement('span');
+    title.textContent = 'ধাপ ' + (step || 0) + '/' + (maxSteps || Logic.DEFAULT_MAX_STEPS);
+    var time = document.createElement('span');
+    var secs = Math.max(0, Math.round((elapsedMs || 0) / 1000));
+    time.textContent = secs >= 60
+      ? Math.floor(secs / 60) + 'মি ' + (secs % 60) + 'সে'
+      : secs + 'সে';
+    head.appendChild(title);
+    head.appendChild(time);
+    el.appendChild(head);
+    var ul = document.createElement('ol');
+    ul.className = 'plan-list';
+    for (var i = 0; i < plan.subtasks.length; i++) {
+      var st = plan.subtasks[i];
+      var li = document.createElement('li');
+      li.className = st.status === 'done' ? 'is-done' : (st.status === 'active' ? 'is-active' : '');
+      li.textContent = st.title || '';
+      ul.appendChild(li);
+    }
+    el.appendChild(ul);
+  }
+
+  function saveCheckpoint(input) {
+    var cp = Logic.serializeCheckpoint(input, Date.now());
+    if (!cp) return;
+    state.activeCheckpoint = cp;
+    try {
+      var p = api.storage.local.set({ baCheckpoint: cp });
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+
+  function clearCheckpoint() {
+    state.activeCheckpoint = null;
+    var el = $('checkpoint-card');
+    if (el) { el.hidden = true; el.textContent = ''; }
+    try {
+      if (api.storage.local.remove) {
+        var p = api.storage.local.remove('baCheckpoint');
+        if (p && p.catch) p.catch(function () {});
+      } else {
+        var p2 = api.storage.local.set({ baCheckpoint: null });
+        if (p2 && p2.catch) p2.catch(function () {});
+      }
+    } catch (e) {}
+  }
+
+  function renderCheckpointCard(cp) {
+    var el = $('checkpoint-card');
+    if (!el) return;
+    if (!cp || state.running) {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    el.textContent = '';
+    el.hidden = false;
+    var heading = document.createElement('p');
+    heading.textContent = 'আগের কাজের চেকপয়েন্ট পাওয়া গেছে';
+    var detail = document.createElement('p');
+    detail.textContent = Logic.formatCheckpointSummaryBn(cp);
+    var row = document.createElement('div');
+    row.className = 'row';
+    var resumeBtn = document.createElement('button');
+    resumeBtn.type = 'button';
+    resumeBtn.className = 'btn-primary';
+    resumeBtn.textContent = 'আগের ধাপ থেকে চালিয়ে যান';
+    var discardBtn = document.createElement('button');
+    discardBtn.type = 'button';
+    discardBtn.textContent = 'বাদ দিন';
+    resumeBtn.addEventListener('click', function () {
+      if (state.running) return;
+      if (cp.goal) $('goal').value = cp.goal;
+      el.hidden = true;
+      if (!$('start').disabled) $('start').click();
+    });
+    discardBtn.addEventListener('click', function () {
+      clearCheckpoint();
+      log('আগের কাজের চেকপয়েন্ট বাদ দেওয়া হয়েছে।', 'step');
+    });
+    row.appendChild(resumeBtn);
+    row.appendChild(discardBtn);
+    el.appendChild(heading);
+    el.appendChild(detail);
+    el.appendChild(row);
+  }
+
+  async function loadAndRenderCheckpoint(skipCard) {
+    if (skipCard) return;
+    try {
+      var data = await storageGet(['baCheckpoint']);
+      var cp = Logic.sanitizeCheckpoint(data && data.baCheckpoint, Date.now());
+      if (!cp) return;
+      state.activeCheckpoint = cp;
+      renderCheckpointCard(cp);
+    } catch (e) {}
+  }
+
+  async function requestVisionCapture(tab) {
+    try {
+      var res = await withTimeout(api.runtime.sendMessage({
+        type: 'capture-visible-tab',
+        windowId: tab && typeof tab.windowId === 'number' ? tab.windowId : null
+      }), 5000, 'capture-visible-tab');
+      if (res && res.ok && Logic.sanitizeCaptureDataUrl(res.dataUrl)) {
+        return Logic.sanitizeCaptureDataUrl(res.dataUrl);
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  function budgetExtendCard(ext) {
+    return new Promise(function (resolve) {
+      var card = $('card');
+      card.textContent = '';
+      card.hidden = false;
+      var p = document.createElement('p');
+      var parts = [];
+      if (ext.addSteps > 0) parts.push('+' + ext.addSteps + ' ধাপ');
+      if (ext.addMs > 0) parts.push('+' + Math.max(1, Math.round(ext.addMs / 60000)) + ' মিনিট');
+      p.textContent = 'কাজ এখনো চলছে ও অগ্রগতি হচ্ছে। আরও ' + parts.join(' এবং ') + ' চালিয়ে যাব?';
+      var row = document.createElement('div');
+      row.className = 'row';
+      var yes = document.createElement('button');
+      yes.type = 'button';
+      yes.textContent = 'হ্যাঁ, চালিয়ে যান';
+      var no = document.createElement('button');
+      no.type = 'button';
+      no.textContent = 'এখানেই থামান';
+      var done = function (ok) {
+        card.hidden = true;
+        card.textContent = '';
+        state.cardResolve = null;
+        resolve(ok);
+      };
+      yes.addEventListener('click', function () { done(true); });
+      no.addEventListener('click', function () { done(false); });
+      state.cardResolve = function () { done(false); };
+      row.appendChild(yes);
+      row.appendChild(no);
+      card.appendChild(p);
+      card.appendChild(row);
+      yes.focus();
+    });
+  }
 
   /* ---------- storage ---------- */
 
@@ -2188,6 +2402,15 @@ if (typeof globalThis !== 'undefined') {
     if (liveCustom && typeof data.liveModelCustom === 'string') {
       liveCustom.value = data.liveModelCustom;
     }
+    try {
+      var extra = await storageGet(['longRunMode', 'visionFallback']);
+      state.longRunMode = !!(extra && extra.longRunMode);
+      state.visionFallback = !!(extra && extra.visionFallback);
+      var longEl = $('longRunMode');
+      if (longEl) longEl.checked = state.longRunMode;
+      var visEl = $('visionFallback');
+      if (visEl) visEl.checked = state.visionFallback;
+    } catch (e) {}
     state.settingsVersion = Number(data.baSettingsVersion) || 0;
     state.keyTombstones =
       Fix.normalizeTombstones(data.baKeyTombstones);
@@ -2294,6 +2517,7 @@ if (typeof globalThis !== 'undefined') {
         }
       } catch (e) { /* no re-read, no mark: never clobber blind */ }
     }
+    await loadAndRenderCheckpoint(leaseActive || leaseUnknown);
   }
 
   async function saveSettings() {
@@ -4225,6 +4449,15 @@ if (typeof globalThis !== 'undefined') {
     var startSignature = '';
     var currentStep = 0;
     var runOutcome = 'finished';
+    var taskPlan = Logic.createTaskPlan(goal);
+    var recentOutcomes = [];
+    var hasAnyProgress = false;
+    var consecutiveNoChange = 0;
+    var extensionsUsed = 0;
+    renderPlanBar(taskPlan, 0, state.maxSteps, 0);
+    var cpCard = $('checkpoint-card');
+    if (cpCard) { cpCard.hidden = true; cpCard.textContent = ''; }
+    acquireWakeLock();
     /* Snapshot the settings this run starts with: mid-run edits to
      * lanes/baseUrl/site modes apply to the next run only and can
      * never redirect this run's keys to another origin. */
@@ -4677,9 +4910,24 @@ if (typeof globalThis !== 'undefined') {
           var signature = Logic.snapshotSignature(snapshot);
           var unchanged = signature === prevSignature;
           prevSignature = signature;
+          var visDecision = Logic.shouldUseVisionFallback({
+            visionEnabled: state.visionFallback,
+            safetyPause: safety.pause,
+            elementCount: (snapshot.elements || []).length,
+            consecutiveStale: staleCount,
+            consecutiveNoChange: consecutiveNoChange,
+            actionFailed: false
+          });
+          if (visDecision.use) {
+            var capUrl = await requestVisionCapture(tab);
+            if (capUrl) {
+              notice = (notice ? notice + ' ' : '') +
+                'স্ক্রিনশট ফলব্যাক সক্রিয় (' + visDecision.reason + '); বর্তমান দৃশ্যমান পর্দা নিরাপদে ক্যাপচার হয়েছে (গোপন পেজ ছাড়া)।';
+            }
+          }
           if (!(snapshot.elements || []).length) {
             notice = notice || 'পেজ থেকে কোনো উপাদান পাওয়া যায়নি (DOM খালি/canvas হতে পারে)। ' +
-              'ভিশন নেই — ask দিয়ে ব্যবহারকারীকে জানাও।';
+              (visDecision.use ? 'ask দিয়ে প্রয়োজনে ব্যবহারকারীকে জানাও।' : 'ভিশন নেই — ask দিয়ে ব্যবহারকারীকে জানাও।');
           }
           var messages = Logic.buildMessages({
             goal: goal,
@@ -4945,11 +5193,51 @@ if (typeof globalThis !== 'undefined') {
         }
 
         var change = (result && result.change) || 'error';
+        if (action.a === 'click' || action.a === 'type' || action.a === 'select') {
+          try {
+            await withTimeout(sendToTab(tab.id, { type: 'wait-settle', timeoutMs: 850 }), 1400, 'wait-settle');
+          } catch (settleErr) {}
+        }
+        var verifiedRes = Logic.isActionVerified({
+          action: action, change: change,
+          beforeUrl: tab.url, afterUrl: (result && result.url) || tab.url
+        });
+        if (verifiedRes.verified && change !== 'waited') {
+          hasAnyProgress = true;
+          consecutiveNoChange = 0;
+        } else if (change === 'no_change') {
+          consecutiveNoChange++;
+        }
+        recentOutcomes.push({
+          change: change, verified: verifiedRes.verified,
+          url: Logic.redactUrl((result && result.url) || tab.url || ''),
+          sig: prevSignature, actionSig: sig
+        });
+        if (recentOutcomes.length > 10) recentOutcomes.shift();
         if (change === 'no_change') {
           triedNoChange.add(sig);
-          notice = 'আগের কাজে পেজে কোনো বদল হয়নি। একই কাজ আবার করো না, অন্য পথ নাও।';
+          var heal = Logic.nextSelfHealStrategy({ attempt: consecutiveNoChange - 1, action: action, reason: 'no_change' });
+          notice = heal === 'scroll-into-view'
+            ? 'আগের কাজে বদল হয়নি — স্ক্রল করে লক্ষ্যটা সামনে আনো বা অন্য পথ নাও।'
+            : 'আগের কাজে পেজে কোনো বদল হয়নি। একই কাজ আবার করো না, অন্য পথ নাও।';
+        }
+        if (Logic.isProgressStalled(recentOutcomes, 6)) {
+          log('কাজ একই চক্রে আটকে গেছে (কোনো নতুন অগ্রগতি নেই), থামলাম।', 'err');
+          return;
         }
         history.push({ summary: summary + ' → ' + change });
+        taskPlan = Logic.advanceTaskPlan(taskPlan, {
+          status: 'running',
+          subtaskCompleted: verifiedRes.verified && (change === 'navigated' || step % Math.max(2, Math.ceil(runSettings.maxSteps / Math.max(1, taskPlan.subtasks.length))) === 0)
+        });
+        renderPlanBar(taskPlan, step, runSettings.maxSteps, Date.now() - startedAt);
+        saveCheckpoint({
+          goal: goal, tabId: state.pinnedTabId, url: tab.url,
+          step: step, maxSteps: runSettings.maxSteps,
+          elapsedMs: Date.now() - startedAt,
+          extensionsUsed: extensionsUsed,
+          status: 'running', plan: taskPlan, history: history
+        });
         persistRunState('running');
         if (replay) {
           if ((change === 'no_change' && action.a !== 'wait') || change === 'error') {
@@ -5006,12 +5294,43 @@ if (typeof globalThis !== 'undefined') {
           log('লোকাল কমান্ড শেষ (' + stepMs + 'ms)।', 'done');
           return;
         }
+        /* Adaptive long-run extension: offer more steps/time only when making genuine progress. */
+        if (state.longRunMode && !state.stopRequested &&
+            (step >= runSettings.maxSteps || Date.now() >= deadline - 10000)) {
+          var ext = Logic.shouldOfferBudgetExtension({
+            step: step, maxSteps: runSettings.maxSteps,
+            deadline: deadline, startedAt: startedAt,
+            now: Date.now(), hasProgress: hasAnyProgress,
+            stalled: Logic.isProgressStalled(recentOutcomes, 6),
+            extensionsUsed: extensionsUsed
+          });
+          if (ext.extend) {
+            await bringPanelToFront();
+            var keepGoing = await budgetExtendCard(ext);
+            if (keepGoing && !state.stopRequested) {
+              runSettings.maxSteps = ext.nextMaxSteps;
+              deadline = ext.nextDeadline;
+              state.deadline = deadline;
+              extensionsUsed++;
+              log('বাজেট বাড়ানো হয়েছে — নতুন সীমা ধাপ ' + runSettings.maxSteps + '।', 'step');
+              await activateWorkTab(state.pinnedTabId);
+            } else {
+              log('ব্যবহারকারীর সিদ্ধান্তে কাজ এখানেই থামানো হলো।', 'step');
+              return;
+            }
+          }
+        }
       }
-      log('সর্বোচ্চ ধাপ শেষ। কাজটা ছোট করে আবার বলুন, বা সেটিংসে ধাপ বাড়ান।', 'err');
+      log('সর্বোচ্চ ধাপ শেষ। কাজটা ছোট করে আবার বলুন, বা সেটিংসে ধাপ/দীর্ঘ কাজের মোড বাড়ান।', 'err');
     } catch (err) {
       runOutcome = 'error';
       log(Logic.friendlyErrorBn(err), 'err');
     } finally {
+      releaseWakeLock();
+      renderPlanBar(null);
+      if (runOutcome === 'done' || state.stopRequested) {
+        clearCheckpoint();
+      }
       persistRunState(state.stopRequested && runOutcome === 'finished'
         ? 'stopped' : runOutcome);
       state.runSettings = null;
@@ -5396,7 +5715,7 @@ if (typeof globalThis !== 'undefined') {
     voiceRecognition._baToggledOff = true;
     try { voiceRecognition.stop(); } catch (e) {}
   }
-  function startVoiceRecognition() {
+  async function startVoiceRecognition() {
     var SpeechRecognitionCtor = globalThis.SpeechRecognition ||
       globalThis.webkitSpeechRecognition;
     if (!SpeechRecognitionCtor) {
@@ -5406,11 +5725,12 @@ if (typeof globalThis !== 'undefined') {
       return;
     }
     if (voiceRecognition && !voiceRecognition._baToggledOff) {
-      /* Toggle OFF: the final transcript that stop() flushes
-       * fills the box but must not auto-start a run. An already
-       * toggled-off (ending) recognition is not toggled again:
-       * this click starts a fresh one. */
       stopVoiceRecognition();
+      return;
+    }
+    var micConsent = await ensureVoiceDataConsent();
+    if (!micConsent) {
+      setVoiceStatus('ভয়েস অনুমতি দেওয়া হয়নি');
       return;
     }
     /* Panel mic wins over a Live start still in flight. */
@@ -6138,6 +6458,12 @@ if (typeof globalThis !== 'undefined') {
       finishStart();
       return;
     }
+    var liveConsent = await ensureVoiceDataConsent();
+    if (!liveConsent || startSuperseded()) {
+      finishStart();
+      if (!liveConsent) setVoiceStatus('ভয়েস অনুমতি দেওয়া হয়নি');
+      return;
+    }
     var models = Logic.liveModelList(sel.selected, sel.custom);
     var AudioCtor = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!globalThis.WebSocket || !AudioCtor ||
@@ -6405,6 +6731,26 @@ if (typeof globalThis !== 'undefined') {
       } catch (e) {
         log('ট্যাবে খোলা যায়নি। ' + Logic.friendlyErrorBn(e), 'err');
       }
+    });
+  }
+
+  var longRunEl = $('longRunMode');
+  if (longRunEl) {
+    longRunEl.addEventListener('change', function () {
+      state.longRunMode = !!longRunEl.checked;
+      storageSet({ longRunMode: state.longRunMode }).catch(function () {});
+    });
+  }
+  var visionEl = $('visionFallback');
+  if (visionEl) {
+    visionEl.addEventListener('change', function () {
+      state.visionFallback = !!visionEl.checked;
+      storageSet({ visionFallback: state.visionFallback }).catch(function () {});
+    });
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible' && state.running) acquireWakeLock();
     });
   }
 

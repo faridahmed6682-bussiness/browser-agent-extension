@@ -260,6 +260,32 @@ if (typeof globalThis !== 'undefined') {
         });
         return true;
       }
+      if (msg.type === 'capture-visible-tab') {
+        /* Reject content-script callers; only the extension panel may request a capture. */
+        if (sender.tab && sender.url && !/^((chrome|moz|chrome-extension|moz-extension):|extension:)/.test(sender.url)) {
+          sendResponse({ ok: false, error: 'panel-only' });
+          return;
+        }
+        if (!api.tabs || typeof api.tabs.captureVisibleTab !== 'function') {
+          sendResponse({ ok: false, error: 'unsupported' });
+          return;
+        }
+        var winId = typeof msg.windowId === 'number' ? msg.windowId : null;
+        try {
+          var capP = winId != null
+            ? api.tabs.captureVisibleTab(winId, { format: 'jpeg', quality: 60 })
+            : api.tabs.captureVisibleTab({ format: 'jpeg', quality: 60 });
+          Promise.resolve(capP).then(function (dataUrl) {
+            var ok = typeof dataUrl === 'string' && /^data:image\/(jpeg|png);base64,/.test(dataUrl);
+            sendResponse(ok ? { ok: true, dataUrl: dataUrl } : { ok: false, error: 'bad-capture' });
+          }).catch(function () {
+            sendResponse({ ok: false, error: 'capture-failed' });
+          });
+        } catch (e) {
+          sendResponse({ ok: false, error: 'capture-failed' });
+        }
+        return true;
+      }
       var action = LEASE_ACTIONS[msg.type];
       if (!action) return;
       initialRestore.then(function () {

@@ -60,7 +60,8 @@ export function firefoxManifest(version = pkg.version) {
       id: 'agent@farid.browseragent',
       strict_min_version: '140.0',
       data_collection_permissions: {
-          required: ['websiteContent', 'browsingActivity', 'websiteActivity', 'searchTerms', 'authenticationInfo']
+          required: ['websiteContent', 'browsingActivity', 'websiteActivity', 'searchTerms', 'authenticationInfo'],
+          optional: ['personalCommunications', 'personallyIdentifyingInfo']
         }
     },
     gecko_android: { strict_min_version: '142.0' }

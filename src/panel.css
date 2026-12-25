@@ -812,6 +812,80 @@ select:focus {
   }
 }
 
+/* Long-running task UI: plan progress bar, checkpoint resume card, toggles */
+.plan-bar {
+  padding: 10px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.plan-bar .plan-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+  color: var(--accent-text);
+  margin-bottom: 4px;
+}
+.plan-bar .plan-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+}
+.plan-bar .plan-list li.is-done {
+  color: var(--success-text);
+  text-decoration: line-through;
+}
+.plan-bar .plan-list li.is-active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.checkpoint-card {
+  padding: 12px 14px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text);
+  box-shadow: var(--shadow-xs);
+}
+.checkpoint-card p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.checkpoint-card p:first-child {
+  font-weight: 700;
+  color: var(--accent-text);
+}
+.checkpoint-card .row {
+  margin-top: 8px;
+}
+.checkpoint-card button {
+  flex: 1 1 120px;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 10px 0 0;
+  min-height: 44px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.toggle-row input {
+  margin-top: 2px;
+}
+
 /* Wide desktop tab / preview presentation */
 @media (min-width: 720px) {
   body {
