@@ -105,8 +105,10 @@ test('click destination gate, navigate sensitive path, js chat submit, strict ty
   assert.equal(click({ tag: 'a', label: 'Call', href: 'tel:+8801000000000' }).reason, 'external-scheme');
   assert.equal(click({ tag: 'a', label: 'Mail', href: 'mailto:a@b.com' }).reason, 'external-scheme');
   assert.equal(click({ tag: 'a', label: 'Next', href: '/x', targetAttr: '_blank' }).reason, 'new-tab');
+  /* GET submit to /submit is get-destructive (red): cross-origin
+   * (yellow) must not mask it. */
   assert.equal(click({ tag: 'button', type: 'submit', label: 'Go',
-    formContext: { action: 'https://other.com/submit' } }).reason, 'cross-origin');
+    formContext: { action: 'https://other.com/submit' } }).reason, 'get-destructive');
   assert.equal(click({ tag: 'a', label: 'Next', href: '/delete' }).reason, 'sensitive-path');
   assert.equal(Logic.confirmationDecision({ action: { a: 'navigate', url: 'https://a.com/checkout' },
     origin: 'https://a.com', siteModes: {} }).reason, 'sensitive-path');

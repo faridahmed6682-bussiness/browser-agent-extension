@@ -92,35 +92,25 @@ agents request broad host access. Mitigations:
 
 ## Data collection declaration
 
-Currently declared in the manifest (`build.mjs`, required):
-`websiteContent`, `browsingActivity`, `websiteActivity`,
-`searchTerms`, `authenticationInfo` — transmitted only to the
-user's chosen provider, only while a user-started task runs, as
-described in the privacy policy:
+Declared in the manifest (`build.mjs`): `websiteContent`,
+`browsingActivity`, `websiteActivity`, `searchTerms`,
+`authenticationInfo` (required), plus `personalCommunications`
+and `personallyIdentifyingInfo` (**optional**, voice only) —
+transmitted only to the user's chosen provider, only while a
+user-started task runs, as described in the privacy policy:
 https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
 
-**Known gap, stated plainly:** voice is not yet covered by that
-declaration. Microphone audio sent to Google Gemini Live (and,
-depending on the browser, to the browser vendor's Web Speech
-service) plus the spoken instruction fall under Mozilla's
-`personallyIdentifyingInfo` (voice recordings) and
-`personalCommunications` (call/chat-like data) categories, and
-neither is in the manifest today, with no `optional` list either.
-A manifest change is needed before AMO submission. Recommendation:
-declare both as **optional**, because voice is opt-in (tap +
-browser mic permission) and the extension works fully by typing —
-`required` would force typed-only users to accept voice-data
-collection at install with no opt-out. Optional is only honest
-together with a runtime gate that does not exist yet: before the
-mic/Live starts, call
+Voice is opt-in (tap + browser mic permission) and the extension
+works fully by typing, so the voice categories are optional
+rather than required. A runtime gate enforces them: before the
+panel mic or Gemini Live starts, the panel checks
+`permissions.getAll()` and calls
 `permissions.request({ data_collection: ["personalCommunications", "personallyIdentifyingInfo"] })`
-from the tap handler and check `permissions.getAll()`, refusing
-to start voice if not granted (Firefox does not grant optional
-data collection by default, and users can turn it off in
-`about:addons` → Permissions and data). If that gate is not
-built, the fallback is to add both categories to `required` so
-install-time consent covers voice. Do not submit with the current
-five-category declaration while voice ships.
+if needed, re-reading the grant afterwards; the mini-overlay mic
+checks consent via the background before starting recognition.
+Missing/unverifiable consent fails closed — voice does not start
+and typing still works. Users can revoke the optional consent in
+`about:addons` → Permissions and data.
 
 ## How to test
 

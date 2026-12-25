@@ -1438,34 +1438,65 @@ if (typeof globalThis !== 'undefined') {
     lastStoppedTabId: null,
     preferredResumeTabId: null,
     workflows: [],
-    lastCompletedWorkflow: null
+    lastCompletedWorkflow: null,
+    taskHistory: [],
+    previewCaptureAt: 0,
+    timelineTicks: []
   };
 
   /* ---------- long-running tasks: plan, checkpoint, wake lock, vision, AMO consent ---------- */
   var VOICE_DATA_CATEGORIES = ['personalCommunications', 'personallyIdentifyingInfo'];
 
+  function isFirefoxBrowser() {
+    try {
+      if (api && api.runtime &&
+          typeof api.runtime.getBrowserInfo === 'function') return true;
+      return /Firefox\//.test(String(
+        (typeof navigator !== 'undefined' && navigator.userAgent) || ''));
+    } catch (e) { return false; }
+  }
+
+  /* Fail closed: on Firefox (where the manifest declares voice
+   * categories as optional), mic/Live start only when
+   * data_collection positively contains both categories, after a
+   * request if needed. Unreadable permissions, a missing
+   * data_collection field, or a failed request all mean NO.
+   * Non-Firefox browsers have no data_collection concept; there
+   * the browser mic permission remains the gate. */
   async function ensureVoiceDataConsent() {
-    if (!api || !api.permissions || typeof api.permissions.getAll !== 'function') {
-      return true;
+    var firefox = isFirefoxBrowser();
+    if (!api || !api.permissions ||
+        typeof api.permissions.getAll !== 'function') {
+      return !firefox;
     }
     try {
       var perms = await api.permissions.getAll();
-      var dc = perms && Array.isArray(perms.data_collection) ? perms.data_collection : null;
-      /* Chrome/Lemur/older browsers have no data_collection field: nothing to gate. */
-      if (!dc) { storageSet({ baVoiceConsentGranted: true }).catch(function () {}); return true; }
-      var missing = VOICE_DATA_CATEGORIES.filter(function (c) { return dc.indexOf(c) === -1; });
-      if (!missing.length) return true;
+      var consentState = Logic.voiceDataConsentState(perms, firefox);
+      if (consentState === 'granted' ||
+          consentState === 'not-applicable') {
+        storageSet({ baVoiceConsentGranted: true }).catch(function () {});
+        return true;
+      }
+      if (consentState === 'denied') {
+        log('ভয়েস অনুমতি যাচাই করা যায়নি — নিরাপত্তার জন্য মাইক চালু করা হলো না। লিখে কাজ চালিয়ে যেতে পারেন।', 'err');
+        return false;
+      }
       if (typeof api.permissions.request !== 'function') return false;
-      var granted = await api.permissions.request({ data_collection: missing });
-      if (granted) storageSet({ baVoiceConsentGranted: true }).catch(function () {});
+      var granted = await api.permissions.request({
+        data_collection: Logic.VOICE_DATA_CATEGORIES.slice()
+      });
       if (!granted) {
         log('ভয়েস ব্যবহারের জন্য মাইক/কণ্ঠস্বর ডেটা-অনুমতি দেওয়া হয়নি। লিখে কাজ চালিয়ে যেতে পারেন।', 'err');
         return false;
       }
-      return true;
+      /* Re-read: a resolved request is not proof of the grant. */
+      var after = await api.permissions.getAll();
+      var ok = Logic.voiceDataConsentState(after, firefox) === 'granted';
+      if (ok) storageSet({ baVoiceConsentGranted: true }).catch(function () {});
+      return ok;
     } catch (e) {
-      /* If the browser does not implement data_collection requests, do not block typed/mic fallback. */
-      return true;
+      log('ভয়েস অনুমতি যাচাই করা যায়নি — নিরাপত্তার জন্য মাইক চালু করা হলো না। লিখে কাজ চালিয়ে যেতে পারেন।', 'err');
+      return false;
     }
   }
 
@@ -3424,6 +3455,203 @@ if (typeof globalThis !== 'undefined') {
   }
   function setStatus(text) { $('status').textContent = text; }
 
+  /* ---------- live browsing UI: preview, pulse, timeline,
+   * takeover/pause, task history (browser mode) ---------- */
+
+  function refreshPauseBtn() {
+    var btn = $('pause-btn');
+    if (!btn) return;
+    var paused = state.interrupt && state.interrupt.status === 'paused';
+    btn.disabled = !state.running;
+    btn.textContent = paused ? '▶ আবার শুরু' : '⏸ বিরতি';
+  }
+  /* Working pulse: on while a browser run is active, amber and
+   * still while paused, grey when idle. */
+  function setWorking(mode, text) {
+    var pulse = $('working-pulse');
+    var label = $('working-text');
+    if (pulse) {
+      pulse.className = 'working-pulse' +
+        (mode === 'working' ? ' on' : (mode === 'paused' ? ' paused' : ''));
+    }
+    if (label) {
+      label.textContent = text ||
+        (mode === 'working' ? 'কাজ চলছে…'
+          : (mode === 'paused' ? 'বিরতিতে আছে' : 'প্রস্তুত'));
+    }
+    refreshPauseBtn();
+  }
+  function updatePreview(tab, imgUrl) {
+    var info = Logic.previewInfo(tab || {});
+    var title = $('preview-title');
+    var url = $('preview-url');
+    var fav = $('preview-favicon');
+    var img = $('preview-img');
+    if (title) title.textContent = info.title || 'শিরোনাম নেই';
+    if (url) url.textContent = info.url || '—';
+    if (fav) {
+      if (info.favicon) { fav.src = info.favicon; fav.hidden = false; }
+      else { fav.removeAttribute('src'); fav.hidden = true; }
+    }
+    if (img && imgUrl) {
+      var safe = Logic.sanitizeCaptureDataUrl(imgUrl);
+      if (safe) { img.src = safe; img.hidden = false; }
+    }
+  }
+  /* Live preview refresh: tab title/URL/favicon always; a capture
+   * image only when the work tab is the active tab (never a
+   * screenshot of the panel itself), throttled, and never while
+   * a secret-step pause card is open. The image is shown locally
+   * in this panel only — never stored or sent anywhere. */
+  async function refreshPreview(tab) {
+    try {
+      var t = tab || null;
+      var tabId = state.pinnedTabId != null ? state.pinnedTabId
+        : state.lastTabId;
+      if (!t && tabId != null && api.tabs && api.tabs.get) {
+        t = await tabOp(api.tabs.get(tabId), 'tabs.get')
+          .catch(function () { return null; });
+      }
+      if (!t) return;
+      updatePreview(t, '');
+      if (t.active !== true || state.pauseCardOpen) return;
+      var now = Date.now();
+      if (now - state.previewCaptureAt < 4000) return;
+      state.previewCaptureAt = now;
+      var res = await withTimeout(api.runtime.sendMessage({
+        type: 'capture-visible-tab',
+        windowId: typeof t.windowId === 'number' ? t.windowId : null
+      }), 5000, 'capture-visible-tab').catch(function () { return null; });
+      if (res && res.ok && res.dataUrl) updatePreview(t, res.dataUrl);
+    } catch (e) { /* preview is best-effort; the run continues */ }
+  }
+  /* Step timeline ticks (browser mode): previous tick completes
+   * when the next step starts; all complete at run end. */
+  function timelineTick(text) {
+    var list = $('step-timeline');
+    if (!list) return;
+    state.timelineTicks.forEach(function (t) { t.done(); });
+    var row = document.createElement('li');
+    row.className = 'step-tick running';
+    var tick = document.createElement('span');
+    tick.className = 'tick';
+    tick.textContent = '…';
+    var label = document.createElement('span');
+    label.textContent = Logic.redactSensitiveText(String(text || ''))
+      .slice(0, 240);
+    row.appendChild(tick); row.appendChild(label);
+    list.appendChild(row);
+    var entry = { done: function () {
+      row.className = 'step-tick done'; tick.textContent = '✓';
+    } };
+    state.timelineTicks.push(entry);
+  }
+  function finishTimeline() {
+    state.timelineTicks.forEach(function (t) { t.done(); });
+    state.timelineTicks = [];
+  }
+  function clearTimeline() {
+    var list = $('step-timeline');
+    if (list) list.textContent = '';
+    state.timelineTicks = [];
+  }
+  function renderTaskHistory() {
+    var list = $('task-history');
+    var empty = $('task-history-empty');
+    if (!list) return;
+    list.textContent = '';
+    var items = Logic.sanitizeTaskHistory(state.taskHistory);
+    if (empty) empty.hidden = items.length > 0;
+    items.forEach(function (e) {
+      var li = document.createElement('li');
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('aria-label',
+        'আগের কাজ আবার ঘরে বসান: ' + e.goal);
+      var goalSpan = document.createElement('span');
+      goalSpan.textContent = e.goal;
+      var meta = document.createElement('span');
+      meta.className = 'hist-meta';
+      var when = e.at ? new Date(e.at).toLocaleString('bn-BD') : '';
+      meta.textContent = Logic.taskStatusBn(e.status) +
+        (when ? ' · ' + when : '');
+      btn.appendChild(goalSpan); btn.appendChild(meta);
+      btn.addEventListener('click', function () {
+        var goalEl = $('goal');
+        if (goalEl) { goalEl.value = e.goal; goalEl.focus(); }
+      });
+      li.appendChild(btn);
+      list.appendChild(li);
+    });
+  }
+  function recordTaskHistory(goal, status, mode) {
+    state.taskHistory = Logic.addTaskHistory(state.taskHistory, {
+      goal: goal, status: status, mode: mode || 'browser',
+      at: Date.now()
+    });
+    renderTaskHistory();
+    storageSet({ baTaskHistory: state.taskHistory })
+      .catch(function () {});
+  }
+  /* Pause/resume toggle shared by the panel button and the mini
+   * overlay button: routes through the interrupt machine, so it
+   * applies at a step boundary, never mid click/type. */
+  function togglePause(source) {
+    if (!state.running) {
+      log('কোনো কাজ চলছে না — বিরতি দেওয়ার কিছু নেই।', 'step');
+      return;
+    }
+    if (state.interrupt.status === 'paused') {
+      handleInterrupt('আবার শুরু', source || 'panel');
+    } else {
+      handleInterrupt('থামুন', source || 'panel');
+    }
+    refreshPauseBtn();
+  }
+  function initBrowserLiveUi() {
+    var pauseBtn = $('pause-btn');
+    if (pauseBtn) pauseBtn.addEventListener('click', function () {
+      togglePause('panel');
+    });
+    var openBtn = $('open-browser');
+    if (openBtn) openBtn.addEventListener('click', async function () {
+      /* Takeover: pause the agent first (step boundary), then
+       * bring the work tab in front so the user drives it. */
+      if (state.running && state.interrupt.status !== 'paused') {
+        handleInterrupt('থামুন', 'panel');
+        log('বিরতি দিয়ে কাজের ট্যাবটা সামনে আনছি — এখন আপনি নিজে চালান। আবার শুরু করতে "আবার শুরু" চাপুন।', 'step');
+      }
+      var tabId = state.pinnedTabId != null ? state.pinnedTabId
+        : (state.lastTabId != null ? state.lastTabId
+          : state.lastStoppedTabId);
+      if (tabId == null) {
+        var cand = await pinnedTabCandidate().catch(function () {
+          return null;
+        });
+        if (cand && cand.tab) tabId = cand.tab.id;
+      }
+      if (tabId == null) {
+        log('কাজের ট্যাব পাওয়া যায়নি — আগে একটা ওয়েব পেজ খুলুন।', 'err');
+        return;
+      }
+      await activateWorkTab(tabId);
+      refreshPreview().catch(function () {});
+    });
+    var clearBtn = $('history-clear');
+    if (clearBtn) clearBtn.addEventListener('click', function () {
+      state.taskHistory = [];
+      renderTaskHistory();
+      storageSet({ baTaskHistory: [] }).catch(function () {});
+      log('কাজের ইতিহাস মুছে ফেলা হয়েছে।', 'step');
+    });
+    storageGet(['baTaskHistory']).then(function (data) {
+      state.taskHistory =
+        Logic.sanitizeTaskHistory(data && data.baTaskHistory);
+      renderTaskHistory();
+    }).catch(function () { renderTaskHistory(); });
+    setWorking('idle');
+  }
+
   /* Bring this panel in front of the user: a choice/confirmation/
    * pause card in a background panel tab (the work tab is in
    * front during a run) would otherwise time out unseen, and
@@ -3942,6 +4170,7 @@ if (typeof globalThis !== 'undefined') {
         } else if (res.action === 'pause') {
           log('বিরতি নিলাম — এই পেজেই "আবার শুরু" চাপলে বা বললে এগোব।', 'step');
           setStatus('বিরতিতে আছে — "আবার শুরু" চাপুন/বলুন/লিখুন');
+          setWorking('paused');
           miniAction('pause', 'বিরতিতে আছে — নিচের "আবার শুরু" চাপুন বা বলুন', null, false);
         } else {
           log('কাজটা ইতিমধ্যে বিরতিতে আছে।', 'step');
@@ -3951,6 +4180,7 @@ if (typeof globalThis !== 'undefined') {
         if (res.action === 'resume') {
           log('আবার শুরু করছি।', 'step');
           setStatus('চলছে… থামাতে "থামো" বলুন/লিখুন');
+          setWorking('working');
           miniAction('none', 'আবার শুরু হচ্ছে…', null, state.miniCollapsed);
         } else {
           log('কাজটা চলছেই — বিরতিতে নেই।', 'step');
@@ -4101,6 +4331,7 @@ if (typeof globalThis !== 'undefined') {
         Logic.cleanText(tab.title || '', 60) + '"' +
         (source === 'fallback' ? ' (নিশ্চিত করা হয়নি — শুরুতে জিজ্ঞেস করা হবে)' : '')
       : 'কাজের ট্যাব: কোনো ওয়েব পেজ খোলা নেই';
+    if (tab) updatePreview(tab, '');
   }
 
   function isNoReceiverError(e) {
@@ -4580,10 +4811,24 @@ if (typeof globalThis !== 'undefined') {
         if (res.status >= 300 && res.status < 400) {
           var loc = res.headers && res.headers.get('location');
           if (!loc || hop === 3) return { ok: false, error: 'blocked-redirect' };
-          currentUrl = new URL(loc, currentUrl).href;
+          var nextUrl;
+          try { nextUrl = new URL(loc, currentUrl).href; }
+          catch (e) { return { ok: false, error: 'blocked-redirect' }; }
+          /* Every redirect hop is validated BEFORE it is fetched;
+           * https never downgrades to http. */
+          if (!Logic.isPublicHttpUrl(nextUrl)) {
+            return { ok: false, error: 'blocked-redirect' };
+          }
+          if (/^https:/i.test(currentUrl) && /^http:/i.test(nextUrl)) {
+            return { ok: false, error: 'blocked-redirect' };
+          }
+          currentUrl = nextUrl;
           continue;
         }
         break;
+      }
+      if (!res || res.type === 'opaqueredirect' || res.status === 0) {
+        return { ok: false, error: 'blocked-redirect' };
       }
       var finalUrl = currentUrl;
       if (!Logic.isPublicHttpUrl(finalUrl)) return { ok: false, error: 'blocked-redirect' };
@@ -4798,6 +5043,8 @@ if (typeof globalThis !== 'undefined') {
     $('start').disabled = false;
     $('start').textContent = 'পাঠান';
     setStatus('চলছে… মাঝপথে বলতে/লিখতে মাইক বা এই ঘর ব্যবহার করুন, থামাতে "থামো"');
+    clearTimeline();
+    setWorking('working');
     var originalGoal = goal;
     var history = [];
     var researchNotes = [];
@@ -5001,6 +5248,7 @@ if (typeof globalThis !== 'undefined') {
           if (res.action === 'pause') {
             log('বিরতি নিলাম — "আবার শুরু" বা "চালাও" বললে/লিখলে এগোব।', 'step');
             setStatus('বিরতিতে আছে — "আবার শুরু" বলুন/লিখুন');
+            setWorking('paused');
             miniStep('বিরতিতে আছে — "আবার শুরু" বলুন');
           }
           continue;
@@ -5052,6 +5300,7 @@ if (typeof globalThis !== 'undefined') {
               !state.stopRequested) {
             persistRunState('running');
             setStatus('চলছে… মাঝপথে বলতে/লিখতে মাইক বা এই ঘর ব্যবহার করুন');
+            setWorking('working');
           }
           continue;
         }
@@ -5482,6 +5731,8 @@ if (typeof globalThis !== 'undefined') {
         if (preAction.acted) { step--; continue; }
         var summary = describeAction(action, snapshot);
         log('ধাপ ' + step + ' (' + laneName + '): ' + summary, 'step');
+        timelineTick('ধাপ ' + step + ': ' + summary);
+        refreshPreview(tab).catch(function () {});
         state.interrupt.lastStepText = summary;
         miniStep('ধাপ ' + step + '/' + runSettings.maxSteps + ': ' + summary);
 
@@ -5587,7 +5838,9 @@ if (typeof globalThis !== 'undefined') {
             origin: origin, currentUrl: tab.url, siteModes: runSettings.siteModes,
             confirmPolicy: state.confirmPolicy
           });
-          var cardOrigin = action.a === 'navigate' ? Logic.originOf(action.url) : origin;
+          var cardOrigin = (action.a === 'navigate' ||
+              action.a === 'new_tab' || action.a === 'fetch_page')
+            ? Logic.originOf(action.url) : origin;
           var sessKey = Logic.sessionApproveKey({
             tier: tierInfo.tier, allowSessionApprove: tierInfo.allowSessionApprove,
             origin: cardOrigin, actionType: action.a, reason: tierInfo.reason,
@@ -6028,11 +6281,17 @@ if (typeof globalThis !== 'undefined') {
       hideCursor();
       state.runActive = false;
       state.running = false;
+      finishTimeline();
+      recordTaskHistory(originalGoal,
+        state.stopRequested && runOutcome === 'finished'
+          ? 'stopped' : runOutcome, 'browser');
       state.pinnedTabId = null;
       state.pinnedSource = null;
       $('start').disabled = false;
       $('start').textContent = 'শুরু করুন';
       setStatus('প্রস্তুত');
+      setWorking('idle');
+      refreshPreview().catch(function () {});
       refreshSiteMode().catch(function () {});
     }
   }
@@ -6210,9 +6469,11 @@ if (typeof globalThis !== 'undefined') {
     if (currentTick) currentTick.done();
     if (state.stopRequested || res.error === 'aborted') {
       log('থামানো হয়েছে।', 'err');
+      recordTaskHistory(goal, 'stopped', modeTab);
       return;
     }
     if (!res.ok) {
+      recordTaskHistory(goal, 'error', modeTab);
       log(res.status === 401
         ? 'সার্ভার লগইন মেয়াদ শেষ/ভুল — সেটিংসে আবার পেয়ারিং কোড বসান।'
         : 'সার্ভার সাড়া দেয়নি (' + (res.error || 'ত্রুটি') + ') — একটু পরে আবার চেষ্টা করুন।', 'err');
@@ -6227,6 +6488,7 @@ if (typeof globalThis !== 'undefined') {
       }) }).catch(function () {});
     }
     setStatus('প্রস্তুত');
+    recordTaskHistory(goal, 'done', modeTab);
   }
   function updateCodingSessionLabel() {
     var el = $('coding-session');
@@ -6267,6 +6529,8 @@ if (typeof globalThis !== 'undefined') {
         ? 'কেমন ওয়েবসাইট চান বাংলায় লিখুন…'
         : 'কী করতে হবে বাংলায় লিখুন… (যেমন: এই পেজে দামটা খুঁজে বলো)');
     updateCodingSessionLabel();
+    var live = $('browser-live');
+    if (live) live.hidden = state.modeTab !== 'browser';
     storageSet({ baModeTab: state.modeTab }).catch(function () {});
   }
   function initNexusUi() {
@@ -6678,6 +6942,8 @@ if (typeof globalThis !== 'undefined') {
          * থামো — never the থামুন pause. */
         if (state.running) handleInterrupt('থামো', 'mini');
         else log('কোনো কাজ চলছে না।', 'step');
+      } else if (msg && msg.type === 'mini-pause') {
+        togglePause('mini');
       } else if (msg && msg.type === 'mini-resume') {
         if (state.pauseCardOpen && state.cardResolve) {
           log('গোপন ধাপ শেষ — এই পেজ থেকেই আবার শুরু করছি।', 'step');
@@ -8024,6 +8290,7 @@ if (typeof globalThis !== 'undefined') {
   if (extractJsonBtn) extractJsonBtn.addEventListener('click', function () { runListExtraction('json'); });
 
   initNexusUi();
+  initBrowserLiveUi();
   loadSettings().then(function () {
     loadWorkflows();
     return refreshSiteMode();

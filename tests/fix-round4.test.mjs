@@ -74,7 +74,9 @@ test('type-submit: form action or requestSubmit(defaultSubmitter), gated same', 
   const withDefault = inp({ label: 'Q', formContext: { action: '/safe',
     defaultSubmitAction: 'https://other.com/submit', defaultSubmitHasFormAction: true } });
   assert.equal(Logic.submitDestination(withDefault), 'https://other.com/submit');
-  assert.equal(typeSubmit(withDefault).reason, 'cross-origin');
+  /* GET submit to /submit is get-destructive (red), not masked
+   * as cross-origin (yellow). */
+  assert.equal(typeSubmit(withDefault).reason, 'get-destructive');
   /* Default submitter same-origin: form action elsewhere is irrelevant. */
   const safeDefault = inp({ label: 'Q', formContext: {
     action: 'https://other.com/submit',

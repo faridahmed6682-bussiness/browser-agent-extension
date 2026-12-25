@@ -48,7 +48,34 @@
       </div>
       <div id="plan-bar" class="plan-bar" hidden aria-live="polite"></div>
       <div id="checkpoint-card" class="checkpoint-card" hidden role="region" aria-label="আগের কাজের চেকপয়েন্ট"></div>
+      <section id="browser-live" class="browser-live" aria-label="লাইভ ব্রাউজার প্রিভিউ">
+        <div class="live-head">
+          <span id="working-pulse" class="working-pulse" aria-hidden="true"></span>
+          <span id="working-text" role="status">প্রস্তুত</span>
+          <span class="live-spacer"></span>
+          <button id="pause-btn" type="button" class="btn-ghost btn-compact" disabled aria-label="কাজে বিরতি দিন বা আবার শুরু করুন">⏸ বিরতি</button>
+          <button id="open-browser" type="button" class="btn-ghost btn-compact" aria-label="কাজের ব্রাউজার ট্যাব খুলুন, নিজে চালান">🌐 ব্রাউজার খুলুন</button>
+        </div>
+        <div class="preview-card">
+          <img id="preview-img" class="preview-img" alt="কাজের পেজের লাইভ প্রিভিউ" hidden>
+          <div class="preview-meta">
+            <img id="preview-favicon" class="preview-favicon" alt="" width="16" height="16" hidden>
+            <span id="preview-title" class="preview-title">কোনো পেজ বেছে নেওয়া হয়নি</span>
+          </div>
+          <p id="preview-url" class="preview-url">—</p>
+        </div>
+        <ol id="step-timeline" class="step-timeline" aria-label="ধাপের তালিকা"></ol>
+      </section>
       <div id="log" aria-live="polite"></div>
+      <section id="task-history-section" class="task-history" aria-label="আগের কাজের ইতিহাস">
+        <div class="live-head">
+          <h2 class="history-title">আগের কাজ</h2>
+          <span class="live-spacer"></span>
+          <button id="history-clear" type="button" class="btn-ghost btn-compact" aria-label="কাজের ইতিহাস মুছুন">মুছুন</button>
+        </div>
+        <ul id="task-history" class="task-history-list"></ul>
+        <p id="task-history-empty" class="hint">এখনো কোনো কাজের ইতিহাস নেই।</p>
+      </section>
       <div class="welcome-state" aria-label="শুরু করার উদাহরণ">
         <div class="welcome-emblem" aria-hidden="true">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

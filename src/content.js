@@ -733,28 +733,36 @@
    * (bn-BD). "থামো" stops the run; anything else is sent to the
    * panel as a voice-command. Unsupported browsers say so in
    * Bengali in the step line instead of failing silently. */
-  function startMiniVoice() {
+  /* Fail closed: the mini mic must not start page-context
+   * recognition before the voice data-collection consent is
+   * positively verified (background checks permissions.getAll;
+   * a stale stored flag alone is not proof — consent can be
+   * revoked). No answer / not granted -> panel-mic fallback,
+   * which runs its own consent gate and asks first. */
+  function miniVoiceConsentOk() {
+    return new Promise(function (resolve) {
+      var settled = false;
+      var done = function (v) { if (!settled) { settled = true; resolve(!!v); } };
+      setTimeout(function () { done(false); }, 3000);
+      try {
+        var p = api.runtime.sendMessage({ type: 'voice-consent-check' });
+        if (p && typeof p.then === 'function') {
+          p.then(function (res) { done(res && res.ok === true); },
+                 function () { done(false); });
+        } else done(false);
+      } catch (e) { done(false); }
+    });
+  }
+
+  async function startMiniVoice() {
     if (mini.listening) { stopMiniVoice(); return; }
-    /* Mini-mic consent: page-context recognition must not start
-     * before the user granted voice-data consent in the panel.
-     * Without the stored grant, route to the panel mic, which
-     * asks first and only then listens. */
-    var api = globalThis.browser ?? globalThis.chrome;
-    if (api && api.storage && api.storage.local) {
-      Promise.resolve(api.storage.local.get(['baVoiceConsentGranted']))
-        .then(function (data) {
-          if (data && data.baVoiceConsentGranted) startMiniVoiceConsented();
-          else {
-            setMiniCollapsed(false);
-            setMiniStepText('মাইকের অনুমতি প্যানেলে দিন — প্যানেলের মাইকে শুনছি…');
-            sendMini('mini-mic', null, { fallback: true });
-          }
-        }).catch(function () {
-          sendMini('mini-mic', null, { fallback: true });
-        });
+    if (!(await miniVoiceConsentOk())) {
+      setMiniCollapsed(false);
+      setMiniStepText('মাইকের অনুমতি প্যানেলে দিন — প্যানেলের মাইকে শুনছি…');
+      sendMini('mini-mic', null, { fallback: true });
       return;
     }
-    sendMini('mini-mic', null, { fallback: true });
+    startMiniVoiceConsented();
   }
   function startMiniVoiceConsented() {
     sendMini('mini-mic');
@@ -889,6 +897,7 @@
       '<div class="action-row" hidden></div>' +
       '<div class="row">' +
       '<button class="stop" type="button" aria-label="কাজ বন্ধ করুন">বন্ধ</button>' +
+      '<button class="pause" type="button" aria-label="কাজে বিরতি দিন বা আবার শুরু করুন">⏸ বিরতি</button>' +
       '<button class="mic" type="button" aria-label="ভয়েসে বলুন">🎤 বলুন</button>' +
       '<button class="expand" type="button" aria-label="বড় প্যানেল খুলুন">⛶ বড় করুন</button>' +
       '</div></div></div>';
@@ -918,6 +927,10 @@
       stopMiniVoice();
       setMiniStepText('থামানো হচ্ছে…');
       sendMini('mini-stop');
+    });
+    root.querySelector('.pause').addEventListener('click', function () {
+      setMiniStepText('বিরতি/আবার শুরু — প্যানেলে জানানো হলো…');
+      sendMini('mini-pause');
     });
     mini.micBtn.addEventListener('click', startMiniVoice);
     root.querySelector('.expand').addEventListener('click', function () {

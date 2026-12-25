@@ -13,15 +13,12 @@ holds store-specific fields. Real screenshots are later
 - Categories: Privacy & Security / Other (confirm at submission).
 - Privacy policy: https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
 - Data collection: websiteContent, browsingActivity, websiteActivity,
-  searchTerms, authenticationInfo (matches current manifest +
-  privacy policy). **Before submitting:** voice (Gemini Live mic
-  audio to Google; Web Speech `bn-BD` audio may go to the browser
-  vendor's speech service) also needs `personalCommunications` +
-  `personallyIdentifyingInfo` — recommended `optional` with a
-  runtime `permissions.request({ data_collection: [...] })` /
-  `permissions.getAll()` gate before mic/Live, else `required`.
-  Not in the manifest yet; do not submit until fixed (see
-  `docs/privacy-policy.md` §3 and `docs/reviewer-notes.md`).
+  searchTerms, authenticationInfo (required) + personalCommunications,
+  personallyIdentifyingInfo (optional, voice only) — matches the
+  current manifest (`build.mjs`) and privacy policy. The runtime
+  consent gate (`permissions.getAll()` / `permissions.request`)
+  runs before panel mic, Gemini Live, and mini-overlay mic, and
+  fails closed (see `docs/privacy-policy.md` §3).
 - Voice in listing copy: tap-to-start only, browser microphone
   permission required; Live uses the user's saved bulk Gemini keys
   (`storage.local`) over `wss://generativelanguage.googleapis.com`;

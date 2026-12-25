@@ -127,8 +127,10 @@ test('listing + install guide: voice first-run mic + Gemini bulk keys (BN)', () 
     'storage.local', 'speech service', 'bn-BD', 'থামো']) {
     has(install, kw, 'install-guide.md');
   }
-  // Store draft carries the same disclosure + submission blocker.
+  // Store draft carries the same disclosure; voice categories are
+  // declared optional with the runtime consent gate.
   has(store, 'personalCommunications', 'store-listing.md');
   has(store, 'generativelanguage.googleapis.com', 'store-listing.md');
-  assert.match(store, /[Dd]o not submit until fixed/);
+  assert.match(store, /optional, voice only/);
+  assert.doesNotMatch(store, /[Dd]o not submit until fixed/);
 });

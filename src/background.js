@@ -254,6 +254,31 @@ if (typeof globalThis !== 'undefined') {
     api.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       if (!msg || typeof msg.type !== 'string') return;
       if (!sender || sender.id !== api.runtime.id) return;
+      if (msg.type === 'voice-consent-check') {
+        /* Mini-mic consent gate, fail closed. Firefox declares
+         * voice categories optional: both must be positively
+         * present in data_collection. Non-Firefox has no such
+         * field (mic permission is the gate). Anything
+         * unreadable answers ok:false; the panel fallback then
+         * requests consent / explains in Bengali. */
+        var isFirefox = typeof api.runtime.getBrowserInfo === 'function' ||
+          /Firefox\//.test(String(
+            (typeof navigator !== 'undefined' && navigator.userAgent) || ''));
+        if (!api.permissions ||
+            typeof api.permissions.getAll !== 'function') {
+          sendResponse({ ok: !isFirefox });
+          return;
+        }
+        Promise.resolve(api.permissions.getAll()).then(function (perms) {
+          var dc = perms && Array.isArray(perms.data_collection)
+            ? perms.data_collection : null;
+          if (!dc) { sendResponse({ ok: !isFirefox }); return; }
+          sendResponse({ ok:
+            dc.indexOf('personalCommunications') !== -1 &&
+            dc.indexOf('personallyIdentifyingInfo') !== -1 });
+        }).catch(function () { sendResponse({ ok: false }); });
+        return true;
+      }
       if (msg.type === 'get-source-tab') {
         restore().then(function () {
           sendResponse({ ok: true, captured: captured, activatedIds: activatedIds.slice() });

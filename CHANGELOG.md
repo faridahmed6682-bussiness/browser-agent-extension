@@ -15,6 +15,12 @@ asset names always agree).
   cards, diff card, session + stop/cancel, Bengali Muse-style UI
   with dark/light toggle, big mic, always-visible sticky Stop and a
   first-run guide.
+- Live browsing UI (browser mode): preview card (capture image +
+  redacted URL/title/favicon of the work tab, shown locally only),
+  Working pulse, step timeline ticks, "ব্রাউজার খুলুন" takeover
+  button (pauses, then activates the work tab), pause/resume
+  button in the panel and the mini overlay, and a persisted
+  Bengali task-history list (capped, sensitive goals never stored).
 ### Fixed
 - Default confirmation policy is now `standard`; red/unknown tiers
   are never session-approvable and yellow session approval is scoped
@@ -23,6 +29,17 @@ asset names always agree).
   (SSRF) and mapped/link-local/multicast hosts are private; mini-mic
   waits for panel voice-data consent; docs no longer claim there is
   no server (pairing is optional and disclosed).
+- Safety port completed: red reasons (payment/delete/auth/private/
+  credential/sensitive/http/external-scheme/close-tab) can no
+  longer be masked as yellow session-approvable by a cross-origin
+  or new-tab destination; session approval keys on the destination
+  origin for navigate/new_tab/fetch_page; prompt delimiter escaped
+  in goal/notice/history/tab text too; SSRF host checks cover
+  NAT64, single-label and trailing-dot hosts, documentation and
+  reserved ranges, and redirects never downgrade https to http;
+  mini-mic consent is verified live via the background and fails
+  closed (panel mic/Live likewise on Firefox); voice-category
+  docs now match the manifest (optional + runtime gate).
 
 
 > Version reconciliation: `package.json` carries the base version

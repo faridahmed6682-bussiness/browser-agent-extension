@@ -1324,3 +1324,30 @@ html[data-theme="dark"] {
 .question-card button{margin:4px 4px 0 0;min-height:44px}
 .coding-row{align-items:center;justify-content:space-between}
 @media (max-width:420px){.mic-big{min-width:96px} .mode-tab{font-size:14px}}
+/* Live browsing preview card + Working pulse + step timeline + history */
+.browser-live{border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-surface);padding:10px;margin:10px 0}
+.browser-live[hidden]{display:none}
+.live-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.live-spacer{flex:1}
+.working-pulse{flex:0 0 auto;width:10px;height:10px;border-radius:50%;background:var(--text-muted)}
+.working-pulse.on{background:var(--success);animation:working-pulse 1.2s ease-in-out infinite}
+.working-pulse.paused{background:var(--warn-border);animation:none}
+@keyframes working-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(1.35)}}
+@media (prefers-reduced-motion:reduce){.working-pulse.on{animation:none}}
+#working-text{font-weight:600;color:var(--text-secondary)}
+.preview-card{margin-top:8px;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden;background:var(--bg-subtle)}
+.preview-img{display:block;width:100%;max-height:220px;object-fit:cover;object-position:top}
+.preview-img[hidden]{display:none}
+.preview-meta{display:flex;align-items:center;gap:6px;padding:8px 10px 0}
+.preview-favicon{flex:0 0 auto;border-radius:3px}
+.preview-title{font-weight:600;color:var(--text);overflow-wrap:anywhere}
+.preview-url{margin:2px 10px 8px;color:var(--text-muted);font-size:12px;overflow-wrap:anywhere}
+.step-timeline{list-style:none;margin:8px 0 0;padding:0}
+.step-timeline:empty{display:none}
+.step-timeline .step-tick{padding:4px 0}
+.task-history{margin:10px 0}
+.history-title{font-size:15px;margin:0;color:var(--text)}
+.task-history-list{list-style:none;margin:6px 0;padding:0}
+.task-history-list li{margin:0 0 6px}
+.task-history-list button{width:100%;text-align:left;min-height:44px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-surface);color:var(--text);padding:8px 10px;cursor:pointer;font:inherit}
+.task-history-list .hist-meta{display:block;color:var(--text-muted);font-size:12px;margin-top:2px}

@@ -87,9 +87,11 @@ test('formaction captured and gated; JS Log in/Verify/Show-password confirm', ()
   const base = { origin: 'https://a.com', currentUrl: 'https://a.com/page', siteModes: {} };
   const click = (target, mode = 'allow') => Logic.confirmationDecision(
     { action: { a: 'click', ref: 1 }, target, mode, ...base });
+  /* /pay is a sensitive path (red): cross-origin (yellow) must
+   * not mask it. */
   assert.equal(click({ tag: 'button', type: 'submit', label: 'Go',
     formActionAttr: 'https://other.com/pay', formContext: { action: '/safe' } }).reason,
-    'cross-origin');
+    'sensitive-path');
   assert.equal(click({ tag: 'button', type: 'button', label: 'Go',
     formActionAttr: '/delete' }).reason, 'sensitive-path');
   assert.equal(click({ tag: 'button', type: 'button', label: 'Log in' }).confirm, true);

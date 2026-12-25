@@ -103,7 +103,9 @@ test('UI: tabs, theme, pairing, guide, big mic, stop, standard default', () => {
   }
   assert.ok(!panel.includes('sessionAllowedYellowOrigins'));
   const content = read('src/content.js');
-  assert.ok(content.includes('baVoiceConsentGranted'));
+  /* Mini-mic consent is verified live via background
+   * (fail-closed), not a stale stored flag. */
+  assert.ok(content.includes('voice-consent-check'));
   const css = read('src/panel.css');
   assert.ok(css.includes('html[data-theme="dark"]'));
   assert.ok(css.includes('.composer-section{position:sticky'));
