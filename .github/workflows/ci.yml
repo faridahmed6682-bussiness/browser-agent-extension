@@ -45,11 +45,14 @@ jobs:
           fi
           echo "secret gate ok" | tee secret.log
 
+      # Unquoted glob on purpose: bash expands it to the file list.
+      # Node 20's --test does not expand quoted glob patterns itself
+      # (that arrived in Node 22), so quoting broke CI run 1.
       - name: Unit tests
         shell: bash
         run: |
           set -o pipefail
-          node --test 'tests/*.test.mjs' 2>&1 | tee test.log
+          node --test tests/*.test.mjs 2>&1 | tee test.log
 
       - name: Build dist/chrome, dist/firefox and dist/android
         shell: bash

@@ -7,7 +7,7 @@ Thanks for helping with Browser Agent.
 No dependencies and no `npm install`:
 
 ```sh
-node --test 'tests/*.test.mjs'   # unit tests (Node 20+)
+node --test tests/*.test.mjs   # unit tests (Node 20+)
 node build.mjs                   # dist/chrome + dist/firefox + dist/android
 ```
 

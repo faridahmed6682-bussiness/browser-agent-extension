@@ -220,7 +220,7 @@ Add-on** → `dist/firefox/manifest.json` — তবে এটা temporary, ব
 ## ডেভেলপমেন্ট
 
 ```sh
-node --test 'tests/*.test.mjs'   # unit test (node:test, কোনো dependency নেই)
+node --test tests/*.test.mjs   # unit test (node:test, কোনো dependency নেই)
 node build.mjs       # dist/chrome + dist/firefox + dist/android
 ```
 
