@@ -822,6 +822,10 @@
   var badgeElements = null;
   var badgeScrollHandler = null;
   var badgeResizeHandler = null;
+  /* Visual numbered badges are purely for human debugging; the agent
+   * reads DOM refs from state.refs directly, so keep them hidden by
+   * default to avoid covering page buttons and text. */
+  var showBadgesEnabled = false;
   /* Badge watchdog: badges never outlive BADGE_WATCHDOG_MS, even
    * if the cursor state is hidden (cursor watchdog not armed)
    * or a scroll/resize handler never fires. */
@@ -854,6 +858,7 @@
   function showBadges(elements) {
     ensureOverlay();
     hideBadges();
+    if (!showBadgesEnabled) return;
     badgeElements = elements;
     var layer = cursor.root.querySelector('.badges');
     /* Fresh rects at draw time, not stale snapshot rects. */
@@ -2284,7 +2289,17 @@
       }
       return;
     }
+    if (msg.type === 'set-show-badges') {
+      showBadgesEnabled = !!msg.enabled;
+      if (!showBadgesEnabled) hideBadges();
+      sendResponse({ ok: true, enabled: showBadgesEnabled });
+      return;
+    }
     if (msg.type === 'snapshot') {
+      if (typeof msg.showBadges === 'boolean') {
+        showBadgesEnabled = msg.showBadges;
+        if (!showBadgesEnabled) hideBadges();
+      }
       try { sendResponse({ ok: true, snapshot: takeSnapshot() }); }
       catch (err) { sendResponse({ ok: false, error: String(err && err.message || err) }); }
       return;

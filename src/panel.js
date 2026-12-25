@@ -1422,6 +1422,7 @@ if (typeof globalThis !== 'undefined') {
     leaseGeneration: 0,
     longRunMode: false,
     visionFallback: false,
+    showBadges: false,
     wakeLock: null,
     activeCheckpoint: null,
     resumeCheckpointContext: null,
@@ -2419,13 +2420,16 @@ if (typeof globalThis !== 'undefined') {
       liveCustom.value = data.liveModelCustom;
     }
     try {
-      var extra = await storageGet(['longRunMode', 'visionFallback']);
+      var extra = await storageGet(['longRunMode', 'visionFallback', 'showBadges']);
       state.longRunMode = !!(extra && extra.longRunMode);
       state.visionFallback = !!(extra && extra.visionFallback);
+      state.showBadges = !!(extra && extra.showBadges);
       var longEl = $('longRunMode');
       if (longEl) longEl.checked = state.longRunMode;
       var visEl = $('visionFallback');
       if (visEl) visEl.checked = state.visionFallback;
+      var badgesEl = $('showBadges');
+      if (badgesEl) badgesEl.checked = state.showBadges;
     } catch (e) {}
     state.settingsVersion = Number(data.baSettingsVersion) || 0;
     state.keyTombstones =
@@ -4175,6 +4179,10 @@ if (typeof globalThis !== 'undefined') {
    * Any failure returns false: the agent does not run. */
   function ensureHostAccess() {
     if (!api.permissions) return Promise.resolve(false);
+    var warnDenied = function () {
+      log('সব সাইটে কাজ করার অনুমতি লাগবে। অনুমতির জানালা এলে "Allow/অনুমতি দিন" চাপুন — ' +
+        'না দিলে এজেন্ট কোনো পেজ পড়তে পারবে না। পরে ব্রাউজারের Add-ons/Extensions সেটিংস থেকেও দেওয়া যাবে।', 'step');
+    };
     /* permissions.request can reject even when access is already
      * granted (lost user gesture, some Firefox builds): the
      * contains() check is the truth then, so a granted user is
@@ -4182,15 +4190,19 @@ if (typeof globalThis !== 'undefined') {
     var containsFallback = function () {
       if (!api.permissions.contains) return Promise.resolve(false);
       return Promise.resolve(api.permissions.contains({ origins: ['<all_urls>'] }))
-        .then(function (has) { return !!has; })
+        .then(function (has) {
+          if (!has) warnDenied();
+          return !!has;
+        })
         .catch(function () { return false; });
     };
     if (!api.permissions.request) return containsFallback();
-    log('সব সাইটে কাজ করার অনুমতি লাগবে। অনুমতির জানালা এলে "Allow/অনুমতি দিন" চাপুন — ' +
-      'না দিলে এজেন্ট কোনো পেজ পড়তে পারবে না। পরে ব্রাউজারের Add-ons/Extensions সেটিংস থেকেও দেওয়া যাবে।', 'step');
     try {
       return Promise.resolve(api.permissions.request({ origins: ['<all_urls>'] }))
-        .then(function (granted) { return !!granted; })
+        .then(function (granted) {
+          if (!granted) warnDenied();
+          return !!granted;
+        })
         .catch(function () { return containsFallback(); });
     } catch (e) {
       return containsFallback();
@@ -4915,6 +4927,9 @@ if (typeof globalThis !== 'undefined') {
 
         var snapRes = null;
         try {
+          if (state.showBadges) {
+            await sendToTab(tab.id, { type: 'set-show-badges', enabled: true }).catch(function () {});
+          }
           snapRes = await sendToTab(tab.id, { type: 'snapshot' });
         } catch (snapErr) {
           log(Logic.friendlyErrorBn(snapErr), 'err');
@@ -6825,6 +6840,19 @@ if (typeof globalThis !== 'undefined') {
     visionEl.addEventListener('change', function () {
       state.visionFallback = !!visionEl.checked;
       storageSet({ visionFallback: state.visionFallback }).catch(function () {});
+    });
+  }
+  var showBadgesEl = $('showBadges');
+  if (showBadgesEl) {
+    showBadgesEl.addEventListener('change', function () {
+      state.showBadges = !!showBadgesEl.checked;
+      storageSet({ showBadges: state.showBadges }).catch(function () {});
+      pinnedTabCandidate().then(function (cand) {
+        var tab = cand && cand.tab;
+        if (tab && tab.id && Logic.isWebTab(tab) && !Logic.isRestrictedTabUrl(tab.url)) {
+          sendToTab(tab.id, { type: 'set-show-badges', enabled: state.showBadges }).catch(function () {});
+        }
+      }).catch(function () {});
     });
   }
   if (typeof document !== 'undefined' && document.addEventListener) {
