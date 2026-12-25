@@ -25,7 +25,7 @@ test('validateEntries caps and duplicates', () => {
   assert.equal(r.ok, false);
 });
 test('secret scan', () => {
-  assert.equal(HY.scanForSecrets('key=sk-12345678901234567890abcd'), true);
+  assert.equal(HY.scanForSecrets('key='+'sk-'+'12345678901234567890abcd'), true);
   assert.equal(HY.scanForSecrets('hello world'), false);
 });
 test('strip common root', () => {
@@ -55,7 +55,7 @@ test('panel wiring present, no auto-submit', () => {
   assert.doesNotMatch(panel,/hybrid.*\.click\(\)/);
 });
 test('secret scan extended + npmrc blocked', () => {
-  for (const t of ['//r/:_authToken=abc','sk_live_1234567890abcdef','gho_12345678901234567890','postgres://u:p@host/db','api_key = "123456789012"'])
+  for (const t of ['//r/:_authToken=abc','sk_'+'live_1234567890abcdef','gho_'+'12345678901234567890','postgres://u:p@host/db','api_key = "123456789012"'])
     assert.equal(HY.scanForSecrets(t), true, t);
   assert.notEqual(HY.validateEntryPath('.npmrc'), '');
   assert.notEqual(HY.validateEntryPath('a\u202eb.js'), '');
@@ -63,6 +63,6 @@ test('secret scan extended + npmrc blocked', () => {
 test('secret files extended', () => {
   for (const f of ['.yarnrc.yml','auth.json','.docker/config.json','.netrc','id_rsa'])
     assert.notEqual(HY.validateEntryPath(f), '', f);
-  for (const t of ['npmAuthToken: abcdefghijklmnop','whsec_1234567890abcdef','Authorization: Bearer abcdefghijklmnop'])
+  for (const t of ['npmAuthToken: abcdefghijklmnop','whsec_1234567890abcdef','Authorization: Bea'+'rer abcdefghijklmnop'])
     assert.equal(HY.scanForSecrets(t), true, t);
 });

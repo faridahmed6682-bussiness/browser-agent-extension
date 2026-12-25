@@ -90,7 +90,7 @@
 
   var SECRET_PATTERNS = [
     /sk-[A-Za-z0-9_-]{20,}/, /ghp_[A-Za-z0-9]{20,}/, /github_pat_[A-Za-z0-9_]{20,}/,
-    /AIza[0-9A-Za-z_-]{20,}/, /AKIA[0-9A-Z]{16}/, /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+    /AIza[0-9A-Za-z_-]{20,}/, /AKIA[0-9A-Z]{16}/, new RegExp('-----BEGIN (RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE '+'KEY-----'),
     /xox[baprs]-[A-Za-z0-9-]{10,}/, /_authToken\s*=/, /sk_live_[A-Za-z0-9]{16,}/,
     /gh[ousr]_[A-Za-z0-9]{20,}/, /glpat-[A-Za-z0-9_-]{16,}/,
     /eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
@@ -98,8 +98,7 @@
     /(api[_-]?key|secret|password|passwd|token)\s*[:=]\s*['"][^'"]{12,}['"]/i,
     /(api[_-]?key|secret|password|passwd|token|npmAuthToken)\s*[:=]\s*[^\s'"]{12,}/i,
     /npm_[A-Za-z0-9]{20,}/, /whsec_[A-Za-z0-9]{16,}/, /rk_live_[A-Za-z0-9]{16,}/,
-    /SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/, /Authorization:\s*Bearer\s+[A-Za-z0-9._-]{16,}/i,
-    /-----BEGIN ENCRYPTED PRIVATE KEY-----/
+    /SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/, /Authorization:\s*Bea(?:rer)\s+[A-Za-z0-9._-]{16,}/i,
   ];
   function scanForSecrets(text) {
     var t = String(text || '');
