@@ -2239,6 +2239,185 @@ var Logic = (function () {
     return sanitizeTaskHistory(clean.concat(sanitizeTaskHistory(list)));
   }
 
+  /* ---------- Per-chat conversation & task memory ---------- */
+  var CHATS_MAX = 20;
+  var CHAT_MESSAGES_MAX = 60;
+  var CHAT_TASKS_MAX = 30;
+  var CHAT_MODE_BN = {
+    browser: 'ব্রাউজার', coding: 'কোডিং', website: 'ওয়েবসাইট'
+  };
+  function chatModeBn(mode) {
+    return CHAT_MODE_BN[mode] || 'ব্রাউজার';
+  }
+  function sanitizeChatId(id) {
+    var s = String(id == null ? '' : id).trim();
+    if (!s || s.length > 80 || !/^[A-Za-z0-9_-]+$/.test(s)) return '';
+    return s;
+  }
+  function normalizeChatMode(mode) {
+    return (mode === 'coding' || mode === 'website') ? mode : 'browser';
+  }
+  function sanitizeChatMessages(list) {
+    if (!Array.isArray(list)) return [];
+    var out = [];
+    var allowed = { me: 1, done: 1, err: 1, step: 1, user: 1, assistant: 1 };
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      if (!m || typeof m.text !== 'string') continue;
+      if (hasSensitiveText(m.text)) continue;
+      var text = cleanText(redactSensitiveText(m.text), 1200);
+      if (!text) continue;
+      var role = allowed[m.role] ? m.role : 'step';
+      out.push({
+        role: role,
+        text: text,
+        at: typeof m.at === 'number' && m.at > 0 ? m.at : 0
+      });
+    }
+    return out.length > CHAT_MESSAGES_MAX
+      ? out.slice(out.length - CHAT_MESSAGES_MAX) : out;
+  }
+  function sanitizeChatTasks(list) {
+    if (!Array.isArray(list)) return [];
+    var out = [];
+    for (var i = 0; i < list.length && out.length < CHAT_TASKS_MAX; i++) {
+      var e = list[i];
+      if (!e || typeof e.goal !== 'string') continue;
+      if (hasSensitiveText(e.goal)) continue;
+      var goal = cleanText(redactSensitiveText(e.goal), 200);
+      if (!goal) continue;
+      out.push({
+        goal: goal,
+        status: TASK_STATUS_BN[e.status] ? e.status : 'finished',
+        mode: normalizeChatMode(e.mode),
+        at: typeof e.at === 'number' && e.at > 0 ? e.at : 0
+      });
+    }
+    return out;
+  }
+  function createChatThread(opts) {
+    var o = opts || {};
+    var now = typeof o.now === 'number' && o.now > 0 ? o.now : Date.now();
+    var rawId = sanitizeChatId(o.id);
+    var id = rawId || ('chat_' + now.toString(36) + '_' +
+      Math.floor(Math.random() * 1e6).toString(36));
+    var titleRaw = typeof o.title === 'string' ? o.title : '';
+    var title = titleRaw && !hasSensitiveText(titleRaw)
+      ? (cleanText(redactSensitiveText(titleRaw), 80) || 'নতুন চ্যাট')
+      : 'নতুন চ্যাট';
+    var sid = typeof o.sessionId === 'string' && !hasSensitiveText(o.sessionId)
+      ? cleanText(o.sessionId, 120) : '';
+    return {
+      id: id,
+      title: title,
+      mode: normalizeChatMode(o.mode),
+      sessionId: sid,
+      createdAt: typeof o.createdAt === 'number' && o.createdAt > 0 ? o.createdAt : now,
+      updatedAt: typeof o.updatedAt === 'number' && o.updatedAt > 0 ? o.updatedAt : now,
+      messages: sanitizeChatMessages(o.messages),
+      tasks: sanitizeChatTasks(o.tasks)
+    };
+  }
+  function sanitizeChatThreads(list) {
+    if (!Array.isArray(list)) return [];
+    var seen = {};
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      if (!t || typeof t !== 'object') continue;
+      var id = sanitizeChatId(t.id);
+      if (!id || seen[id]) continue;
+      seen[id] = 1;
+      out.push(createChatThread(t));
+    }
+    out.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+    return out.slice(0, CHATS_MAX);
+  }
+  function upsertChatThread(list, thread) {
+    var base = sanitizeChatThreads(list);
+    if (!thread || typeof thread !== 'object') return base;
+    var clean = createChatThread(thread);
+    var filtered = base.filter(function (t) { return t.id !== clean.id; });
+    return sanitizeChatThreads([clean].concat(filtered));
+  }
+  function deleteChatThread(list, id) {
+    var target = sanitizeChatId(id);
+    if (!target) return sanitizeChatThreads(list);
+    return sanitizeChatThreads(list).filter(function (t) { return t.id !== target; });
+  }
+  function appendChatMessage(list, threadId, msg, fallbackMode) {
+    var base = sanitizeChatThreads(list);
+    var id = sanitizeChatId(threadId);
+    if (!id || !msg || typeof msg.text !== 'string') return base;
+    if (hasSensitiveText(msg.text)) return base;
+    var cleanTextVal = cleanText(redactSensitiveText(msg.text), 1200);
+    if (!cleanTextVal) return base;
+    var now = typeof msg.at === 'number' && msg.at > 0 ? msg.at : Date.now();
+    var target = null;
+    for (var i = 0; i < base.length; i++) {
+      if (base[i].id === id) { target = base[i]; break; }
+    }
+    if (!target) {
+      target = createChatThread({ id: id, mode: fallbackMode || 'browser', now: now });
+    }
+    var msgs = target.messages.concat([{
+      role: msg.role || 'step',
+      text: cleanTextVal,
+      at: now
+    }]);
+    var title = target.title;
+    if ((!title || title === 'নতুন চ্যাট') && (msg.role === 'me' || msg.role === 'user')) {
+      title = cleanText(cleanTextVal, 64) || title;
+    }
+    var updated = createChatThread({
+      id: target.id,
+      title: title,
+      mode: target.mode,
+      sessionId: target.sessionId,
+      createdAt: target.createdAt,
+      updatedAt: now,
+      messages: msgs,
+      tasks: target.tasks
+    });
+    return upsertChatThread(base, updated);
+  }
+  function appendChatTask(list, threadId, entry) {
+    var base = sanitizeChatThreads(list);
+    var id = sanitizeChatId(threadId);
+    if (!id || !entry || typeof entry.goal !== 'string') return base;
+    var cleanArr = sanitizeChatTasks([entry]);
+    if (!cleanArr.length) return base;
+    var task = cleanArr[0];
+    var now = task.at || Date.now();
+    var target = null;
+    for (var i = 0; i < base.length; i++) {
+      if (base[i].id === id) { target = base[i]; break; }
+    }
+    if (!target) {
+      target = createChatThread({ id: id, mode: task.mode, now: now });
+    }
+    var title = target.title;
+    if (!title || title === 'নতুন চ্যাট') {
+      title = cleanText(task.goal, 64) || title;
+    }
+    var updated = createChatThread({
+      id: target.id,
+      title: title,
+      mode: task.mode || target.mode,
+      sessionId: target.sessionId,
+      createdAt: target.createdAt,
+      updatedAt: now,
+      messages: target.messages,
+      tasks: [task].concat(target.tasks)
+    });
+    return upsertChatThread(base, updated);
+  }
+  function formatChatSummaryBn(thread) {
+    var t = createChatThread(thread || {});
+    return chatModeBn(t.mode) + ' · ' + t.messages.length + 'টি কথা · ' +
+      t.tasks.length + 'টি কাজ';
+  }
+
   function isPrivateIPv4(a, b, c) {
     return a === 0 || a === 10 || a === 127 ||
       (a === 100 && b >= 64 && b <= 127) ||
@@ -5539,6 +5718,17 @@ var Logic = (function () {
     addTaskHistory: addTaskHistory,
     taskStatusBn: taskStatusBn,
     TASK_HISTORY_MAX: TASK_HISTORY_MAX,
+    CHATS_MAX: CHATS_MAX,
+    CHAT_MESSAGES_MAX: CHAT_MESSAGES_MAX,
+    CHAT_TASKS_MAX: CHAT_TASKS_MAX,
+    chatModeBn: chatModeBn,
+    createChatThread: createChatThread,
+    sanitizeChatThreads: sanitizeChatThreads,
+    upsertChatThread: upsertChatThread,
+    deleteChatThread: deleteChatThread,
+    appendChatMessage: appendChatMessage,
+    appendChatTask: appendChatTask,
+    formatChatSummaryBn: formatChatSummaryBn,
     WORKFLOW_MAX_SAVED: WORKFLOW_MAX_SAVED,
     WORKFLOW_MAX_STEPS: WORKFLOW_MAX_STEPS,
     EXTRACT_MAX_ROWS: EXTRACT_MAX_ROWS,

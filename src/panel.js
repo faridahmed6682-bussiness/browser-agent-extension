@@ -1440,6 +1440,10 @@ if (typeof globalThis !== 'undefined') {
     workflows: [],
     lastCompletedWorkflow: null,
     taskHistory: [],
+    chatThreads: [],
+    activeChatId: '',
+    suppressChatPersist: false,
+    chatSaveTimer: null,
     previewCaptureAt: 0,
     timelineTicks: []
   };
@@ -3479,6 +3483,9 @@ if (typeof globalThis !== 'undefined') {
     div.textContent = text;
     $('log').appendChild(div);
     div.scrollIntoView({ block: 'nearest' });
+    if (!state.suppressChatPersist && typeof text === 'string' && text.trim()) {
+      recordChatMessage(cls || 'step', text);
+    }
     return div;
   }
   function setStatus(text) { $('status').textContent = text; }
@@ -3506,6 +3513,10 @@ if (typeof globalThis !== 'undefined') {
       label.textContent = text ||
         (mode === 'working' ? 'কাজ চলছে…'
           : (mode === 'paused' ? 'বিরতিতে আছে' : 'প্রস্তুত'));
+    }
+    var startBtn = $('start');
+    if (startBtn && startBtn.classList) {
+      startBtn.classList.toggle('running', mode === 'working');
     }
     refreshPauseBtn();
   }
@@ -3583,12 +3594,264 @@ if (typeof globalThis !== 'undefined') {
     if (list) list.textContent = '';
     state.timelineTicks = [];
   }
+  function getActiveChat() {
+    if (!state.activeChatId) return null;
+    for (var i = 0; i < state.chatThreads.length; i++) {
+      if (state.chatThreads[i].id === state.activeChatId) return state.chatThreads[i];
+    }
+    return null;
+  }
+  function scheduleSaveChats() {
+    if (state.chatSaveTimer) clearTimeout(state.chatSaveTimer);
+    state.chatSaveTimer = setTimeout(function () {
+      state.chatSaveTimer = null;
+      storageSet({
+        baChatThreads: state.chatThreads,
+        baActiveChatId: state.activeChatId
+      }).catch(function () {});
+    }, 220);
+  }
+  function ensureActiveChat(modeHint) {
+    var active = getActiveChat();
+    if (active) return active;
+    if (typeof Logic.createChatThread !== 'function') return null;
+    var fresh = Logic.createChatThread({
+      mode: modeHint || state.modeTab || 'browser',
+      sessionId: state.codingSessionId || ''
+    });
+    state.activeChatId = fresh.id;
+    state.chatThreads = Logic.upsertChatThread(state.chatThreads, fresh);
+    renderChatBar();
+    renderChatDrawer();
+    return fresh;
+  }
+  function recordChatMessage(role, text) {
+    if (typeof Logic.appendChatMessage !== 'function') return;
+    if (!text || !String(text).trim()) return;
+    var active = ensureActiveChat(state.modeTab);
+    if (!active) return;
+    var normRole = role === 'user' ? 'me' : (role === 'assistant' ? 'done' : role);
+    state.chatThreads = Logic.appendChatMessage(
+      state.chatThreads, active.id,
+      { role: normRole, text: String(text), at: Date.now() },
+      state.modeTab || 'browser'
+    );
+    renderChatBar();
+    var drawer = $('chat-drawer');
+    if (drawer && !drawer.hidden) renderChatDrawer();
+    scheduleSaveChats();
+  }
+  function renderChatBar() {
+    var titleEl = $('chat-active-title');
+    var countEl = $('chat-count-badge');
+    var active = getActiveChat();
+    if (titleEl) titleEl.textContent = active ? active.title : 'নতুন চ্যাট';
+    if (countEl) countEl.textContent = String(state.chatThreads.length || 0);
+  }
+  function renderChatDrawer() {
+    var list = $('chat-list');
+    var empty = $('chat-list-empty');
+    if (!list) return;
+    list.textContent = '';
+    var threads = typeof Logic.sanitizeChatThreads === 'function'
+      ? Logic.sanitizeChatThreads(state.chatThreads) : [];
+    if (empty) empty.hidden = threads.length > 0;
+    threads.forEach(function (t) {
+      var li = document.createElement('li');
+      li.className = 'chat-item' + (t.id === state.activeChatId ? ' is-active' : '');
+      var mainBtn = document.createElement('button');
+      mainBtn.type = 'button';
+      mainBtn.className = 'chat-item-main';
+      mainBtn.setAttribute('aria-label', 'চ্যাট খুলুন: ' + t.title);
+      var titleSpan = document.createElement('span');
+      titleSpan.className = 'chat-item-title';
+      titleSpan.textContent = t.title;
+      var metaSpan = document.createElement('span');
+      metaSpan.className = 'chat-item-meta';
+      var when = t.updatedAt ? new Date(t.updatedAt).toLocaleString('bn-BD') : '';
+      metaSpan.textContent = Logic.formatChatSummaryBn(t) + (when ? ' · ' + when : '');
+      mainBtn.appendChild(titleSpan);
+      mainBtn.appendChild(metaSpan);
+      mainBtn.addEventListener('click', function () { switchChat(t.id); });
+
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn-ghost chat-item-del';
+      delBtn.textContent = '🗑';
+      delBtn.setAttribute('aria-label', 'চ্যাট মুছুন: ' + t.title);
+      delBtn.addEventListener('click', function () { deleteChat(t.id); });
+
+      li.appendChild(mainBtn);
+      li.appendChild(delBtn);
+      list.appendChild(li);
+    });
+  }
+  function renderActiveChatLog() {
+    var logEl = $('log');
+    if (!logEl) return;
+    logEl.textContent = '';
+    var active = getActiveChat();
+    if (!active || !Array.isArray(active.messages)) return;
+    var prev = state.suppressChatPersist;
+    state.suppressChatPersist = true;
+    try {
+      active.messages.forEach(function (m) {
+        if (!m || !m.text) return;
+        var cls = (m.role === 'user' || m.role === 'me') ? 'me'
+          : (m.role === 'assistant' || m.role === 'done') ? 'done'
+          : (m.role === 'err' ? 'err' : 'step');
+        var div = document.createElement('div');
+        div.className = cls;
+        div.textContent = m.text;
+        logEl.appendChild(div);
+      });
+    } finally {
+      state.suppressChatPersist = prev;
+    }
+  }
+  function switchChat(id) {
+    if (state.running) {
+      var msgEl = $('voiceStatus');
+      if (msgEl) msgEl.textContent = 'কাজ চলছে — শেষ হলে চ্যাট বদলান';
+      return;
+    }
+    var found = null;
+    for (var i = 0; i < state.chatThreads.length; i++) {
+      if (state.chatThreads[i].id === id) { found = state.chatThreads[i]; break; }
+    }
+    if (!found) return;
+    state.activeChatId = found.id;
+    state.codingSessionId = found.sessionId || '';
+    state.codingMessages = (found.messages || []).filter(function (m) {
+      return m && (m.role === 'me' || m.role === 'user' ||
+        m.role === 'done' || m.role === 'assistant');
+    }).slice(-12).map(function (m) {
+      return {
+        role: (m.role === 'me' || m.role === 'user') ? 'user' : 'assistant',
+        content: m.text
+      };
+    });
+    if (typeof setModeTab === 'function') setModeTab(found.mode || 'browser');
+    renderActiveChatLog();
+    renderTaskHistory();
+    renderChatBar();
+    renderChatDrawer();
+    var drawer = $('chat-drawer');
+    var toggle = $('chat-drawer-toggle');
+    if (drawer) drawer.hidden = true;
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    scheduleSaveChats();
+  }
+  function createNewChat() {
+    if (state.running) return;
+    if (typeof Logic.createChatThread !== 'function') return;
+    var fresh = Logic.createChatThread({
+      mode: state.modeTab || 'browser',
+      sessionId: Nexus && state.modeTab !== 'browser' ? Nexus.newSessionId() : ''
+    });
+    state.activeChatId = fresh.id;
+    state.codingSessionId = fresh.sessionId || '';
+    state.codingMessages = [];
+    state.chatThreads = Logic.upsertChatThread(state.chatThreads, fresh);
+    renderActiveChatLog();
+    renderTaskHistory();
+    renderChatBar();
+    renderChatDrawer();
+    updateCodingSessionLabel();
+    var drawer = $('chat-drawer');
+    var toggle = $('chat-drawer-toggle');
+    if (drawer) drawer.hidden = true;
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    scheduleSaveChats();
+    var goalEl = $('goal');
+    if (goalEl) goalEl.focus();
+  }
+  function deleteChat(id) {
+    if (typeof Logic.deleteChatThread !== 'function') return;
+    state.chatThreads = Logic.deleteChatThread(state.chatThreads, id);
+    if (state.activeChatId === id) {
+      if (state.chatThreads.length) {
+        switchChat(state.chatThreads[0].id);
+        return;
+      }
+      state.activeChatId = '';
+      state.codingSessionId = '';
+      state.codingMessages = [];
+      renderActiveChatLog();
+      renderTaskHistory();
+    }
+    renderChatBar();
+    renderChatDrawer();
+    scheduleSaveChats();
+  }
+  function initChatMemoryUi() {
+    var toggle = $('chat-drawer-toggle');
+    var drawer = $('chat-drawer');
+    var closeBtn = $('chat-drawer-close');
+    var newBtn = $('new-chat-btn');
+    var clearAllBtn = $('chat-clear-all');
+    if (toggle && drawer) {
+      toggle.addEventListener('click', function () {
+        var open = drawer.hidden;
+        drawer.hidden = !open;
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open) renderChatDrawer();
+      });
+    }
+    if (closeBtn && drawer && toggle) {
+      closeBtn.addEventListener('click', function () {
+        drawer.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false');
+      });
+    }
+    if (newBtn) newBtn.addEventListener('click', createNewChat);
+    if (clearAllBtn) {
+      clearAllBtn.addEventListener('click', function () {
+        state.chatThreads = [];
+        state.activeChatId = '';
+        state.codingSessionId = '';
+        state.codingMessages = [];
+        renderActiveChatLog();
+        renderTaskHistory();
+        renderChatBar();
+        renderChatDrawer();
+        storageSet({ baChatThreads: [], baActiveChatId: '' }).catch(function () {});
+      });
+    }
+    storageGet(['baChatThreads', 'baActiveChatId', 'baTaskHistory']).then(function (data) {
+      data = data || {};
+      var saved = typeof Logic.sanitizeChatThreads === 'function'
+        ? Logic.sanitizeChatThreads(data.baChatThreads) : [];
+      if (!saved.length && Array.isArray(data.baTaskHistory) && data.baTaskHistory.length &&
+          typeof Logic.createChatThread === 'function') {
+        var migrated = Logic.createChatThread({
+          title: 'আগের কাজসমূহ',
+          mode: 'browser',
+          tasks: data.baTaskHistory
+        });
+        saved = [migrated];
+      }
+      state.chatThreads = saved;
+      var activeId = typeof data.baActiveChatId === 'string' ? data.baActiveChatId : '';
+      var hasActive = activeId && saved.some(function (t) { return t.id === activeId; });
+      state.activeChatId = hasActive ? activeId : (saved[0] ? saved[0].id : '');
+      renderActiveChatLog();
+      renderTaskHistory();
+      renderChatBar();
+      renderChatDrawer();
+    }).catch(function () {
+      renderChatBar();
+      renderChatDrawer();
+    });
+  }
   function renderTaskHistory() {
     var list = $('task-history');
     var empty = $('task-history-empty');
     if (!list) return;
     list.textContent = '';
-    var items = Logic.sanitizeTaskHistory(state.taskHistory);
+    var active = getActiveChat();
+    var source = active ? active.tasks : state.taskHistory;
+    var items = Logic.sanitizeTaskHistory(source);
     if (empty) empty.hidden = items.length > 0;
     items.forEach(function (e) {
       var li = document.createElement('li');
@@ -3613,10 +3876,23 @@ if (typeof globalThis !== 'undefined') {
     });
   }
   function recordTaskHistory(goal, status, mode) {
-    state.taskHistory = Logic.addTaskHistory(state.taskHistory, {
+    var entry = {
       goal: goal, status: status, mode: mode || 'browser',
       at: Date.now()
-    });
+    };
+    state.taskHistory = Logic.addTaskHistory(state.taskHistory, entry);
+    if (typeof Logic.appendChatTask === 'function') {
+      var active = ensureActiveChat(entry.mode);
+      if (active) {
+        state.chatThreads = Logic.appendChatTask(
+          state.chatThreads, active.id, entry
+        );
+        renderChatBar();
+        var drawer = $('chat-drawer');
+        if (drawer && !drawer.hidden) renderChatDrawer();
+        scheduleSaveChats();
+      }
+    }
     renderTaskHistory();
     storageSet({ baTaskHistory: state.taskHistory })
       .catch(function () {});
@@ -3667,10 +3943,19 @@ if (typeof globalThis !== 'undefined') {
     });
     var clearBtn = $('history-clear');
     if (clearBtn) clearBtn.addEventListener('click', function () {
-      state.taskHistory = [];
+      var active = getActiveChat();
+      if (active && typeof Logic.upsertChatThread === 'function') {
+        active.tasks = [];
+        state.chatThreads = Logic.upsertChatThread(state.chatThreads, active);
+        scheduleSaveChats();
+        renderChatBar();
+        renderChatDrawer();
+      } else {
+        state.taskHistory = [];
+        storageSet({ baTaskHistory: [] }).catch(function () {});
+      }
       renderTaskHistory();
-      storageSet({ baTaskHistory: [] }).catch(function () {});
-      log('কাজের ইতিহাস মুছে ফেলা হয়েছে।', 'step');
+      log('এই চ্যাটের কাজের ইতিহাস মুছে ফেলা হয়েছে।', 'step');
     });
     storageGet(['baTaskHistory']).then(function (data) {
       state.taskHistory =
@@ -6445,6 +6730,13 @@ if (typeof globalThis !== 'undefined') {
       state.codingSessionId = Nexus.newSessionId();
       storageSet({ baCodingSessionId: state.codingSessionId }).catch(function () {});
     }
+    var codingChat = ensureActiveChat(modeTab);
+    if (codingChat && codingChat.sessionId !== state.codingSessionId &&
+        typeof Logic.upsertChatThread === 'function') {
+      codingChat.sessionId = state.codingSessionId;
+      state.chatThreads = Logic.upsertChatThread(state.chatThreads, codingChat);
+      scheduleSaveChats();
+    }
     updateCodingSessionLabel();
     var prompt = modeTab === 'website'
       ? 'একটি সম্পূর্ণ ওয়েবসাইট বানাও: ' + goal
@@ -6510,6 +6802,7 @@ if (typeof globalThis !== 'undefined') {
     if (res.text) {
       liveText.textContent = Logic.redactSensitiveText(res.text).slice(0, 12000);
       renderDiffCard(res.text);
+      recordChatMessage('assistant', res.text);
       state.codingMessages.push({ role: 'assistant', content: res.text.slice(0, 8000) });
       storageSet({ baCodingMessages: state.codingMessages.slice(-12).map(function (m) {
         return { role: m.role, content: Logic.redactSensitiveText(m.content) };
@@ -7500,6 +7793,7 @@ if (typeof globalThis !== 'undefined') {
     var runBegan = false;
     $('start').disabled = false;
     $('start').textContent = 'পাঠান';
+    if ($('start').classList) $('start').classList.add('running');
     try {
       var local = Logic.parseLocalCommand(goal);
       if (local && local.a === 'stop') {
@@ -7588,6 +7882,7 @@ if (typeof globalThis !== 'undefined') {
         }
         $('start').disabled = false;
         $('start').textContent = 'শুরু করুন';
+        if ($('start').classList) $('start').classList.remove('running');
         setStatus('প্রস্তুত');
       }
       /* Lease is released by now: a queued task auto-starts, an
@@ -9107,6 +9402,7 @@ if (typeof globalThis !== 'undefined') {
 
   initNexusUi();
   initBrowserLiveUi();
+  initChatMemoryUi();
   loadSettings().then(function () {
     loadWorkflows();
     return refreshSiteMode();

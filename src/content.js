@@ -605,6 +605,7 @@
     var m = mini.actionMode;
     var hasAlert = (m === 'pause' || m === 'confirm' || m === 'stopped');
     toggleClass(mini.bubble, 'alert', hasAlert);
+    if (hasAlert) toggleClass(mini.bubble, 'running', false);
     if (!hasAlert) {
       mini.actionRow.hidden = true;
       if (mini.panel) mini.panel.classList.remove('has-action');
@@ -675,6 +676,7 @@
     stopMiniVoice();
     mini.visible = false;
     if (byUser) mini.userHidden = true;
+    if (mini.bubble) toggleClass(mini.bubble, 'running', false);
     if (mini.box) mini.box.classList.add('off');
     reportMiniState();
   }
@@ -854,34 +856,50 @@
       '.bubble{display:none;pointer-events:auto;width:52px;height:52px;' +
       'border-radius:50%;border:1px solid #6847e8;background:#6847e8;' +
       'color:#fff;font-size:22px;cursor:grab;touch-action:none;' +
-      'box-shadow:0 4px 14px rgba(0,0,0,.3);position:relative}' +
+      'box-shadow:0 4px 14px rgba(0,0,0,.3);position:relative;' +
+      'transition:transform 140ms cubic-bezier(.16,1,.3,1),background-color 140ms ease}' +
+      '.bubble.running::after{content:"";position:absolute;inset:-5px;' +
+      'border-radius:50%;border:2px solid rgba(104,71,232,.55);pointer-events:none;' +
+      'opacity:0;transform:scale(.94);animation:ba-mini-glow 1.8s ease-out infinite}' +
       '.bubble.alert{background:#188038;border-color:#fff;box-shadow:0 0 0 4px rgba(24,128,56,.35),0 4px 14px rgba(0,0,0,.3)}' +
+      '.bubble:active{transform:scale(.95)}' +
       '.mini.collapsed .bubble{display:block}' +
       '.head{display:flex;align-items:center;gap:4px;cursor:grab;' +
       'touch-action:none}' +
       '.title{flex:1;font-size:13px;font-weight:700}' +
-      '.icon{pointer-events:auto;width:36px;height:36px;border:0;' +
+      '.icon{pointer-events:auto;width:44px;height:44px;min-width:44px;min-height:44px;border:0;' +
       'background:transparent;color:inherit;font-size:17px;cursor:pointer;' +
-      'border-radius:8px}' +
+      'border-radius:999px;transition:transform 140ms cubic-bezier(.16,1,.3,1),background-color 140ms ease}' +
+      '.icon:hover{background:rgba(104,71,232,.12)}' +
+      '.icon:active,.action-row button:active,.row button:active{transform:scale(.97)}' +
+      '.icon:focus-visible,.bubble:focus-visible,.action-row button:focus-visible,.row button:focus-visible{outline:2px solid #6847e8;outline-offset:2px}' +
       '.step{margin:4px 0 8px;font-size:13px;line-height:1.45;' +
       'overflow-wrap:anywhere;max-height:74px;overflow:auto}' +
       '.action-row{display:flex;gap:6px;margin-bottom:6px}' +
       '.action-row[hidden]{display:none}' +
-      '.action-row button{pointer-events:auto;flex:1;min-height:40px;' +
-      'border-radius:9px;border:0;font-size:13px;font-weight:700;padding:6px 4px;cursor:pointer}' +
+      '.action-row button{pointer-events:auto;flex:1;min-height:44px;' +
+      'border-radius:999px;border:0;font-size:13px;font-weight:700;padding:6px 8px;cursor:pointer;' +
+      'transition:transform 140ms cubic-bezier(.16,1,.3,1),opacity 140ms ease}' +
       '.action-row .resume-btn,.action-row .confirm-yes{background:#188038;color:#fff}' +
-      '.action-row .confirm-session{background:#1e6eff;color:#fff;font-size:12px}' +
+      '.action-row .confirm-session{background:#6847e8;color:#fff;font-size:12px}' +
       '.action-row .confirm-no{background:#b3261e;color:#fff}' +
       '.panel.has-action{border-color:#188038;border-width:2px}' +
       '.row{display:flex;gap:6px}' +
       '.row button{pointer-events:auto;flex:1;min-height:44px;' +
       'border-radius:999px;border:1px solid #888;background:transparent;' +
-      'color:inherit;font-size:13px;padding:6px 2px;cursor:pointer}' +
+      'color:inherit;font-size:13px;padding:6px 4px;cursor:pointer;white-space:nowrap;' +
+      'transition:transform 140ms cubic-bezier(.16,1,.3,1),background-color 140ms ease}' +
       '.row .stop{background:#b3261e;border-color:#b3261e;color:#fff;' +
       'font-weight:700}' +
-      '.row .mic.listening{background:#1e6eff;border-color:#1e6eff;color:#fff}' +
+      '.row .mic{position:relative}' +
+      '.row .mic.listening{background:#6847e8;border-color:#6847e8;color:#fff}' +
+      '.row .mic.listening::after{content:"";position:absolute;inset:-4px;border-radius:999px;' +
+      'border:2px solid rgba(104,71,232,.52);pointer-events:none;opacity:0;transform:scale(.95);' +
+      'animation:ba-mini-glow 1.8s ease-out infinite}' +
+      '@keyframes ba-mini-glow{0%{opacity:.78;transform:scale(.95)}70%{opacity:.16;transform:scale(1.07)}100%{opacity:0;transform:scale(1.1)}}' +
+      '@media (prefers-reduced-motion:reduce){.bubble.running::after,.row .mic.listening::after{animation:none!important;opacity:.45;transform:none}}' +
       '@media (prefers-color-scheme:dark){.panel{background:#17181c;' +
-      'color:#ececec;border-color:#444}}' +
+      'color:#ececec;border-color:#444}.row button{border-color:#52525b}}' +
       '@media (max-width:400px){.mini{right:8px;bottom:8px}' +
       '.panel{width:min(232px,calc(100vw - 16px));padding:8px}' +
       '.step{font-size:12.5px}.bubble{width:48px;height:48px}}' +
@@ -2862,6 +2880,12 @@
       ensureMini();
       if (typeof msg.text === 'string') setMiniStepText(msg.text);
       if (typeof msg.mode === 'string') setMiniAction(msg.mode, msg.actionMeta || null);
+      if (mini.bubble) {
+        var stepText = typeof msg.text === 'string' ? msg.text : '';
+        var isEnded = /কাজ শেষ|কাজ থেমেছে|থামানো হয়েছে/.test(stepText) ||
+          msg.mode === 'pause' || msg.mode === 'stopped' || msg.mode === 'confirm';
+        toggleClass(mini.bubble, 'running', !isEnded);
+      }
       /* Live steps keep the bubble/panel up, but never resurrect
        * one the user hid with × (mini-show clears that). The mic
        * stays available: collapsed bubble is one tap from it. */

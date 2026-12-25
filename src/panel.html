@@ -37,6 +37,24 @@
 <main class="app-main">
   <div class="stage-column">
     <section class="panel-section log-section" aria-label="লগ">
+      <div id="chat-bar" class="chat-bar" aria-label="চ্যাট ব্যবস্থাপনা">
+        <button id="chat-drawer-toggle" type="button" class="btn-secondary chat-switcher-btn" aria-expanded="false" aria-controls="chat-drawer" aria-label="সংরক্ষিত চ্যাট তালিকা খুলুন বা বন্ধ করুন">
+          <span aria-hidden="true">💬</span>
+          <span id="chat-active-title" class="chat-active-title">নতুন চ্যাট</span>
+          <span id="chat-count-badge" class="chat-count">0</span>
+        </button>
+        <button id="new-chat-btn" type="button" class="btn-primary chat-new-btn" aria-label="নতুন চ্যাট শুরু করুন">+ নতুন চ্যাট</button>
+      </div>
+      <div id="chat-drawer" class="chat-drawer" hidden role="region" aria-label="সংরক্ষিত চ্যাট তালিকা">
+        <div class="live-head chat-drawer-head">
+          <strong class="cw-title">চ্যাট ও ভেতরের কাজ</strong>
+          <span class="live-spacer"></span>
+          <button id="chat-clear-all" type="button" class="btn-ghost btn-compact" aria-label="সব চ্যাট মুছুন">সব মুছুন</button>
+          <button id="chat-drawer-close" type="button" class="btn-ghost btn-compact" aria-label="চ্যাট তালিকা বন্ধ করুন">বন্ধ</button>
+        </div>
+        <ul id="chat-list" class="chat-list" aria-label="চ্যাটের তালিকা"></ul>
+        <p id="chat-list-empty" class="hint">এখনো কোনো সংরক্ষিত চ্যাট নেই। কথা বললে বা কাজ চালালে নিজে থেকেই সেভ হবে।</p>
+      </div>
       <div id="first-run-guide" class="guide-card" hidden>
         <h2>স্বাগতম! ৩ ধাপে শুরু করুন</h2>
         <ol>
@@ -189,12 +207,12 @@
       <div id="log" aria-live="polite"></div>
       <section id="task-history-section" class="task-history" aria-label="আগের কাজের ইতিহাস">
         <div class="live-head">
-          <h2 class="history-title">আগের কাজ</h2>
+          <h2 id="task-history-title" class="history-title">এই চ্যাটের কাজ</h2>
           <span class="live-spacer"></span>
-          <button id="history-clear" type="button" class="btn-ghost btn-compact" aria-label="কাজের ইতিহাস মুছুন">মুছুন</button>
+          <button id="history-clear" type="button" class="btn-ghost btn-compact" aria-label="এই চ্যাটের কাজের ইতিহাস মুছুন">মুছুন</button>
         </div>
         <ul id="task-history" class="task-history-list"></ul>
-        <p id="task-history-empty" class="hint">এখনো কোনো কাজের ইতিহাস নেই।</p>
+        <p id="task-history-empty" class="hint">এই চ্যাটে এখনো কোনো কাজ চালানো হয়নি।</p>
       </section>
       <div class="welcome-state" aria-label="শুরু করার উদাহরণ">
         <div class="welcome-emblem" aria-hidden="true">
