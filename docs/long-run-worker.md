@@ -42,6 +42,18 @@ GEMINI_API_KEY="..." node scripts/long-run-worker.mjs \
   --goal "কাজের নির্দেশ"
 ```
 
+## বিকল্প ইঞ্জিন: `agent-browser` (`vercel-labs/agent-browser`)
+
+ভারী HTML-এর বদলে নেটিভ Accessibility Tree ও `@eN` রেফারেন্স ব্যবহার করে দ্রুত কাজ করতে চাইলে:
+
+```bash
+npm install -g agent-browser && agent-browser install
+GEMINI_API_KEY="..." node scripts/long-run-worker.mjs \
+  --engine agent-browser \
+  --url "https://example.com" \
+  --goal "কাজের নির্দেশ"
+```
+
 ## নিরাপত্তা ও সীমাবদ্ধতা
 
 - কোনো API চাবি, পাসওয়ার্ড, OTP বা কার্ড নম্বর চেকপয়েন্ট ফাইলে সেভ হয় না (ফাইল পারমিশন `0600`)।

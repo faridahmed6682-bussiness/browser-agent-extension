@@ -11,6 +11,7 @@
  *   so a human can finish the sensitive step and resume with --resume.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
@@ -29,7 +30,8 @@ export function parseArgs(argv) {
     resume: false,
     provider: 'gemini',
     model: '',
-    cdpUrl: ''
+    cdpUrl: '',
+    engine: 'playwright'
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -45,10 +47,14 @@ export function parseArgs(argv) {
     else if (a === '--provider') out.provider = next().toLowerCase();
     else if (a === '--model') out.model = next();
     else if (a === '--cdp') out.cdpUrl = next();
+    else if (a === '--engine') out.engine = next().toLowerCase();
     else if (a === '--headed') out.headless = false;
     else if (a === '--resume') out.resume = true;
     else if (a === '--help' || a === '-h') out.help = true;
     else throw new Error(`অজানা অপশন: ${a}`);
+  }
+  if (out.engine !== 'playwright' && out.engine !== 'agent-browser') {
+    throw new Error(`অসমর্থিত engine: ${out.engine} (playwright | agent-browser)`);
   }
   return out;
 }
@@ -228,10 +234,192 @@ async function executeWorkerAction(page, action, snapshot) {
   return 'no_change';
 }
 
+/* Parse `vercel-labs/agent-browser snapshot -i` Accessibility Tree output
+ * (supports both `@e1 [button] "Save"` and `- button "Save" [ref=e1]`) into
+ * our unified Logic snapshot structure so all secret/payment safety gates run. */
+export function parseAgentBrowserSnapshot(rawOutput, meta = {}) {
+  const lines = String(rawOutput || '').split(/\r?\n/);
+  const elements = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || elements.length >= 100) continue;
+    let refNum = 0;
+    let role = 'generic';
+    let label = '';
+    const prefixMatch = /^@?e([1-9]\d*)\s+\[([a-zA-Z0-9_-]+)\]\s*(?:"([^"]*)")?(.*)$/.exec(line);
+    const suffixMatch = /^-\s+([a-zA-Z0-9_-]+)\s+(?:"([^"]*)"\s+)?\[ref=@?e([1-9]\d*)\](.*)$/.exec(line);
+    if (prefixMatch) {
+      refNum = Number(prefixMatch[1]);
+      role = prefixMatch[2].toLowerCase();
+      label = prefixMatch[3] || prefixMatch[4] || '';
+    } else if (suffixMatch) {
+      role = suffixMatch[1].toLowerCase();
+      label = suffixMatch[2] || '';
+      refNum = Number(suffixMatch[3]);
+    } else {
+      continue;
+    }
+    const cleanLabel = Logic.cleanText(label, 80);
+    const isPassword = /password|passcode|otp|pin|cvv|card/i.test(`${role} ${cleanLabel}`);
+    elements.push({
+      ref: refNum,
+      tag: role === 'link' ? 'a' : (role === 'textbox' ? 'input' : role),
+      type: role === 'textbox' ? 'text' : '',
+      role,
+      label: cleanLabel,
+      secret: isPassword,
+      value: ''
+    });
+  }
+  return {
+    url: meta.url || '',
+    title: meta.title || '',
+    elements,
+    excerpt: ''
+  };
+}
+
+function execAgentBrowser(abArgs, cdpUrl) {
+  const fullArgs = cdpUrl ? ['--cdp', cdpUrl, ...abArgs] : abArgs;
+  return execFileSync('agent-browser', fullArgs, {
+    encoding: 'utf8',
+    shell: false,
+    timeout: 30000
+  });
+}
+
+export function runAgentBrowserAction(action, snapshot, cdpUrl, runner = execAgentBrowser) {
+  if (!action || !action.a) return 'no_change';
+  if (action.a === 'navigate') {
+    if (!isSafeWorkerUrl(action.url)) return 'blocked';
+    runner(['open', action.url], cdpUrl);
+    return 'navigated';
+  }
+  if (action.a === 'scroll') {
+    runner(['scroll', action.dir === 'up' ? 'up' : 'down', '500'], cdpUrl);
+    return 'scrolled';
+  }
+  if (action.a === 'back') {
+    runner(['back'], cdpUrl);
+    return 'navigated';
+  }
+  if (action.a === 'wait') {
+    runner(['wait', String(Math.max(200, Math.min(5000, Number(action.ms) || 1000)))], cdpUrl);
+    return 'waited';
+  }
+  if (action.a === 'click' || action.a === 'type') {
+    const target = (snapshot.elements || []).find(e => e.ref === action.ref);
+    if (!target) return 'no_change';
+    if (target.secret || Logic.isSecretElement(target)) return 'secret-blocked';
+    const refToken = `@e${target.ref}`;
+    if (action.a === 'click') {
+      if (Logic.isPaymentOrDeleteElement(target)) return 'confirm-required';
+      runner(['click', refToken], cdpUrl);
+      return 'dom_changed';
+    }
+    if (action.a === 'type') {
+      runner(['fill', refToken, String(action.text || '')], cdpUrl);
+      if (action.submit) runner(['press', 'Enter'], cdpUrl);
+      return 'value_changed';
+    }
+  }
+  return 'no_change';
+}
+
+async function runWithAgentBrowser(args, cfg, checkpoint, startUrl, goal) {
+  try {
+    execAgentBrowser(['--version'], '');
+  } catch {
+    console.error('agent-browser CLI ইনস্টল করা নেই। চালাতে রান করুন: npm install -g agent-browser && agent-browser install');
+    process.exitCode = 1;
+    return;
+  }
+  try {
+    execAgentBrowser(['open', startUrl], args.cdpUrl);
+    const startedAt = Date.now();
+    const deadline = startedAt + args.maxMinutes * 60 * 1000;
+    let plan = checkpoint?.plan || Logic.createTaskPlan(goal);
+    const history = Array.isArray(checkpoint?.history) ? [...checkpoint.history] : [];
+    const recentOutcomes = [];
+    let step = checkpoint?.step || 0;
+    let currentUrl = startUrl;
+
+    while (step < args.maxSteps && Date.now() < deadline) {
+      step += 1;
+      try { currentUrl = execAgentBrowser(['get', 'url'], args.cdpUrl).trim() || currentUrl; } catch {}
+      const rawSnap = execAgentBrowser(['snapshot', '-i'], args.cdpUrl);
+      const snapshot = parseAgentBrowserSnapshot(rawSnap, { url: currentUrl });
+      const safety = Logic.classifySafety(snapshot);
+      if (safety.pause) {
+        writeCheckpointAtomic(args.checkpoint, {
+          goal, url: currentUrl, step, maxSteps: args.maxSteps,
+          elapsedMs: Date.now() - startedAt, status: 'paused', plan, history
+        });
+        console.log(`সংবেদনশীল ধাপ (${safety.reasons.join(', ')}) — চেকপয়েন্ট সেভ করে থামলাম।`);
+        return;
+      }
+      const messages = Logic.buildMessages({
+        goal,
+        history,
+        snapshotText: Logic.formatSnapshot(snapshot, { compact: true })
+      });
+      const parsed = await callModel(cfg, messages);
+      if (!parsed.ok) throw new Error(`মডেল থেকে বৈধ অ্যাকশন পাওয়া যায়নি: ${parsed.error}`);
+      const action = parsed.action;
+      if (action.a === 'done') {
+        clearCheckpointFile(args.checkpoint);
+        console.log(action.note || 'কাজ সম্পন্ন।');
+        return;
+      }
+      if (action.a === 'ask') {
+        writeCheckpointAtomic(args.checkpoint, {
+          goal, url: currentUrl, step, maxSteps: args.maxSteps,
+          elapsedMs: Date.now() - startedAt, status: 'paused', plan, history
+        });
+        console.log(`ব্যবহারকারীর উত্তর প্রয়োজন: ${action.note || ''}`);
+        return;
+      }
+      const beforeUrl = currentUrl;
+      const change = runAgentBrowserAction(action, snapshot, args.cdpUrl);
+      if (change === 'confirm-required') {
+        writeCheckpointAtomic(args.checkpoint, {
+          goal, url: currentUrl, step, maxSteps: args.maxSteps,
+          elapsedMs: Date.now() - startedAt, status: 'paused', plan, history
+        });
+        console.log('পেমেন্ট/মোছার মতো সংবেদনশীল ক্লিক পাওয়া গেছে — চেকপয়েন্ট সেভ করে থামলাম।');
+        return;
+      }
+      try { currentUrl = execAgentBrowser(['get', 'url'], args.cdpUrl).trim() || currentUrl; } catch {}
+      const verified = Logic.isActionVerified({
+        action, change, beforeUrl, afterUrl: currentUrl
+      });
+      recentOutcomes.push({
+        change, verified: verified.verified,
+        url: Logic.redactUrl(currentUrl), sig: '', actionSig: Logic.actionSignature(action)
+      });
+      if (recentOutcomes.length > 10) recentOutcomes.shift();
+      history.push({ summary: `ধাপ ${step}: ${action.a} → ${change}` });
+      writeCheckpointAtomic(args.checkpoint, {
+        goal, url: currentUrl, step, maxSteps: args.maxSteps,
+        elapsedMs: Date.now() - startedAt, status: 'running', plan, history
+      });
+      if (Logic.isProgressStalled(recentOutcomes, 6)) {
+        console.log('একই চক্রে আটকে গেছে, চেকপয়েন্ট সেভ করে থামলাম।');
+        return;
+      }
+    }
+    console.log(`সীমা শেষ (ধাপ ${step}/${args.maxSteps}) — চালিয়ে যেতে --resume ব্যবহার করুন।`);
+  } finally {
+    if (!args.cdpUrl) {
+      try { execAgentBrowser(['close'], ''); } catch {}
+    }
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log('Usage: GEMINI_API_KEY=... node scripts/long-run-worker.mjs --url https://example.com --goal "কাজের নির্দেশ" [--resume] [--checkpoint ./tmp/cp.json] [--max-steps 100] [--max-minutes 120] [--cdp http://127.0.0.1:9222] [--headed]');
+    console.log('Usage: GEMINI_API_KEY=... node scripts/long-run-worker.mjs --url https://example.com --goal "কাজের নির্দেশ" [--engine playwright|agent-browser] [--resume] [--checkpoint ./tmp/cp.json] [--max-steps 100] [--max-minutes 120] [--cdp http://127.0.0.1:9222] [--headed]');
     return;
   }
 
@@ -242,6 +430,10 @@ async function main() {
     throw new Error('--url (পাবলিক https://...) এবং --goal দিতে হবে (অথবা বৈধ --resume চেকপয়েন্ট)।');
   }
   const cfg = resolveProviderConfig(args.provider, args.model);
+  if (args.engine === 'agent-browser') {
+    await runWithAgentBrowser(args, cfg, checkpoint, startUrl, goal);
+    return;
+  }
 
   let playwright;
   try {
@@ -284,7 +476,7 @@ async function main() {
       const messages = Logic.buildMessages({
         goal,
         history,
-        snapshotText: Logic.formatSnapshot(snapshot)
+        snapshotText: Logic.formatSnapshot(snapshot, { compact: true })
       });
       const parsed = await callModel(cfg, messages);
       if (!parsed.ok) {

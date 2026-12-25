@@ -1785,6 +1785,26 @@
       if (nested.iframes.length > 10) iframesTruncated = true;
     }
 
+    var collectA11yOutline = function () {
+      var out = [];
+      try {
+        var nodes = document.querySelectorAll('h1, h2, h3, [role="heading"], [role="alert"], [role="status"], main, nav');
+        for (var oi = 0; oi < nodes.length && out.length < 10; oi++) {
+          var nd = nodes[oi];
+          if (!nd || isOverlayNode(nd) || !isVisible(nd)) continue;
+          var otag = nd.tagName ? nd.tagName.toLowerCase() : '';
+          var orole = (nd.getAttribute && nd.getAttribute('role')) || otag;
+          var otext = '';
+          if (otag === 'h1' || otag === 'h2' || otag === 'h3' || orole === 'heading' || orole === 'alert' || orole === 'status') {
+            otext = Logic.cleanText((nd.getAttribute && nd.getAttribute('aria-label')) || nd.innerText || '', 60);
+            if (!otext) continue;
+          }
+          out.push({ tag: otag, role: orole, text: otext });
+        }
+      } catch (oe) {}
+      return out;
+    };
+
     showBadges(elements);
     var ps = pageState();
     return {
@@ -1792,6 +1812,7 @@
       url: location.href,
       title: document.title || '',
       dialog: !!dialog,
+      outline: collectA11yOutline(),
       elements: elements,
       safetyElements: safetyElements,
       safetyTruncated: safetyTruncated,

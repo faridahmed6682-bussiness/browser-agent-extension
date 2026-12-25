@@ -1424,6 +1424,7 @@ if (typeof globalThis !== 'undefined') {
     visionFallback: false,
     showBadges: false,
     fastResearch: false,
+    compactA11y: true,
     wakeLock: null,
     activeCheckpoint: null,
     resumeCheckpointContext: null,
@@ -2434,6 +2435,13 @@ if (typeof globalThis !== 'undefined') {
       if (badgesEl) badgesEl.checked = state.showBadges;
       var fastEl = $('fastResearch');
       if (fastEl) fastEl.checked = state.fastResearch;
+    } catch (e) {}
+    try {
+      var a11yData = await storageGet(['compactA11y']);
+      state.compactA11y = a11yData && typeof a11yData.compactA11y === 'boolean'
+        ? a11yData.compactA11y : true;
+      var a11yEl = $('compactA11y');
+      if (a11yEl) a11yEl.checked = state.compactA11y;
     } catch (e) {}
     state.settingsVersion = Number(data.baSettingsVersion) || 0;
     state.keyTombstones =
@@ -5140,7 +5148,10 @@ if (typeof globalThis !== 'undefined') {
             notice: notice,
             openTabsText: openTabsText,
             researchNotesText: Logic.formatResearchNotes(researchNotes),
-            snapshotText: Logic.formatSnapshot(snapshot, { unchanged: unchanged }),
+            snapshotText: Logic.formatSnapshot(snapshot, {
+              unchanged: unchanged,
+              compact: !!state.compactA11y
+            }),
             imageDataUrl: capUrl
           });
           notice = '';
@@ -7052,6 +7063,38 @@ if (typeof globalThis !== 'undefined') {
     });
   }
 
+  var settingsJumpBtn = $('settings-jump');
+  if (settingsJumpBtn) {
+    settingsJumpBtn.addEventListener('click', function () {
+      var details = $('settings');
+      if (!details) return;
+      details.open = true;
+      try { details.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+      catch (e) { details.scrollIntoView(); }
+    });
+  }
+
+  function autoResizeGoal() {
+    var g = $('goal');
+    if (!g) return;
+    g.style.height = 'auto';
+    g.style.height = Math.max(50, Math.min(168, g.scrollHeight || 50)) + 'px';
+  }
+  var goalInputEl = $('goal');
+  if (goalInputEl) {
+    goalInputEl.addEventListener('input', autoResizeGoal);
+  }
+  document.querySelectorAll('.quick-prompt').forEach(function (chip) {
+    chip.addEventListener('click', function () {
+      var promptText = chip.getAttribute('data-prompt') || '';
+      var g = $('goal');
+      if (!g || !promptText) return;
+      g.value = promptText;
+      autoResizeGoal();
+      g.focus();
+    });
+  });
+
   var longRunEl = $('longRunMode');
   if (longRunEl) {
     longRunEl.addEventListener('change', function () {
@@ -7084,6 +7127,13 @@ if (typeof globalThis !== 'undefined') {
     fastResearchEl.addEventListener('change', function () {
       state.fastResearch = !!fastResearchEl.checked;
       storageSet({ fastResearch: state.fastResearch }).catch(function () {});
+    });
+  }
+  var compactA11yEl = $('compactA11y');
+  if (compactA11yEl) {
+    compactA11yEl.addEventListener('change', function () {
+      state.compactA11y = !!compactA11yEl.checked;
+      storageSet({ compactA11y: state.compactA11y }).catch(function () {});
     });
   }
   if (typeof document !== 'undefined' && document.addEventListener) {

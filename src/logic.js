@@ -2061,8 +2061,113 @@ var Logic = (function () {
     return marks.length ? ' (' + marks.join(',') + ')' : '';
   }
 
+  var COMPACT_ROLES = {
+    button: 'btn', link: 'lnk', textbox: 'txt', searchbox: 'srch',
+    combobox: 'sel', listbox: 'sel', checkbox: 'chk', radio: 'rad',
+    switch: 'sw', tab: 'tab', menuitem: 'item', heading: 'hdg',
+    navigation: 'nav', main: 'main', dialog: 'dlg', alert: 'alert', status: 'stat'
+  };
+
+  function compactRole(role, tag) {
+    var r = String(sanitizeRole(role, tag) || 'el').toLowerCase();
+    return COMPACT_ROLES[r] || r;
+  }
+
+  function compactHref(rawUrl, pageUrl) {
+    var redacted = cleanText(redactUrl(rawUrl || ''), 120);
+    if (!redacted) return '';
+    try {
+      var u = new URL(redacted);
+      var p = pageUrl ? new URL(pageUrl) : null;
+      if (p && u.origin === p.origin) {
+        return (u.pathname || '/') + (u.search ? u.search.slice(0, 24) : '');
+      }
+      return u.host + (u.pathname && u.pathname !== '/' ? u.pathname.slice(0, 32) : '');
+    } catch (e) {
+      return redacted.slice(0, 48);
+    }
+  }
+
+  function formatA11yOutline(outline, secretCtx) {
+    var list = Array.isArray(outline) ? outline : [];
+    var parts = [];
+    for (var i = 0; i < list.length && parts.length < 10; i++) {
+      var node = list[i];
+      if (!node) continue;
+      var r = compactRole(node.role, node.tag);
+      var t = redactSnapshotText(cleanText(node.text || '', 48), !!secretCtx);
+      if (t) parts.push(r + ' "' + escapeQuoted(t) + '"');
+      else if (r) parts.push(r);
+    }
+    return parts.join(' | ');
+  }
+
+  function formatCompactA11ySnapshot(snapshot, opts) {
+    opts = opts || {};
+    snapshot = snapshot || {};
+    var elements = (snapshot.elements || []).slice(0, MAX_REFS);
+    var secretContext = elements.some(function (e) { return e.secret || isSecretElement(e); }) ||
+      ((snapshot.safetyElements || []).some(function (e) { return isSecretElement(e); }));
+    var authPage = isAuthishPath(snapshot.url || '');
+    var lines = [];
+    lines.push('URL: ' + escapeUrlBrackets(redactUrl(snapshot.url || '')));
+    lines.push('Title: ' + escapeBrackets(redactSnapshotText(cleanText(snapshot.title || '', 100), secretContext)));
+    if (snapshot.dialog) lines.push('ডায়ালগ খোলা — ডায়ালগ উপাদান:');
+    var outlineStr = !opts.unchanged ? formatA11yOutline(snapshot.outline, secretContext) : '';
+    if (outlineStr) lines.push('A11y: ' + outlineStr);
+    if (opts.unchanged) lines.push('অপরিবর্তিত পেজ — সংক্ষিপ্ত @e তালিকা:');
+    lines.push('Elements:');
+    elements.forEach(function (el) {
+      var elSecretCtx = secretContext || SECRET_CONTEXT_RE.test(
+        [el.labelFull || el.label || '', el.ariaLabel || '',
+          el.title || '', el.alt || '', el.placeholder || ''].join(' '));
+      var displayLabel = String(el.label || '');
+      if (!displayLabel) displayLabel = el.placeholder || el.ariaLabel || el.title || el.alt || '';
+      var line = '@e' + el.ref + ' ' + compactRole(el.role, el.tag) +
+        ' "' + escapeQuoted(redactSnapshotText(cleanText(displayLabel, 56), elSecretCtx)) + '"' + stateMarks(el);
+      if (el.secret || el.sensitiveValue || isSensitiveValueElement(el) ||
+          (authPage && isInputLike(el))) {
+        line += ' val=(hidden)';
+      } else if (el.value != null && el.value !== '') {
+        var v = String(el.value);
+        if (new RegExp('^' + digitSeqSrc(true) + '$').test(v.trim()) &&
+            digitCount(v) >= 4 && digitCount(v) <= 8 && isInputLike(el)) {
+          line += ' val=(hidden)';
+        } else {
+          line += ' val="' + escapeQuoted(redactSnapshotText(cleanText(v, 32), elSecretCtx)) + '"';
+        }
+      }
+      if (!opts.unchanged && el.options && el.options.length) {
+        line += ' opts=[' + el.options.slice(0, 10).map(function (o) {
+          return '"' + escapeQuoted(redactSnapshotText(cleanText(o.label != null ? o.label : o, 24),
+            secretContext)) + '"' + (o.selected ? '*' : '');
+        }).join(',') + ']';
+      }
+      if (!opts.unchanged && (el.href || el.ancestorHref)) {
+        var shortUrl = compactHref(el.href || el.ancestorHref, snapshot.url);
+        if (shortUrl) line += ' -> ' + escapeUrlBrackets(shortUrl);
+      }
+      lines.push(line);
+    });
+    (snapshot.iframes || []).forEach(function (f) {
+      var fctx = secretContext || SECRET_CONTEXT_RE.test(String(f.title || '') + ' ' + String(f.src || ''));
+      lines.push('[iframe] ' + escapeUrlBrackets(redactSnapshotText(
+        cleanText(f.title || redactUrl(f.src || '') || 'embedded frame', 60), fctx)) +
+        (f.crossOrigin ? ' (cross-origin, unsafe)' : ''));
+    });
+    var omitted = snapshot.omitted || 0;
+    if ((snapshot.elements || []).length > MAX_REFS) omitted += (snapshot.elements.length - MAX_REFS);
+    if (omitted > 0) lines.push('(+' + omitted + 'টি উপাদান বাদ)');
+    if (!opts.unchanged && snapshot.excerpt) {
+      lines.push('Text: ' + escapeBrackets(redactSnapshotText(
+        cleanText(snapshot.excerpt, 600), secretContext)));
+    }
+    return lines.join('\n');
+  }
+
   function formatSnapshot(snapshot, opts) {
     opts = opts || {};
+    if (opts.compact) return formatCompactA11ySnapshot(snapshot, opts);
     snapshot = snapshot || {};
     var elements = (snapshot.elements || []).slice(0, MAX_REFS);
     var secretContext = elements.some(function (e) { return e.secret || isSecretElement(e); }) ||
@@ -2205,10 +2310,17 @@ var Logic = (function () {
     if (ACTION_TYPES.indexOf(a) === -1) return { ok: false, error: 'bad-action:' + a };
     var out = { a: a };
     if (a === 'click' || a === 'type') {
-      if (typeof obj.ref !== 'number' || !Number.isInteger(obj.ref) || obj.ref < 1) {
+      var parsedRef = null;
+      if (typeof obj.ref === 'number' && Number.isInteger(obj.ref) && obj.ref >= 1) {
+        parsedRef = obj.ref;
+      } else if (typeof obj.ref === 'string') {
+        var rm = /^@e([1-9]\d*)$/.exec(obj.ref.trim());
+        if (rm) parsedRef = Number(rm[1]);
+      }
+      if (!parsedRef) {
         return { ok: false, error: 'bad-ref' };
       }
-      out.ref = obj.ref;
+      out.ref = parsedRef;
     }
     if (a === 'type') {
       if (typeof obj.text !== 'string') return { ok: false, error: 'bad-text' };
@@ -2234,10 +2346,17 @@ var Logic = (function () {
       if (obj.dir != null && obj.dir !== 'up' && obj.dir !== 'down') return { ok: false, error: 'bad-dir' };
       out.dir = (obj.dir === 'up') ? 'up' : 'down';
       if (obj.ref != null) {
-        if (typeof obj.ref !== 'number' || !Number.isInteger(obj.ref) || obj.ref < 1) {
+        var sRef = null;
+        if (typeof obj.ref === 'number' && Number.isInteger(obj.ref) && obj.ref >= 1) {
+          sRef = obj.ref;
+        } else if (typeof obj.ref === 'string') {
+          var srm = /^@e([1-9]\d*)$/.exec(obj.ref.trim());
+          if (srm) sRef = Number(srm[1]);
+        }
+        if (!sRef) {
           return { ok: false, error: 'bad-ref' };
         }
-        out.ref = obj.ref;
+        out.ref = sRef;
       }
     }
     if (a === 'wait') {
@@ -2672,9 +2791,9 @@ var Logic = (function () {
       historyText += '- ' + redactSensitiveText(cleanText(s.summary || '', 160)) + '\n';
     });
     var system = [
-      'তুমি একটি ব্রাউজার এজেন্ট। প্রতিটি ধাপে পেজের উপাদানের তালিকা পাবে, নম্বর দেওয়া [ref] সহ।',
+      'তুমি একটি ব্রাউজার এজেন্ট। প্রতিটি ধাপে পেজের অ্যাক্সেসিবিলিটি উপাদানের তালিকা পাবে, [N] বা @eN রেফারেন্সসহ।',
       'উত্তরে ঠিক একটি JSON দাও, আর কিছু নয়। কোনো ব্যাখ্যা, markdown বা code fence নয়।',
-      'সম্ভাব্য action: {"a":"click","ref":N} {"a":"type","ref":N,"text":"...","submit":true/false}',
+      'সম্ভাব্য action: {"a":"click","ref":N} (বা "@eN") {"a":"type","ref":N,"text":"...","submit":true/false}',
       '{"a":"scroll","dir":"down"|"up"} {"a":"navigate","url":"https://..."} {"a":"back"}',
       '{"a":"new_tab","url":"https://...","active":true} {"a":"switch_tab","tabId":N} {"a":"close_tab","tabId":N}',
       '{"a":"fetch_page","url":"https://..."} {"a":"wait","ms":1000} {"a":"done","note":"বাংলায় ফলাফল"} {"a":"ask","note":"বাংলায় প্রশ্ন"}',
@@ -4877,7 +4996,11 @@ var Logic = (function () {
     appendResearchNote: appendResearchNote,
     formatResearchNotes: formatResearchNotes,
     buildGeminiSearchGroundingRequest: buildGeminiSearchGroundingRequest,
-    parseGeminiGroundingResponse: parseGeminiGroundingResponse
+    parseGeminiGroundingResponse: parseGeminiGroundingResponse,
+    compactRole: compactRole,
+    compactHref: compactHref,
+    formatA11yOutline: formatA11yOutline,
+    formatCompactA11ySnapshot: formatCompactA11ySnapshot
   };
 })();
 
