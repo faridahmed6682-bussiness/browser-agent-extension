@@ -2626,9 +2626,13 @@ var Logic = (function () {
       (historyText ? 'ইতিহাস:\n' + historyText : '') +
       (opts.notice ? 'বিশেষ নোট: ' + redactSensitiveText(cleanText(opts.notice, 300)) + '\n' : '') +
       'বর্তমান পেজ:\n' + (opts.snapshotText || '') + '\nএকটি JSON action দাও।';
+    var safeImg = opts.imageDataUrl ? sanitizeCaptureDataUrl(opts.imageDataUrl) : '';
+    var userContent = safeImg
+      ? [{ type: 'text', text: user }, { type: 'image_url', image_url: { url: safeImg } }]
+      : user;
     return [
       { role: 'system', content: system },
-      { role: 'user', content: user }
+      { role: 'user', content: userContent }
     ];
   }
 

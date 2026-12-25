@@ -1423,7 +1423,8 @@ if (typeof globalThis !== 'undefined') {
     longRunMode: false,
     visionFallback: false,
     wakeLock: null,
-    activeCheckpoint: null
+    activeCheckpoint: null,
+    resumeCheckpointContext: null
   };
 
   /* ---------- long-running tasks: plan, checkpoint, wake lock, vision, AMO consent ---------- */
@@ -1562,6 +1563,7 @@ if (typeof globalThis !== 'undefined') {
     discardBtn.textContent = 'বাদ দিন';
     resumeBtn.addEventListener('click', function () {
       if (state.running) return;
+      state.resumeCheckpointContext = cp;
       if (cp.goal) $('goal').value = cp.goal;
       el.hidden = true;
       if (!$('start').disabled) $('start').click();
@@ -1589,10 +1591,12 @@ if (typeof globalThis !== 'undefined') {
   }
 
   async function requestVisionCapture(tab) {
+    /* Only capture when the work tab is actually active, so we never screenshot the panel tab. */
+    if (!tab || tab.active !== true) return '';
     try {
       var res = await withTimeout(api.runtime.sendMessage({
         type: 'capture-visible-tab',
-        windowId: tab && typeof tab.windowId === 'number' ? tab.windowId : null
+        windowId: typeof tab.windowId === 'number' ? tab.windowId : null
       }), 5000, 'capture-visible-tab');
       if (res && res.ok && Logic.sanitizeCaptureDataUrl(res.dataUrl)) {
         return Logic.sanitizeCaptureDataUrl(res.dataUrl);
@@ -4454,6 +4458,23 @@ if (typeof globalThis !== 'undefined') {
     var hasAnyProgress = false;
     var consecutiveNoChange = 0;
     var extensionsUsed = 0;
+    if (state.resumeCheckpointContext && state.resumeCheckpointContext.goal === goal) {
+      var rcp = state.resumeCheckpointContext;
+      state.resumeCheckpointContext = null;
+      if (Array.isArray(rcp.history) && rcp.history.length) {
+        history.push.apply(history, rcp.history.slice(-6));
+      }
+      if (rcp.plan && Array.isArray(rcp.plan.subtasks) && rcp.plan.subtasks.length) {
+        taskPlan = rcp.plan;
+      }
+      extensionsUsed = rcp.extensionsUsed || 0;
+      notice = 'আগের চেকপয়েন্ট থেকে চালিয়ে নেওয়া হচ্ছে (আগের ধাপ: ' + (rcp.step || 0) +
+        (rcp.url ? ', পেজ: ' + rcp.url : '') + ')। একই কাজ আবার না করে পরের ধাপ থেকে এগোও।';
+      hasAnyProgress = (rcp.step || 0) > 0;
+      log('আগের চেকপয়েন্ট (ধাপ ' + (rcp.step || 0) + ') থেকে ইতিহাসসহ চালিয়ে যাচ্ছি।', 'step');
+    } else {
+      state.resumeCheckpointContext = null;
+    }
     renderPlanBar(taskPlan, 0, state.maxSteps, 0);
     var cpCard = $('checkpoint-card');
     if (cpCard) { cpCard.hidden = true; cpCard.textContent = ''; }
@@ -4515,7 +4536,35 @@ if (typeof globalThis !== 'undefined') {
     };
     var stopped = function () {
       if (state.stopRequested) { log('থামানো হয়েছে।', 'err'); return true; }
-      if (Date.now() >= deadline) { log('৫ মিনিট হয়ে গেছে, থামলাম।', 'err'); return true; }
+      if (Date.now() >= deadline) {
+        log('সময়সীমা শেষ হয়ে গেছে, থামলাম। দীর্ঘ কাজের জন্য সেটিংসে "দীর্ঘ কাজের মোড" চালু করুন।', 'err');
+        return true;
+      }
+      return false;
+    };
+    var maybeExtendBudget = async function (stepNow) {
+      if (!state.longRunMode || state.stopRequested) return false;
+      var ext = Logic.shouldOfferBudgetExtension({
+        step: stepNow, maxSteps: runSettings.maxSteps,
+        deadline: deadline, startedAt: startedAt,
+        now: Date.now(), hasProgress: hasAnyProgress,
+        stalled: Logic.isProgressStalled(recentOutcomes, 6),
+        extensionsUsed: extensionsUsed
+      });
+      if (!ext.extend) return false;
+      await bringPanelToFront();
+      var keepGoing = await budgetExtendCard(ext);
+      if (keepGoing && !state.stopRequested) {
+        runSettings.maxSteps = ext.nextMaxSteps;
+        deadline = ext.nextDeadline;
+        state.deadline = deadline;
+        extensionsUsed++;
+        log('বাজেট বাড়ানো হয়েছে — নতুন সীমা ধাপ ' + runSettings.maxSteps + '।', 'step');
+        await activateWorkTab(state.pinnedTabId);
+        return true;
+      }
+      log('ব্যবহারকারীর সিদ্ধান্তে কাজ এখানেই থামানো হলো।', 'step');
+      state.stopRequested = true;
       return false;
     };
     /* Step boundary: queued interrupts (stop/pause/correction),
@@ -4800,6 +4849,9 @@ if (typeof globalThis !== 'undefined') {
       if (stopped()) return;
 
       for (var step = 1; step <= runSettings.maxSteps; step++) {
+        if (state.longRunMode && Date.now() >= deadline - 10000 && !state.stopRequested) {
+          await maybeExtendBudget(step - 1);
+        }
         deadline = state.deadline; /* pause extension syncs here */
         currentStep = step;
         state.interrupt.phase = 'between-steps';
@@ -4918,16 +4970,17 @@ if (typeof globalThis !== 'undefined') {
             consecutiveNoChange: consecutiveNoChange,
             actionFailed: false
           });
+          var capUrl = '';
           if (visDecision.use) {
-            var capUrl = await requestVisionCapture(tab);
+            capUrl = await requestVisionCapture(tab);
             if (capUrl) {
               notice = (notice ? notice + ' ' : '') +
-                'স্ক্রিনশট ফলব্যাক সক্রিয় (' + visDecision.reason + '); বর্তমান দৃশ্যমান পর্দা নিরাপদে ক্যাপচার হয়েছে (গোপন পেজ ছাড়া)।';
+                'স্ক্রিনশট ফলব্যাক সক্রিয় (' + visDecision.reason + '); দৃশ্যমান পর্দার ছবি সংযুক্ত হয়েছে।';
             }
           }
           if (!(snapshot.elements || []).length) {
             notice = notice || 'পেজ থেকে কোনো উপাদান পাওয়া যায়নি (DOM খালি/canvas হতে পারে)। ' +
-              (visDecision.use ? 'ask দিয়ে প্রয়োজনে ব্যবহারকারীকে জানাও।' : 'ভিশন নেই — ask দিয়ে ব্যবহারকারীকে জানাও।');
+              (capUrl ? 'সংযুক্ত ছবি দেখে কাজ করো বা ask দাও।' : 'ভিশন নেই — ask দিয়ে ব্যবহারকারীকে জানাও।');
           }
           var messages = Logic.buildMessages({
             goal: goal,
@@ -4936,7 +4989,8 @@ if (typeof globalThis !== 'undefined') {
                   state.interrupt.previousHistory, history)
               : history,
             notice: notice,
-            snapshotText: Logic.formatSnapshot(snapshot, { unchanged: unchanged })
+            snapshotText: Logic.formatSnapshot(snapshot, { unchanged: unchanged }),
+            imageDataUrl: capUrl
           });
           notice = '';
           var modelStart = Date.now();
@@ -5297,28 +5351,8 @@ if (typeof globalThis !== 'undefined') {
         /* Adaptive long-run extension: offer more steps/time only when making genuine progress. */
         if (state.longRunMode && !state.stopRequested &&
             (step >= runSettings.maxSteps || Date.now() >= deadline - 10000)) {
-          var ext = Logic.shouldOfferBudgetExtension({
-            step: step, maxSteps: runSettings.maxSteps,
-            deadline: deadline, startedAt: startedAt,
-            now: Date.now(), hasProgress: hasAnyProgress,
-            stalled: Logic.isProgressStalled(recentOutcomes, 6),
-            extensionsUsed: extensionsUsed
-          });
-          if (ext.extend) {
-            await bringPanelToFront();
-            var keepGoing = await budgetExtendCard(ext);
-            if (keepGoing && !state.stopRequested) {
-              runSettings.maxSteps = ext.nextMaxSteps;
-              deadline = ext.nextDeadline;
-              state.deadline = deadline;
-              extensionsUsed++;
-              log('বাজেট বাড়ানো হয়েছে — নতুন সীমা ধাপ ' + runSettings.maxSteps + '।', 'step');
-              await activateWorkTab(state.pinnedTabId);
-            } else {
-              log('ব্যবহারকারীর সিদ্ধান্তে কাজ এখানেই থামানো হলো।', 'step');
-              return;
-            }
-          }
+          await maybeExtendBudget(step);
+          if (state.stopRequested) return;
         }
       }
       log('সর্বোচ্চ ধাপ শেষ। কাজটা ছোট করে আবার বলুন, বা সেটিংসে ধাপ/দীর্ঘ কাজের মোড বাড়ান।', 'err');

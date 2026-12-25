@@ -120,4 +120,25 @@ test('long-run: panel/content/background/manifest/worker wiring', () => {
   const parsed = parseArgs(['--url', 'https://example.com', '--goal', 'test', '--resume', '--max-steps', '80']);
   assert.equal(parsed.resume, true);
   assert.equal(parsed.maxSteps, 80);
+
+  // Verify audit fixes: multimodal payload, active-tab guard, resume context, pre-step budget extension.
+  const imgMsgs = Logic.buildMessages({
+    goal: 'test',
+    snapshotText: 'page',
+    imageDataUrl: 'data:image/jpeg;base64,AAAA'
+  });
+  assert.ok(Array.isArray(imgMsgs[1].content));
+  assert.equal(imgMsgs[1].content[1].type, 'image_url');
+  const badImgMsgs = Logic.buildMessages({
+    goal: 'test',
+    snapshotText: 'page',
+    imageDataUrl: 'javascript:alert(1)'
+  });
+  assert.equal(typeof badImgMsgs[1].content, 'string');
+  assert.match(panel, /tab\.active !== true/);
+  assert.match(panel, /resumeCheckpointContext/);
+  assert.match(panel, /maybeExtendBudget\(step - 1\)/);
+  assert.match(read('scripts/long-run-worker.mjs'), /executeWorkerAction/);
+  assert.match(read('scripts/long-run-worker.mjs'), /clearCheckpointFile/);
+  assert.match(read('scripts/long-run-worker.mjs'), /pathToFileURL/);
 });

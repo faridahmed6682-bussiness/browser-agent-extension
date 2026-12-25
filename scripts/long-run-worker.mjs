@@ -10,8 +10,9 @@
  * - Secret/password/OTP/payment pages stop cleanly and save the checkpoint
  *   so a human can finish the sensitive step and resume with --resume.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -96,11 +97,27 @@ export function writeCheckpointAtomic(filePath, data) {
   return safe;
 }
 
+export function clearCheckpointFile(filePath) {
+  const target = resolve(filePath);
+  if (existsSync(target)) unlinkSync(target);
+}
+
 export function readCheckpoint(filePath) {
   const target = resolve(filePath);
   if (!existsSync(target)) return null;
   const raw = JSON.parse(readFileSync(target, 'utf8'));
   return Logic.sanitizeCheckpoint(raw, Date.now());
+}
+
+export function isSafeWorkerUrl(rawUrl) {
+  if (!/^https?:\/\//i.test(String(rawUrl || ''))) return false;
+  try {
+    const u = new URL(rawUrl);
+    if (Logic.isPrivateHost(u.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function callModel(cfg, messages) {
@@ -127,6 +144,9 @@ async function callModel(cfg, messages) {
 
 async function capturePageSnapshot(page) {
   return page.evaluate(() => {
+    for (const old of document.querySelectorAll('[data-ba-ref]')) {
+      old.removeAttribute('data-ba-ref');
+    }
     const els = [];
     const seen = new Set();
     const candidates = document.querySelectorAll('a, button, input, select, textarea, [role="button"], [role="link"]');
@@ -140,6 +160,7 @@ async function capturePageSnapshot(page) {
       const type = (el.getAttribute('type') || '').toLowerCase();
       const label = (el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '').trim().slice(0, 100);
       const isPassword = type === 'password' || /password|otp|cvv|card/i.test(`${el.name || ''} ${el.id || ''} ${el.autocomplete || ''}`);
+      el.setAttribute('data-ba-ref', String(ref));
       els.push({
         ref: ref++,
         tag,
@@ -160,6 +181,53 @@ async function capturePageSnapshot(page) {
   });
 }
 
+async function executeWorkerAction(page, action, snapshot) {
+  const beforeUrl = page.url();
+  if (action.a === 'navigate') {
+    if (!isSafeWorkerUrl(action.url)) return 'blocked';
+    await page.goto(action.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    return 'navigated';
+  }
+  if (action.a === 'scroll') {
+    await page.evaluate((dir) => window.scrollBy(0, dir === 'up' ? -500 : 500), action.dir || 'down');
+    return 'scrolled';
+  }
+  if (action.a === 'wait') {
+    await page.waitForTimeout(Math.max(200, Math.min(5000, Number(action.ms) || 1000)));
+    return 'waited';
+  }
+  if (action.a === 'back') {
+    await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+    return page.url() !== beforeUrl ? 'navigated' : 'no_change';
+  }
+  if (action.a === 'click' || action.a === 'type') {
+    const target = (snapshot.elements || []).find(e => e.ref === action.ref);
+    if (!target) return 'no_change';
+    if (target.secret || Logic.isSecretElement(target)) return 'secret-blocked';
+    const loc = page.locator(`[data-ba-ref="${target.ref}"]`).first();
+    if (action.a === 'click') {
+      if (Logic.isPaymentOrDeleteElement(target)) return 'confirm-required';
+      await loc.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+      await loc.click({ timeout: 8000 });
+      await page.waitForTimeout(300);
+      return page.url() !== beforeUrl ? 'navigated' : 'dom_changed';
+    }
+    if (action.a === 'type') {
+      const text = String(action.text || '');
+      await loc.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+      if (target.tag === 'select') {
+        await loc.selectOption({ label: text }).catch(() => loc.selectOption(text));
+      } else {
+        await loc.fill(text, { timeout: 8000 });
+      }
+      if (action.submit) await loc.press('Enter');
+      await page.waitForTimeout(250);
+      return 'value_changed';
+    }
+  }
+  return 'no_change';
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
@@ -170,8 +238,8 @@ async function main() {
   let checkpoint = args.resume ? readCheckpoint(args.checkpoint) : null;
   const goal = args.goal || checkpoint?.goal || '';
   const startUrl = args.url || checkpoint?.url || '';
-  if (!goal || !/^https?:\/\//i.test(startUrl)) {
-    throw new Error('--url (https://...) এবং --goal দিতে হবে (অথবা বৈধ --resume চেকপয়েন্ট)।');
+  if (!goal || !isSafeWorkerUrl(startUrl)) {
+    throw new Error('--url (পাবলিক https://...) এবং --goal দিতে হবে (অথবা বৈধ --resume চেকপয়েন্ট)।');
   }
   const cfg = resolveProviderConfig(args.provider, args.model);
 
@@ -224,11 +292,7 @@ async function main() {
       }
       const action = parsed.action;
       if (action.a === 'done') {
-        plan = Logic.advanceTaskPlan(plan, { status: 'done' });
-        writeCheckpointAtomic(args.checkpoint, {
-          goal, url: page.url(), step, maxSteps: args.maxSteps,
-          elapsedMs: Date.now() - startedAt, status: 'paused', plan, history
-        });
+        clearCheckpointFile(args.checkpoint);
         console.log(action.note || 'কাজ সম্পন্ন।');
         return;
       }
@@ -242,19 +306,14 @@ async function main() {
       }
 
       const beforeUrl = page.url();
-      let change = 'no_change';
-      if (action.a === 'navigate' && /^https?:\/\//i.test(action.url || '')) {
-        await page.goto(action.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-        change = 'navigated';
-      } else if (action.a === 'scroll') {
-        await page.evaluate((dir) => window.scrollBy(0, dir === 'up' ? -500 : 500), action.dir || 'down');
-        change = 'scrolled';
-      } else if (action.a === 'wait') {
-        await page.waitForTimeout(Math.max(200, Math.min(5000, Number(action.ms) || 1000)));
-        change = 'waited';
-      } else if (action.a === 'back') {
-        await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-        change = page.url() !== beforeUrl ? 'navigated' : 'no_change';
+      const change = await executeWorkerAction(page, action, snapshot);
+      if (change === 'confirm-required') {
+        writeCheckpointAtomic(args.checkpoint, {
+          goal, url: page.url(), step, maxSteps: args.maxSteps,
+          elapsedMs: Date.now() - startedAt, status: 'paused', plan, history
+        });
+        console.log('পেমেন্ট/মোছার মতো সংবেদনশীল ক্লিক পাওয়া গেছে — চেকপয়েন্ট সেভ করে থামলাম।');
+        return;
       }
 
       const verified = Logic.isActionVerified({
@@ -283,7 +342,7 @@ async function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   main().catch((err) => {
     console.error(err && err.message ? err.message : String(err));
     process.exitCode = 1;
