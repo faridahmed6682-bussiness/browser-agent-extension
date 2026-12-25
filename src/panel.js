@@ -4052,21 +4052,42 @@ if (typeof globalThis !== 'undefined') {
     return /Receiving end does not exist|Could not establish connection|No tab with id/i
       .test(String(e && e.message || e));
   }
+  function isMessageChannelClosedError(e) {
+    return /message (?:port|channel) closed before a response was received/i
+      .test(String(e && e.message || e));
+  }
 
   /* Injection retry is allowed ONLY for read-only snapshot/ping and
    * only when the error proves there was no receiver. An execute is
    * NEVER blindly retried: if its reply is lost the click/type may
    * already have happened, so the run stops instead of repeating it. */
-  async function sendToTab(tabId, msg) {
+  async function sendToTab(tabId, msg, opts) {
     var cap = msg.type === 'execute' ? 30000 : 15000;
     try {
       return await withTimeout(api.tabs.sendMessage(tabId, msg), opTimeoutMs(cap), msg.type);
     } catch (e) {
       if (msg.type === 'execute') {
         /* No receiver proves the click/type never happened (content
-         * script absent): safe to re-snapshot as stale. Any other
-         * execute failure (incl. timeout) is unknown outcome. */
+         * script absent): safe to re-snapshot as stale. When a click/
+         * submit triggers an immediate page unload while settle() is
+         * waiting, Chrome closes the message port: inspect the tab
+         * read-only once and treat confirmed URL transition/loading
+         * as navigated without ever retrying execute. Any other
+         * execute failure (incl. timeout) stays unknown outcome. */
         if (isNoReceiverError(e)) return { ok: false, stale: true, reason: 'no-receiver' };
+        if (isMessageChannelClosedError(e) && opts && opts.beforeUrl && api.tabs && api.tabs.get) {
+          await sleepInterruptible(250, state.deadline || (Date.now() + 2000));
+          var afterTab = await tabOp(api.tabs.get(tabId), 'tabs.get').catch(function () { return null; });
+          if (afterTab && Logic.isWebTab(afterTab) &&
+              (afterTab.url !== opts.beforeUrl || Logic.isTabStillTransitioning(afterTab) || afterTab.status === 'loading')) {
+            var settledNav = await waitForTabReady(tabId, state.deadline || (Date.now() + 8000), 6000);
+            var navTab = settledNav || afterTab;
+            if (navTab && Logic.isRestrictedTabUrl(navTab.url)) {
+              return { ok: false, restricted: true, error: RESTRICTED_TAB_BN };
+            }
+            return { ok: true, change: 'navigated', url: navTab.url };
+          }
+        }
         return { ok: false, unknownOutcome: true, change: 'error' };
       }
       if (!isNoReceiverError(e)) throw e;
@@ -4309,6 +4330,13 @@ if (typeof globalThis !== 'undefined') {
       if (!res.ok) return { ok: false, status: res.status };
       var content = data && data.choices && data.choices[0] &&
         data.choices[0].message && data.choices[0].message.content;
+      if (Array.isArray(content)) {
+        content = content.map(function (part) {
+          if (typeof part === 'string') return part;
+          if (part && typeof part.text === 'string') return part.text;
+          return '';
+        }).join('');
+      }
       if (typeof content !== 'string') return { ok: false, status: 502 };
       return { ok: true, content: content };
     } catch (e) {
@@ -5201,6 +5229,18 @@ if (typeof globalThis !== 'undefined') {
           log('কাজের ট্যাবটা বন্ধ হয়ে গেছে বা ওয়েব পেজ নয়, থামলাম।', 'err');
           return;
         }
+        if (tab.status === 'loading') {
+          tab = await waitForTabReady(state.pinnedTabId, deadline, 6000) || tab;
+          if (stopped()) return;
+          if (Logic.isRestrictedTabUrl(tab.url)) {
+            log(RESTRICTED_TAB_BN, 'err');
+            return;
+          }
+          if (!Logic.isWebTab(tab)) {
+            log('কাজের ট্যাবটা বন্ধ হয়ে গেছে বা ওয়েব পেজ নয়, থামলাম।', 'err');
+            return;
+          }
+        }
         var origin = Logic.originOf(tab.url);
         state.currentOrigin = origin;
         var mode = Logic.siteModeFor(runSettings.siteModes, origin);
@@ -5215,6 +5255,15 @@ if (typeof globalThis !== 'undefined') {
             await sendToTab(tab.id, { type: 'set-show-badges', enabled: true }).catch(function () {});
           }
           snapRes = await sendToTab(tab.id, { type: 'snapshot' });
+          if (!stopped() && snapRes && snapRes.ok && snapRes.snapshot &&
+              !(snapRes.snapshot.elements || []).length && !snapRes.snapshot.dialog) {
+            await withTimeout(sendToTab(tab.id, { type: 'wait-settle', timeoutMs: 1200 }), 1600, 'wait-settle')
+              .catch(function () {});
+            if (!stopped()) {
+              var retrySnap = await sendToTab(tab.id, { type: 'snapshot' }).catch(function () { return null; });
+              if (retrySnap && retrySnap.ok) snapRes = retrySnap;
+            }
+          }
         } catch (snapErr) {
           log(Logic.friendlyErrorBn(snapErr), 'err');
           return;
@@ -5684,7 +5733,7 @@ if (typeof globalThis !== 'undefined') {
           result = await sendToTab(tab.id, {
             type: 'execute', action: action, snapshotId: snapshot.snapshotId,
             runId: runId, deadline: deadline
-          });
+          }, { beforeUrl: tab.url });
           if (stopped()) return;
           if (result && result.stopped) { log('থামানো হয়েছে।', 'err'); return; }
         }
@@ -5718,6 +5767,9 @@ if (typeof globalThis !== 'undefined') {
             log('পেজ বারবার বদলে যাচ্ছে, থামলাম। পেজ স্থির হলে আবার শুরু করুন।', 'err');
             return;
           }
+          await withTimeout(sendToTab(tab.id, { type: 'wait-settle', timeoutMs: 900 }), 1400, 'wait-settle')
+            .catch(function () {});
+          if (stopped()) return;
           step--;
           continue;
         }
