@@ -34,16 +34,18 @@
   </section>
 
   <section class="panel-section composer-section" aria-label="নির্দেশ">
-    <label for="goal" class="field-label">কী করতে হবে, বাংলায় লিখুন</label>
-    <textarea id="goal" rows="3" aria-label="কী করতে হবে, বাংলায় লিখুন" placeholder="যেমন: এই পেজে দামটা খুঁজে বলো"></textarea>
-    <div class="row voice-row">
-      <button id="micBtn" type="button" aria-label="ভয়েসে বলুন">🎤 বলুন</button>
-      <button id="liveBtn" type="button" aria-label="Gemini Live ভয়েস চালু বা বন্ধ করুন" aria-pressed="false">🔴 Live বলুন</button>
-      <label class="voice-check" for="voiceAutoStart">
-        <input id="voiceAutoStart" type="checkbox" aria-label="বললেই শুরু">
-        <span>বললেই শুরু</span>
-      </label>
-      <span id="voiceStatus" role="status" aria-live="polite">ভয়েস প্রস্তুত</span>
+    <div class="composer-box">
+      <label for="goal" class="field-label">কী করতে হবে, বাংলায় লিখুন</label>
+      <textarea id="goal" rows="3" aria-label="কী করতে হবে, বাংলায় লিখুন" placeholder="যেমন: এই পেজে দামটা খুঁজে বলো"></textarea>
+      <div class="row voice-row">
+        <button id="micBtn" type="button" aria-label="ভয়েসে বলুন">🎤 বলুন</button>
+        <button id="liveBtn" type="button" aria-label="Gemini Live ভয়েস চালু বা বন্ধ করুন" aria-pressed="false">🔴 Live বলুন</button>
+        <label class="voice-check" for="voiceAutoStart">
+          <input id="voiceAutoStart" type="checkbox" aria-label="বললেই শুরু">
+          <span>বললেই শুরু</span>
+        </label>
+        <span id="voiceStatus" role="status" aria-live="polite">ভয়েস প্রস্তুত</span>
+      </div>
     </div>
     <div class="row actions">
       <button id="start" type="button" disabled aria-label="কাজ শুরু করুন">শুরু করুন</button>
@@ -92,6 +94,10 @@
         <label class="toggle-row" for="showBadges">
           <input id="showBadges" type="checkbox" aria-label="হলুদ নম্বর ব্যাজ দেখাও">
           <span>হলুদ নম্বর ব্যাজ দেখাও (বন্ধ রাখলে পেজ পরিষ্কার থাকবে; এজেন্ট তবুও পুরোপুরি কাজ করবে)</span>
+        </label>
+        <label class="toggle-row" for="fastResearch">
+          <input id="fastResearch" type="checkbox" aria-label="দ্রুত রিসার্চ মোড">
+          <span>দ্রুত রিসার্চ মোড (ট্যাব না খুলে Gemini Search Grounding ও ব্যাকগ্রাউন্ড fetch দিয়ে একাধিক সোর্স খোঁজা)</span>
         </label>
         <p class="hint">প্রতি ধাপ শেষে প্রগতি ব্রাউজারে সেভ থাকে (গোপন তথ্য ছাড়া), যাতে প্যানেল রিলোড হলেও আগের ধাপ থেকে চালিয়ে যাওয়া যায়। বহু-ঘণ্টার আন-অ্যাটেন্ডেড কাজের জন্য রেপোর <code>scripts/long-run-worker.mjs</code> ব্যবহার করুন।</p>
       </div>

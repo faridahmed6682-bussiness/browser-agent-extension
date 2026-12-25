@@ -1423,6 +1423,7 @@ if (typeof globalThis !== 'undefined') {
     longRunMode: false,
     visionFallback: false,
     showBadges: false,
+    fastResearch: false,
     wakeLock: null,
     activeCheckpoint: null,
     resumeCheckpointContext: null,
@@ -2420,16 +2421,19 @@ if (typeof globalThis !== 'undefined') {
       liveCustom.value = data.liveModelCustom;
     }
     try {
-      var extra = await storageGet(['longRunMode', 'visionFallback', 'showBadges']);
+      var extra = await storageGet(['longRunMode', 'visionFallback', 'showBadges', 'fastResearch']);
       state.longRunMode = !!(extra && extra.longRunMode);
       state.visionFallback = !!(extra && extra.visionFallback);
       state.showBadges = !!(extra && extra.showBadges);
+      state.fastResearch = !!(extra && extra.fastResearch);
       var longEl = $('longRunMode');
       if (longEl) longEl.checked = state.longRunMode;
       var visEl = $('visionFallback');
       if (visEl) visEl.checked = state.visionFallback;
       var badgesEl = $('showBadges');
       if (badgesEl) badgesEl.checked = state.showBadges;
+      var fastEl = $('fastResearch');
+      if (fastEl) fastEl.checked = state.fastResearch;
     } catch (e) {}
     state.settingsVersion = Number(data.baSettingsVersion) || 0;
     state.keyTombstones =
@@ -4417,6 +4421,79 @@ if (typeof globalThis !== 'undefined') {
 
   /* ---------- agent loop ---------- */
 
+  async function fetchPublicPageSafe(rawUrl, deadline) {
+    if (!Logic.isPublicHttpUrl(rawUrl)) {
+      return { ok: false, error: 'blocked-url' };
+    }
+    var timeout = Math.min(8000, Logic.modelTimeoutMs(deadline, Date.now(), 8000));
+    if (timeout <= 0) return { ok: false, error: 'deadline' };
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, timeout);
+    try {
+      var res = await fetch(rawUrl, {
+        method: 'GET',
+        credentials: 'omit',
+        redirect: 'follow',
+        signal: controller.signal
+      });
+      var finalUrl = res.url || rawUrl;
+      if (!Logic.isPublicHttpUrl(finalUrl)) return { ok: false, error: 'blocked-redirect' };
+      if (!res.ok) return { ok: false, error: 'http-' + res.status };
+      var ct = String((res.headers && res.headers.get('content-type')) || '').toLowerCase();
+      if (ct && !/(text\/|application\/json|application\/xml|\+xml)/.test(ct)) {
+        return { ok: false, error: 'unsupported-content-type' };
+      }
+      var raw = (await res.text()).slice(0, 180000);
+      var titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(raw);
+      var title = titleMatch ? Logic.htmlToReadableText(titleMatch[1], 140) : '';
+      var isJson = ct.indexOf('application/json') !== -1;
+      var text = isJson
+        ? Logic.redactSensitiveText(raw.slice(0, Logic.MAX_FETCH_TEXT))
+        : Logic.htmlToReadableText(raw, Logic.MAX_FETCH_TEXT);
+      var links = isJson ? [] : Logic.extractLinksFromHtml(raw, finalUrl, 8);
+      return { ok: true, url: Logic.redactUrl(finalUrl), title: title, text: text, links: links };
+    } catch (e) {
+      return { ok: false, error: 'fetch-failed' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function runGeminiGroundedResearch(goal, lanes, deadline) {
+    var keys = Logic.geminiKeysFromLanes(lanes || []);
+    if (!keys.length) return { ok: false, reason: 'no-gemini-key' };
+    var model = 'gemini-2.5-flash';
+    for (var li = 0; li < (lanes || []).length; li++) {
+      var l = lanes[li];
+      if (l && l.enabled !== false && Logic.providerKind(l) === 'gemini' && l.model) {
+        model = String(l.model).replace(/^models\//, '') || model;
+        break;
+      }
+    }
+    var req = Logic.buildGeminiSearchGroundingRequest({ key: keys[0], model: model }, goal);
+    if (!req) return { ok: false, reason: 'no-request' };
+    var timeout = Math.min(20000, Logic.modelTimeoutMs(deadline, Date.now(), 20000));
+    if (timeout <= 0) return { ok: false, reason: 'deadline' };
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, timeout);
+    try {
+      var res = await fetch(req.url, {
+        method: 'POST',
+        headers: req.headers,
+        body: req.body,
+        credentials: 'omit',
+        signal: controller.signal
+      });
+      if (!res.ok) return { ok: false, reason: 'http-' + res.status };
+      var data = await res.json();
+      return Logic.parseGeminiGroundingResponse(data);
+    } catch (e) {
+      return { ok: false, reason: 'grounding-failed' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   function describeAction(action, snapshot) {
     var el = snapshot && (snapshot.elements || []).find(function (e) { return e.ref === action.ref; });
     var label = el ? '"' + Logic.redactSensitiveText(el.label || '') + '"' : (action.ref ? '[' + action.ref + ']' : '');
@@ -4425,6 +4502,10 @@ if (typeof globalThis !== 'undefined') {
       case 'type': return 'লেখা ' + label + ': "' + Logic.redactSensitiveText(action.text || '') + '"' + (action.submit ? ' + Enter' : '');
       case 'scroll': return 'স্ক্রল ' + (action.dir === 'up' ? 'উপরে' : 'নিচে');
       case 'navigate': return 'যাওয়া: ' + Logic.redactUrl(action.url);
+      case 'new_tab': return 'নতুন ট্যাব: ' + Logic.redactUrl(action.url);
+      case 'switch_tab': return 'ট্যাব বদল: #' + action.tabId;
+      case 'close_tab': return 'ট্যাব বন্ধ: #' + action.tabId;
+      case 'fetch_page': return 'ব্যাকগ্রাউন্ড রিড: ' + Logic.redactUrl(action.url);
       case 'back': return 'পেছনে যাওয়া';
       case 'wait': return 'অপেক্ষা ' + action.ms + 'ms';
       case 'done': return 'শেষ';
@@ -4459,6 +4540,8 @@ if (typeof globalThis !== 'undefined') {
     setStatus('চলছে… মাঝপথে বলতে/লিখতে মাইক বা এই ঘর ব্যবহার করুন, থামাতে "থামো"');
     var originalGoal = goal;
     var history = [];
+    var researchNotes = [];
+    var agentCreatedTabIds = new Set();
     var signatures = [];
     var cancelled = new Set();
     var triedNoChange = new Set();
@@ -4872,6 +4955,28 @@ if (typeof globalThis !== 'undefined') {
          * replans with the corrected goal. */
       }
 
+      /* Optional fast tabless research via Gemini Search Grounding. */
+      if (state.fastResearch && !localAction && Logic.isResearchGoal(goal)) {
+        log('দ্রুত রিসার্চ মোড: ট্যাব না খুলেই সার্চ গ্রাউন্ডিং দিয়ে একাধিক সোর্স খুঁজছি…', 'step');
+        var grounded = await runGeminiGroundedResearch(goal, runSettings.lanes, deadline);
+        if (stopped()) return;
+        if (grounded && grounded.ok) {
+          var srcLines = (grounded.sources || []).map(function (s, idx) {
+            researchNotes = Logic.appendResearchNote(researchNotes, {
+              url: s.url, title: s.title, summary: 'Search Grounding source'
+            });
+            return (idx + 1) + '. ' + s.title + ' — ' + s.url;
+          });
+          var fullAnswer = grounded.text +
+            (srcLines.length ? '\n\nসোর্সসমূহ:\n' + srcLines.join('\n') : '');
+          runOutcome = 'done';
+          log(fullAnswer, 'done');
+          miniStep('রিসার্চ শেষ — নতুন কাজ বলতে মাইক চাপুন', true);
+          return;
+        }
+        log('সার্চ গ্রাউন্ডিং থেকে ফল আসেনি (' + ((grounded && grounded.reason) || 'fallback') + ') — ব্রাউজার/মাল্টি-ট্যাব ও ব্যাকগ্রাউন্ড fetch দিয়ে চালিয়ে যাচ্ছি।', 'step');
+      }
+
       /* Non-navigate goal on a restricted tab: explain in Bengali.
        * No injection attempt, no model call. */
       if (cand.tab && Logic.isRestrictedTabUrl(cand.tab.url)) {
@@ -5020,6 +5125,12 @@ if (typeof globalThis !== 'undefined') {
             notice = notice || 'পেজ থেকে কোনো উপাদান পাওয়া যায়নি (DOM খালি/canvas হতে পারে)। ' +
               (capUrl ? 'সংযুক্ত ছবি দেখে কাজ করো বা ask দাও।' : 'ভিশন নেই — ask দিয়ে ব্যবহারকারীকে জানাও।');
           }
+          var openTabsText = '';
+          try {
+            var allTabsNow = await tabOp(api.tabs.query({}), 'tabs.query');
+            var panelUrlNow = api.runtime && api.runtime.getURL ? api.runtime.getURL('panel.html') : '';
+            openTabsText = Logic.formatOpenTabs(allTabsNow, tab.id, panelUrlNow);
+          } catch (tabListErr) {}
           var messages = Logic.buildMessages({
             goal: goal,
             history: correctionContext
@@ -5027,6 +5138,8 @@ if (typeof globalThis !== 'undefined') {
                   state.interrupt.previousHistory, history)
               : history,
             notice: notice,
+            openTabsText: openTabsText,
+            researchNotesText: Logic.formatResearchNotes(researchNotes),
             snapshotText: Logic.formatSnapshot(snapshot, { unchanged: unchanged }),
             imageDataUrl: capUrl
           });
@@ -5133,7 +5246,8 @@ if (typeof globalThis !== 'undefined') {
          * private/LAN, credential URL, http). Block origin blocks. */
         var decision = Logic.confirmationDecision({
           action: action, target: target, mode: mode,
-          origin: origin, currentUrl: tab.url, siteModes: runSettings.siteModes
+          origin: origin, currentUrl: tab.url, siteModes: runSettings.siteModes,
+          createdTabIds: agentCreatedTabIds
         });
         if (replay && (decision.confirm || decision.blocked)) {
           /* A cached step that now needs confirmation is not replayed
@@ -5257,6 +5371,116 @@ if (typeof globalThis !== 'undefined') {
           }
           result = { ok: true,
             change: landed && landed.url !== beforeUrl ? 'navigated' : 'no_change' };
+        } else if (action.a === 'new_tab') {
+          if (!Logic.isPublicHttpUrl(action.url)) {
+            log('নিরাপত্তার কারণে এই ঠিকানায় নতুন ট্যাব খোলা হয়নি।', 'err');
+            history.push({ summary: summary + ' → অনিরাপদ URL আটকানো হয়েছে' });
+            notice = 'শুধু পাবলিক http/https ঠিকানায় নতুন ট্যাব খোলা যাবে।';
+            continue;
+          }
+          try {
+            var newActive = action.active !== false;
+            var openedTab = await tabOp(api.tabs.create({ url: action.url, active: newActive }), 'tabs.create');
+            if (openedTab && typeof openedTab.id === 'number') {
+              agentCreatedTabIds.add(openedTab.id);
+              if (newActive) {
+                state.pinnedTabId = openedTab.id;
+                tab = openedTab;
+              }
+            }
+            if (stopped()) return;
+            await sleepInterruptible(1000, deadline);
+            if (stopped()) return;
+            result = { ok: true, change: 'navigated', url: action.url };
+          } catch (ntErr) {
+            log('নতুন ট্যাব খোলা যায়নি। ' + Logic.friendlyErrorBn(ntErr), 'err');
+            history.push({ summary: summary + ' → নতুন ট্যাব ব্যর্থ' });
+            notice = 'নতুন ট্যাব খোলা যায়নি। navigate বা fetch_page চেষ্টা করো।';
+            continue;
+          }
+        } else if (action.a === 'switch_tab') {
+          try {
+            var switchTarget = await tabOp(api.tabs.get(action.tabId), 'tabs.get');
+            var panelHref = api.runtime && api.runtime.getURL ? api.runtime.getURL('panel.html') : '';
+            if (!switchTarget || !Logic.isWebTab(switchTarget) || Logic.isRestrictedTabUrl(switchTarget.url) ||
+                (panelHref && switchTarget.url && switchTarget.url.indexOf(panelHref) === 0)) {
+              history.push({ summary: summary + ' → সীমাবদ্ধ ট্যাব' });
+              notice = 'ওই ট্যাবে কাজ করা যাবে না। অন্য tabId বা new_tab ব্যবহার করো।';
+              continue;
+            }
+            if (Logic.siteModeFor(runSettings.siteModes, Logic.originOf(switchTarget.url)) === 'block') {
+              history.push({ summary: summary + ' → Block করা সাইট' });
+              notice = 'ওই ট্যাবের সাইট Block করা আছে। অন্য ট্যাবে যাও।';
+              continue;
+            }
+            await tabOp(api.tabs.update(action.tabId, { active: true }), 'tabs.update');
+            state.pinnedTabId = action.tabId;
+            tab = switchTarget;
+            await sleepInterruptible(500, deadline);
+            if (stopped()) return;
+            result = { ok: true, change: 'navigated', url: switchTarget.url };
+          } catch (swErr) {
+            history.push({ summary: summary + ' → ট্যাব বদল ব্যর্থ' });
+            notice = 'ওই ট্যাব পাওয়া যায়নি। খোলা ট্যাব তালিকা দেখে আবার চেষ্টা করো।';
+            continue;
+          }
+        } else if (action.a === 'close_tab') {
+          try {
+            var panelSelfUrl = api.runtime && api.runtime.getURL ? api.runtime.getURL('panel.html') : '';
+            var closeTarget = await tabOp(api.tabs.get(action.tabId), 'tabs.get').catch(function () { return null; });
+            if (!closeTarget || (panelSelfUrl && closeTarget.url && closeTarget.url.indexOf(panelSelfUrl) === 0)) {
+              history.push({ summary: summary + ' → প্যানেল/অজানা ট্যাব বন্ধ আটকানো' });
+              notice = 'প্যানেল ট্যাব বা অজানা ট্যাব বন্ধ করা যাবে না।';
+              continue;
+            }
+            await tabOp(api.tabs.remove(action.tabId), 'tabs.remove');
+            agentCreatedTabIds.delete(action.tabId);
+            if (state.pinnedTabId === action.tabId) {
+              var remainTabs = await tabOp(api.tabs.query({}), 'tabs.query').catch(function () { return []; });
+              var fallbackWeb = (remainTabs || []).find(function (t) {
+                return t && t.id !== action.tabId && Logic.isWebTab(t) &&
+                  !Logic.isRestrictedTabUrl(t.url) &&
+                  !(panelSelfUrl && t.url && t.url.indexOf(panelSelfUrl) === 0);
+              });
+              if (fallbackWeb) {
+                state.pinnedTabId = fallbackWeb.id;
+                tab = fallbackWeb;
+                await tabOp(api.tabs.update(fallbackWeb.id, { active: true }), 'tabs.update').catch(function () {});
+              } else {
+                log('শেষ কাজের ট্যাব বন্ধ হয়েছে — কোনো ওয়েব ট্যাব খোলা নেই।', 'done');
+                runOutcome = 'done';
+                return;
+              }
+            }
+            result = { ok: true, change: 'changed' };
+          } catch (clErr) {
+            history.push({ summary: summary + ' → ট্যাব বন্ধ ব্যর্থ' });
+            notice = 'ট্যাব বন্ধ করা যায়নি।';
+            continue;
+          }
+        } else if (action.a === 'fetch_page') {
+          var fetched = await fetchPublicPageSafe(action.url, deadline);
+          if (stopped()) return;
+          if (!fetched.ok) {
+            history.push({ summary: summary + ' → ব্যর্থ (' + fetched.error + ')' });
+            notice = 'ব্যাকগ্রাউন্ড fetch ব্যর্থ (' + fetched.error + ')। দরকার হলে new_tab বা navigate ব্যবহার করো।';
+            result = { ok: false, change: 'no_change' };
+          } else {
+            researchNotes = Logic.appendResearchNote(researchNotes, {
+              url: fetched.url,
+              title: fetched.title,
+              summary: fetched.text.slice(0, 300)
+            });
+            var linkHint = (fetched.links || []).slice(0, 5).map(function (lnk) {
+              return lnk.label + ' (' + lnk.url + ')';
+            }).join(' | ');
+            notice = 'fetch_page ফলাফল [' + fetched.url + ']' +
+              (fetched.title ? ' — ' + fetched.title : '') + ':\n' +
+              fetched.text.slice(0, 420) +
+              (linkHint ? '\nলিংক: ' + linkHint : '');
+            history.push({ summary: summary + ' → পড়া হয়েছে (' + fetched.text.length + ' অক্ষর)' });
+            result = { ok: true, change: 'changed', url: fetched.url };
+          }
         } else {
           result = await sendToTab(tab.id, {
             type: 'execute', action: action, snapshotId: snapshot.snapshotId,
@@ -6853,6 +7077,13 @@ if (typeof globalThis !== 'undefined') {
           sendToTab(tab.id, { type: 'set-show-badges', enabled: state.showBadges }).catch(function () {});
         }
       }).catch(function () {});
+    });
+  }
+  var fastResearchEl = $('fastResearch');
+  if (fastResearchEl) {
+    fastResearchEl.addEventListener('change', function () {
+      state.fastResearch = !!fastResearchEl.checked;
+      storageSet({ fastResearch: state.fastResearch }).catch(function () {});
     });
   }
   if (typeof document !== 'undefined' && document.addEventListener) {
