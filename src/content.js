@@ -447,7 +447,7 @@
     if (tag === 'input' || tag === 'textarea') return '';
     return (el.innerText || el.textContent || '').trim();
   }
-  function ownLabelOf(el) {
+  function ownLabelPartsOf(el) {
     var parts = [];
     var own = ownTextOf(el);
     if (own) parts.push(own);
@@ -460,10 +460,18 @@
         if (n && (n.innerText || n.textContent)) parts.push(n.innerText || n.textContent);
       });
     }
-    if (!parts.length && el.placeholder) parts.push(el.placeholder);
-    if (!parts.length && el.title) parts.push(el.title);
-    if (!parts.length && el.alt) parts.push(el.alt);
-    return parts.join(' ');
+    /* Placeholder/title/alt ALWAYS append beside own text/aria,
+     * never only as a fallback: a "Go" button titled "Pay now", an
+     * image alt "Delete" or a placeholder "Verification code"
+     * must reach classification however innocent the visible
+     * label is. Same for a labelled control (ownLabelOf below). */
+    [el.placeholder, el.title, el.alt].forEach(function (extra) {
+      if (extra && parts.indexOf(extra) === -1) parts.push(extra);
+    });
+    return parts;
+  }
+  function ownLabelOf(el) {
+    return ownLabelPartsOf(el).join(' ');
   }
 
   function roleOf(el) {
@@ -515,6 +523,8 @@
         ? (defaultSubmit.getAttribute('formaction') || '') : '',
       defaultSubmitHasFormAction: !!(defaultSubmit && defaultSubmit.hasAttribute &&
         defaultSubmit.hasAttribute('formaction')),
+      defaultSubmitFormMethodAttr: defaultSubmit && defaultSubmit.getAttribute
+        ? (defaultSubmit.getAttribute('formmethod') || '') : '',
       defaultSubmitDisabled: !!(defaultSubmit && defaultSubmit.disabled),
       target: form.getAttribute ? (form.getAttribute('target') || '') : '',
       method: (form.getAttribute ? (form.getAttribute('method') || '') : '').toLowerCase()
@@ -530,9 +540,14 @@
      * stay untruncated for secret + consequential classification. */
     var fullLabel = labelOf(el);
     var ownText = ownTextOf(el);
-    if (ownText && fullLabel.indexOf(ownText) === -1) {
-      fullLabel = (fullLabel ? fullLabel + ' ' : '') + ownText;
-    }
+    /* Append every own part (text/value/aria/labelledby plus
+     * placeholder/title/alt) the labelling text does not already
+     * carry, so labelFull classifies on all of them. */
+    ownLabelPartsOf(el).forEach(function (part) {
+      if (part && fullLabel.indexOf(part) === -1) {
+        fullLabel = (fullLabel ? fullLabel + ' ' : '') + part;
+      }
+    });
     var formContext = formContextOf(el);
     var info = {
       ref: ref,
@@ -543,6 +558,8 @@
       labelFull: Logic.cleanText(fullLabel, 10000), /* classification: untruncated, cap high */
       ariaLabel: el.getAttribute ? (el.getAttribute('aria-label') || '') : '',
       placeholder: el.placeholder || '',
+      title: el.title || '',
+      alt: el.alt || '',
       id: el.id || '',
       name: el.name || '',
       /* className is a classification signal (robot-check,
@@ -585,6 +602,7 @@
         info.labelledControl = {
           tag: control.tagName.toLowerCase(),
           type: (control.type || '').toLowerCase(),
+          role: roleOf(control),
           id: control.id || '',
           name: control.name || '',
           className: typeof control.className === 'string' ? control.className : '',
@@ -600,6 +618,8 @@
           inputMode: control.getAttribute ? (control.getAttribute('inputmode') || '') : '',
           ariaLabel: control.getAttribute ? (control.getAttribute('aria-label') || '') : '',
           placeholder: control.placeholder || '',
+          title: control.title || '',
+          alt: control.alt || '',
           autocomplete: control.getAttribute ? (control.getAttribute('autocomplete') || '') : '',
           formActionAttr: control.getAttribute ? (control.getAttribute('formaction') || '') : '',
           hasFormActionAttr: !!(control.hasAttribute && control.hasAttribute('formaction')),
@@ -608,6 +628,7 @@
           /* The labelled control's formtarget (else its form's
            * target) decides which window a label click opens. */
           formTargetAttr: control.getAttribute ? (control.getAttribute('formtarget') || '') : '',
+          formMethodAttr: control.getAttribute ? (control.getAttribute('formmethod') || '') : '',
           targetAttr: control.getAttribute ? (control.getAttribute('target') || '') : '',
           formTarget: control.form && control.form.getAttribute
             ? (control.form.getAttribute('target') || '') : ''
@@ -748,13 +769,29 @@
       '[id*="verifyhuman" i], [name*="verifyhuman" i], [class*="verifyhuman" i],' +
       '[id*="humanverify" i], [name*="humanverify" i], [class*="humanverify" i],' +
       '[id*="verify-human" i], [name*="verify-human" i], [class*="verify-human" i],' +
-      '[id*="human-verify" i], [name*="human-verify" i], [class*="human-verify" i]');
+      '[id*="human-verify" i], [name*="human-verify" i], [class*="human-verify" i],' +
+      '[id*="humancheck" i], [name*="humancheck" i], [class*="humancheck" i],' +
+      '[id*="human-check" i], [name*="human-check" i], [class*="human-check" i],' +
+      '[id*="human_check" i], [name*="human_check" i], [class*="human_check" i],' +
+      '[id*="checkhuman" i], [name*="checkhuman" i], [class*="checkhuman" i],' +
+      '[id*="check-human" i], [name*="check-human" i], [class*="check-human" i],' +
+      '[id*="check_human" i], [name*="check_human" i], [class*="check_human" i],' +
+      '[id*="botcheck" i], [name*="botcheck" i], [class*="botcheck" i],' +
+      '[id*="bot-check" i], [name*="bot-check" i], [class*="bot-check" i],' +
+      '[id*="bot_check" i], [name*="bot_check" i], [class*="bot_check" i],' +
+      '[id*="notabot" i], [name*="notabot" i], [class*="notabot" i],' +
+      '[id*="not-a-bot" i], [name*="not-a-bot" i], [class*="not-a-bot" i],' +
+      '[id*="not_a_bot" i], [name*="not_a_bot" i], [class*="not_a_bot" i],' +
+      '[id*="ishuman" i], [name*="ishuman" i], [class*="ishuman" i],' +
+      '[id*="is-human" i], [name*="is-human" i], [class*="is-human" i],' +
+      '[id*="is_human" i], [name*="is_human" i], [class*="is_human" i]');
     var captchaTruncated = allCaptcha.length > 10;
     var captchaElements = Array.prototype.slice.call(allCaptcha)
     .slice(0, 10).filter(function (n) { return !isOverlayNode(n); }).map(function (n) {
       return {
         tag: n.tagName.toLowerCase(), className: String(n.className || ''),
         id: n.id || '', name: n.name || '', title: n.title || '',
+        alt: n.alt || '', placeholder: n.placeholder || '',
         ariaLabel: n.getAttribute ? (n.getAttribute('aria-label') || '') : '',
         /* Boolean only — the sitekey value itself is never sent. */
         dataSitekey: !!(n.getAttribute && n.getAttribute('data-sitekey'))

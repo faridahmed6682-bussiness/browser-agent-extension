@@ -32,6 +32,21 @@ asset names always agree).
   per-step timing receipt with p50/p95.
 
 ### Fixed
+- Stated secrets redact with `=>`, `:>`, `:->`, `::`, `:=` and bare
+  `->` / `>` punctuation (English and Bengali), for cvv/cvc/totp/2fa,
+  auth/security/backup/secret code, one-time dash forms, "ওটিপি:" and
+  "গোপন নম্বর:". Spaced split codes ("48 - 39", "48 ; 39", "48 — 39")
+  redact in a secret context only. "Enter your code" / "Confirm
+  (your) code" / bare aria "Verification" fields are secret (coupon
+  codes are not). CAPTCHA `checkHuman`/`check-human`/`botCheck`/
+  `bot-check`/"Bot check"/`notABot`/`not-a-bot` pause, with matching
+  content selectors. Title/alt/placeholder always append to own and
+  labelled-control labels (title/alt fields captured). A type=button
+  inert `formaction` no longer clears a payment form; role=button in
+  an OTP form confirms as auth. `?action=` camelCase values
+  (removeItem, confirmPayment, checkoutNow, buyItem, doPay) gate
+  click/navigate. Fingerprints carry own form label/method,
+  `formMethodAttr`, and labelled form method/`formMethodAttr`.
 - Labelled controls capture the control's own text/value/aria
   untruncated (`labelFull`) plus its form/context, so an innocent
   label into an OTP/payment form is gated. Stated secrets with a
