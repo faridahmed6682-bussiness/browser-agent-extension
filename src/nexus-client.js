@@ -12,6 +12,9 @@
   }
   function isPlausiblePairingCode(raw) {
     var c = normalizePairingCode(raw);
+    /* Site shows a 6-digit pairing code; the long form is the
+     * per-install server token. Both redeem at /api/auth/pair. */
+    if (/^\d{6}$/.test(c)) return true;
     return c.length >= 16 && c.length <= 256 && /^[A-Za-z0-9._~+/=]+$/.test(c);
   }
   function authHeaders(token) {
@@ -26,7 +29,7 @@
     try {
       res = await fetchFn(SERVER_ORIGIN + '/api/auth/pair', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: code }),
+        body: JSON.stringify(/^\d{6}$/.test(code) ? { code: code } : { token: code }),
         credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
         signal: signal
       });
@@ -35,16 +38,27 @@
     if (!res.ok) return { ok: false, error: 'http-' + res.status };
     var data = await res.json().catch(function () { return null; });
     if (!data || data.success !== true) return { ok: false, error: 'bad-response' };
+    /* Server issues ext_<pairingId> for extensions: presenting the
+     * raw code/id as Bearer would collide with Firebase ID-token
+     * parsing on free-lane/coding routes. Store only ext_ form. */
+    var extToken = typeof data.extensionToken === 'string'
+      && /^ext_[0-9a-f]{32}$/.test(data.extensionToken) ? data.extensionToken : '';
+    var token = extToken || (/^\d{6}$/.test(code) ? '' : code);
+    if (!token) return { ok: false, error: 'bad-response' };
     var check;
     try {
-      check = await fetchFn(SERVER_ORIGIN + '/api/models/chain', {
-        method: 'GET', headers: authHeaders(code),
+      check = await fetchFn(SERVER_ORIGIN + (extToken ? '/api/auth/me' : '/api/models/chain'), {
+        method: 'GET', headers: authHeaders(token),
         credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
         signal: signal
       });
     } catch (e) { return { ok: false, error: 'network' }; }
     if (!check.ok) return { ok: false, error: 'verify-' + check.status };
-    return { ok: true, token: code };
+    if (extToken) {
+      var me = await check.json().catch(function () { return null; });
+      if (!me || !me.pairingId || !me.registered || me.revoked) return { ok: false, error: 'verify-me' };
+    }
+    return { ok: true, token: token };
   }
 
   /* Incremental SSE parser: feed text chunks, get parsed events.

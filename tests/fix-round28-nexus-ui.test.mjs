@@ -24,6 +24,24 @@ test('pairing: fixed origin, code normalized, verified before ok', async () => {
   assert.equal(bad.ok, false);
 });
 
+test('pairing: 6-digit code redeems to ext_ token, verified via /api/auth/me', async () => {
+  const calls = [];
+  const pairingId = 'a'.repeat(32);
+  const fetchFn = async (url, opts) => {
+    calls.push({ url, opts });
+    if (url.endsWith('/api/auth/pair')) {
+      return { ok: true, status: 200, json: async () => ({ success: true, pairingId, extensionToken: 'ext_' + pairingId, isOwner: false }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ pairingId, isOwner: false, registered: true, revoked: false }) };
+  };
+  const res = await Nexus.pairWithServer(fetchFn, '123 456');
+  assert.equal(res.ok, true);
+  assert.equal(res.token, 'ext_' + pairingId);
+  assert.deepEqual(JSON.parse(calls[0].opts.body), { code: '123456' });
+  assert.equal(calls[1].url, Nexus.SERVER_ORIGIN + '/api/auth/me');
+  assert.equal(calls[1].opts.headers.Authorization, 'Bearer ext_' + pairingId);
+});
+
 test('SSE parser: split chunks, CRLF, bad frame, done text', async () => {
   const events = [];
   const p = Nexus.createSseParser((e) => events.push(e));
