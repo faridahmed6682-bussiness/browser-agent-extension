@@ -2512,7 +2512,7 @@ var Logic = (function () {
 
   function parseAction(raw) {
     var text = String(raw == null ? '' : raw);
-    text = text.replace(/<think>[\s\S]*?<\/think>/gi, ' ');
+    text = text.replace(/<(?:think|thought)>[\s\S]*?<\/(?:think|thought)>/gi, ' ');
     text = text.replace(/```(?:json)?/gi, ' ');
     var json = firstBalancedJson(text);
     if (!json) return { ok: false, error: 'no-json' };
@@ -2570,8 +2570,11 @@ var Logic = (function () {
    * equality (phone/card-style reformatting). A truncated,
    * filtered or reverted value is a failure, never a success. */
   function verifyTypedValue(expected, actual) {
-    var e = String(expected == null ? '' : expected);
-    var a = String(actual == null ? '' : actual);
+    var normalize = function (v) {
+      return String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+    };
+    var e = normalize(expected);
+    var a = normalize(actual);
     if (a === e) return true;
     if (a.trim() === e.trim()) return true;
     var digits = function (v) {
@@ -4713,7 +4716,8 @@ var Logic = (function () {
     if (opts.beforeSig && opts.afterSig && opts.beforeSig !== opts.afterSig) {
       return { verified: true, reason: 'dom-changed' };
     }
-    if (change === 'navigated' || change === 'dom_changed' || change === 'value_changed' || change === 'scrolled') {
+    if (change === 'navigated' || change === 'changed' || change === 'dom_changed' ||
+        change === 'value_set' || change === 'value_changed' || change === 'scrolled') {
       return { verified: true, reason: change };
     }
     return { verified: false, reason: 'no-observable-change' };

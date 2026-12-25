@@ -128,7 +128,8 @@
 
   var mini = {
     host: null, root: null, box: null, bubble: null, panel: null,
-    step: null, micBtn: null, guard: null, visible: false,
+    step: null, micBtn: null, actionRow: null, actionMode: 'none',
+    actionMeta: null, guard: null, visible: false,
     userHidden: false, pos: null, drag: null, suppressClick: false,
     recognition: null, listening: false
   };
@@ -355,9 +356,13 @@
     'content-visibility': 'visible', contain: 'none'
   };
   function assertOverlayStyle(host) {
+    if (!host || !host.style || typeof host.style.setProperty !== 'function') return;
+    var hasGetVal = typeof host.style.getPropertyValue === 'function';
+    var hasGetPrio = typeof host.style.getPropertyPriority === 'function';
     Object.keys(OVERLAY_STYLE).forEach(function (prop) {
-      if (host.style.getPropertyValue(prop) !== OVERLAY_STYLE[prop] ||
-          host.style.getPropertyPriority(prop) !== 'important') {
+      var curVal = hasGetVal ? host.style.getPropertyValue(prop) : '';
+      var curPrio = hasGetPrio ? host.style.getPropertyPriority(prop) : '';
+      if (curVal !== OVERLAY_STYLE[prop] || curPrio !== 'important') {
         host.style.setProperty(prop, OVERLAY_STYLE[prop], 'important');
       }
     });
@@ -458,7 +463,12 @@
     cursor.el.dataset.state = cursor.state;
     cursor.label.textContent = Logic.cursorLabel(cursor.state);
     var wrap = cursor.root.querySelector('.wrap');
-    wrap.classList.toggle('on', cursor.state !== 'hidden');
+    if (wrap && wrap.classList) {
+      var on = cursor.state !== 'hidden';
+      if (typeof wrap.classList.toggle === 'function') wrap.classList.toggle('on', on);
+      else if (on && typeof wrap.classList.add === 'function') wrap.classList.add('on');
+      else if (!on && typeof wrap.classList.remove === 'function') wrap.classList.remove('on');
+    }
     if (cursor.state === 'hidden') {
       cursor.ring.classList.remove('on');
       clearTimeout(cursor.watchdog);
@@ -574,22 +584,89 @@
     });
   }
 
+  function toggleClass(el, cls, on) {
+    if (!el || !el.classList) return;
+    if (typeof el.classList.toggle === 'function') el.classList.toggle(cls, !!on);
+    else if (on && typeof el.classList.add === 'function') el.classList.add(cls);
+    else if (!on && typeof el.classList.remove === 'function') el.classList.remove(cls);
+  }
   function setMiniCollapsed(collapsed) {
     if (!mini.box) return;
-    mini.box.classList.toggle('collapsed', !!collapsed);
+    toggleClass(mini.box, 'collapsed', !!collapsed);
     clampMini();
     reportMiniState();
   }
 
+  function setMiniAction(mode, meta) {
+    mini.actionMode = mode || 'none';
+    mini.actionMeta = meta || null;
+    if (!mini.actionRow || !mini.bubble) return;
+    mini.actionRow.textContent = '';
+    var m = mini.actionMode;
+    var hasAlert = (m === 'pause' || m === 'confirm' || m === 'stopped');
+    toggleClass(mini.bubble, 'alert', hasAlert);
+    if (!hasAlert) {
+      mini.actionRow.hidden = true;
+      if (mini.panel) mini.panel.classList.remove('has-action');
+      return;
+    }
+    mini.actionRow.hidden = false;
+    if (mini.panel) mini.panel.classList.add('has-action');
+    var makeBtn = function (label, cls, ariaLabel, onClick) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = cls;
+      b.textContent = label;
+      b.setAttribute('aria-label', ariaLabel);
+      b.addEventListener('click', onClick);
+      mini.actionRow.appendChild(b);
+      return b;
+    };
+    if (m === 'pause') {
+      makeBtn('▶ আবার শুরু', 'resume-btn', 'এই পেজ থেকেই কাজ আবার শুরু করুন', function () {
+        setMiniAction('none', null);
+        setMiniStepText('আবার শুরু হচ্ছে…');
+        sendMini('mini-resume');
+      });
+    } else if (m === 'stopped') {
+      makeBtn('▶ চালিয়ে যান', 'resume-btn', 'যেখান থেকে থেমেছিল সেখান থেকে আবার চালান', function () {
+        setMiniAction('none', null);
+        setMiniStepText('আবার চালু হচ্ছে…');
+        sendMini('mini-resume-last');
+      });
+    } else if (m === 'confirm') {
+      var cardId = meta && meta.cardId != null ? meta.cardId : null;
+      makeBtn('✓ হ্যাঁ', 'confirm-yes', 'এই কাজটি করার অনুমতি দিন', function () {
+        setMiniAction('none', null);
+        setMiniStepText('অনুমতি দেওয়া হলো — কাজ চলছে…');
+        sendMini('mini-confirm', null, { decision: true, cardId: cardId });
+      });
+      if (meta && meta.allowSessionApprove && meta.tier === 'yellow') {
+        makeBtn('মনে রাখো', 'confirm-session', 'এই কাজের জন্য অনুমতি মনে রাখুন', function () {
+          setMiniAction('none', null);
+          setMiniStepText('এই কাজের জন্য মনে রাখা হলো — কাজ চলছে…');
+          sendMini('mini-confirm', null, { decision: 'session', cardId: cardId });
+        });
+      }
+      makeBtn('✕ না', 'confirm-no', 'এই কাজটি করবেন না', function () {
+        setMiniAction('none', null);
+        setMiniStepText('বাতিল করা হলো…');
+        sendMini('mini-confirm', null, { decision: false, cardId: cardId });
+      });
+    }
+    clampMini();
+  }
+
   /* collapsed: true = bubble, false = expanded panel, omitted =
    * keep whatever state the overlay is already in. */
-  function showMini(text, collapsed) {
+  function showMini(text, collapsed, mode, actionMeta) {
     ensureMini();
     mini.visible = true;
     mini.userHidden = false;
     mini.box.classList.remove('off');
     if (typeof collapsed === 'boolean') setMiniCollapsed(collapsed);
     if (text != null) setMiniStepText(text);
+    if (typeof mode === 'string') setMiniAction(mode, actionMeta);
     clampMini();
     reportMiniState();
   }
@@ -747,7 +824,8 @@
       '.bubble{display:none;pointer-events:auto;width:52px;height:52px;' +
       'border-radius:50%;border:1px solid #1e6eff;background:#1e6eff;' +
       'color:#fff;font-size:22px;cursor:grab;touch-action:none;' +
-      'box-shadow:0 4px 14px rgba(0,0,0,.3)}' +
+      'box-shadow:0 4px 14px rgba(0,0,0,.3);position:relative}' +
+      '.bubble.alert{background:#188038;border-color:#fff;box-shadow:0 0 0 4px rgba(24,128,56,.35),0 4px 14px rgba(0,0,0,.3)}' +
       '.mini.collapsed .bubble{display:block}' +
       '.head{display:flex;align-items:center;gap:4px;cursor:grab;' +
       'touch-action:none}' +
@@ -757,6 +835,14 @@
       'border-radius:8px}' +
       '.step{margin:4px 0 8px;font-size:13px;line-height:1.45;' +
       'overflow-wrap:anywhere;max-height:74px;overflow:auto}' +
+      '.action-row{display:flex;gap:6px;margin-bottom:6px}' +
+      '.action-row[hidden]{display:none}' +
+      '.action-row button{pointer-events:auto;flex:1;min-height:40px;' +
+      'border-radius:9px;border:0;font-size:13px;font-weight:700;padding:6px 4px;cursor:pointer}' +
+      '.action-row .resume-btn,.action-row .confirm-yes{background:#188038;color:#fff}' +
+      '.action-row .confirm-session{background:#1e6eff;color:#fff;font-size:12px}' +
+      '.action-row .confirm-no{background:#b3261e;color:#fff}' +
+      '.panel.has-action{border-color:#188038;border-width:2px}' +
       '.row{display:flex;gap:6px}' +
       '.row button{pointer-events:auto;flex:1;min-height:40px;' +
       'border-radius:9px;border:1px solid #888;background:transparent;' +
@@ -778,6 +864,7 @@
       '<button class="icon collapse" type="button" aria-label="ছোট করুন">–</button>' +
       '<button class="icon hide" type="button" aria-label="লুকান">×</button></div>' +
       '<p class="step" role="status" aria-live="polite">প্রস্তুত</p>' +
+      '<div class="action-row" hidden></div>' +
       '<div class="row">' +
       '<button class="stop" type="button" aria-label="কাজ বন্ধ করুন">বন্ধ</button>' +
       '<button class="mic" type="button" aria-label="ভয়েসে বলুন">🎤 বলুন</button>' +
@@ -790,6 +877,7 @@
     mini.bubble = root.querySelector('.bubble');
     mini.panel = root.querySelector('.panel');
     mini.step = root.querySelector('.step');
+    mini.actionRow = root.querySelector('.action-row');
     mini.micBtn = root.querySelector('.mic');
     guardMini();
     makeMiniDraggable(mini.bubble);
@@ -938,10 +1026,10 @@
         if (start === null) start = now;
         var t = Math.min(1, (now - start) / duration);
         placeCursor(Logic.interpolatePoint(from, to, t));
-        if (t < 1) requestAnimationFrame(frame);
+        if (t < 1) requestFrame(frame);
         else done(true);
       };
-      requestAnimationFrame(frame);
+      requestFrame(frame);
     });
   }
 
@@ -1107,6 +1195,14 @@
     };
   }
 
+  function requestFrame(cb) {
+    var fn = (typeof requestAnimationFrame === 'function' && requestAnimationFrame) ||
+      (window && typeof window.requestAnimationFrame === 'function' &&
+        function (f) { return window.requestAnimationFrame(f); });
+    if (fn) return fn(cb);
+    return setTimeout(function () { cb(Date.now()); }, 16);
+  }
+
   /* Wait until scrolling (window or nested scroller) stops moving the
    * element, bounded so a busy page cannot stall the agent. */
   function waitScrollSettle(el) {
@@ -1120,9 +1216,9 @@
         else stable = 0;
         lastTop = top;
         if (stable >= 2 || Date.now() > deadline) resolve();
-        else requestAnimationFrame(check);
+        else requestFrame(check);
       };
-      requestAnimationFrame(check);
+      requestFrame(check);
     });
   }
 
@@ -2135,6 +2231,56 @@
     return Logic.hashString(t.length + '|' + t.slice(0, 2000) + '|' +
       t.slice(mid, mid + 2000) + '|' + t.slice(-2000));
   }
+  function findScrollableContainer() {
+    var best = null;
+    var bestScore = 0;
+    var roots = [];
+    try {
+      var dialogs = findDialogs();
+      if (dialogs && dialogs.length) {
+        for (var di = dialogs.length - 1; di >= 0; di--) {
+          if (isVisible(dialogs[di])) roots.push(dialogs[di]);
+        }
+      }
+    } catch (e) {}
+    if (document.body) roots.push(document.body);
+    if (state.openRoots && state.openRoots.length) {
+      for (var ri = 0; ri < state.openRoots.length && ri < 20; ri++) {
+        roots.push(state.openRoots[ri]);
+      }
+    }
+    var seen = new Set();
+    for (var rIdx = 0; rIdx < roots.length; rIdx++) {
+      var root = roots[rIdx];
+      if (!root || typeof root.querySelectorAll !== 'function') continue;
+      var nodes;
+      try { nodes = root.querySelectorAll('*'); } catch (e) { continue; }
+      for (var i = 0; i < nodes.length && i < 1200; i++) {
+        var el = nodes[i];
+        if (!el || seen.has(el) || isOverlayNode(el)) continue;
+        seen.add(el);
+        var sh = Number(el.scrollHeight) || 0;
+        var ch = Number(el.clientHeight) || 0;
+        if (sh <= ch + 20 || ch < 80) continue;
+        var view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+        var st = null;
+        try { st = view.getComputedStyle(el); } catch (e) { continue; }
+        var oy = st ? String(st.overflowY || st.overflow || '') : '';
+        if (!/(auto|scroll|overlay)/i.test(oy)) continue;
+        var rect = null;
+        try { rect = el.getBoundingClientRect(); } catch (e) { continue; }
+        if (!rect || rect.width < 120 || rect.height < 80) continue;
+        var score = rect.width * rect.height + (sh - ch) * 0.1;
+        if (score > bestScore) {
+          bestScore = score;
+          best = el;
+        }
+      }
+      if (best && rIdx === 0 && roots[0] !== document.body) break;
+    }
+    return best;
+  }
+
   function pageState() {
     var text = document.body ? (document.body.innerText || '') : '';
     var html = document.documentElement ? document.documentElement.innerHTML : '';
@@ -2156,9 +2302,11 @@
       }
       if (extraHtml.length) html += '\n<!--openRoots-->\n' + extraHtml.join('|');
     }
+    var scroller = findScrollableContainer();
+    var totalScrollY = (Number(window.scrollY) || 0) + (scroller ? (Number(scroller.scrollTop) || 0) : 0);
     return {
       url: location.href,
-      scrollY: window.scrollY,
+      scrollY: totalScrollY,
       textHash: sampledHash(text),
       domHash: sampledHash(html)
     };
@@ -2298,10 +2446,27 @@
     var native = /^(a|button|input|select|summary|label)$/.test(tag);
     if (native && typeof el.click === 'function') { el.click(); return; }
     var r = el.getBoundingClientRect();
-    var opts = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+    var cx = r.left + r.width / 2;
+    var cy = r.top + r.height / 2;
     ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (name) {
-      var Ev = name.indexOf('pointer') === 0 && typeof view.PointerEvent !== 'undefined'
+      var isPtr = name.indexOf('pointer') === 0;
+      var Ev = isPtr && typeof view.PointerEvent !== 'undefined'
         ? view.PointerEvent : (view.MouseEvent || MouseEvent);
+      var opts = {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: view,
+        button: 0,
+        buttons: (name === 'pointerdown' || name === 'mousedown') ? 1 : 0,
+        clientX: cx,
+        clientY: cy
+      };
+      if (isPtr) {
+        opts.pointerId = 1;
+        opts.pointerType = 'mouse';
+        opts.isPrimary = true;
+      }
       el.dispatchEvent(new Ev(name, opts));
     });
   }
@@ -2363,14 +2528,35 @@
     if (el.isContentEditable) {
       var ok = false;
       try {
+        var sel = typeof view.getSelection === 'function' ? view.getSelection() : null;
+        if (sel && typeof doc.createRange === 'function') {
+          var range = doc.createRange();
+          range.selectNodeContents(el);
+          if (typeof sel.removeAllRanges === 'function') sel.removeAllRanges();
+          if (typeof sel.addRange === 'function') sel.addRange(range);
+        }
+      } catch (e) {}
+      try {
         if (typeof doc.execCommand === 'function') {
           doc.execCommand('selectAll', false, null);
           ok = !!doc.execCommand('insertText', false, text);
         }
       } catch (e) { ok = false; }
       if (!ok) {
-        el.textContent = text;
-        el.dispatchEvent(new InputEv('input', { bubbles: true, data: text }));
+        var beforeOk = true;
+        try {
+          beforeOk = el.dispatchEvent(new InputEv('beforeinput', {
+            bubbles: true, cancelable: true, composed: true,
+            inputType: 'insertText', data: text
+          }));
+        } catch (e) { beforeOk = true; }
+        if (beforeOk !== false) {
+          el.textContent = text;
+        }
+        el.dispatchEvent(new InputEv('input', {
+          bubbles: true, composed: true, inputType: 'insertText', data: text
+        }));
+        el.dispatchEvent(new Ev('change', { bubbles: true, composed: true }));
       }
     } else if (el.tagName.toLowerCase() === 'select') {
       var matched = false;
@@ -2381,16 +2567,18 @@
         }
       }
       if (!matched) return false;
-      el.dispatchEvent(new Ev('input', { bubbles: true }));
-      el.dispatchEvent(new Ev('change', { bubbles: true }));
+      el.dispatchEvent(new Ev('input', { bubbles: true, composed: true }));
+      el.dispatchEvent(new Ev('change', { bubbles: true, composed: true }));
     } else {
       var proto = el.tagName.toLowerCase() === 'textarea'
         ? (view.HTMLTextAreaElement || HTMLTextAreaElement).prototype
         : (view.HTMLInputElement || HTMLInputElement).prototype;
       var setter = Object.getOwnPropertyDescriptor(proto, 'value');
       if (setter && setter.set) setter.set.call(el, text); else el.value = text;
-      el.dispatchEvent(new InputEv('input', { bubbles: true, data: text }));
-      el.dispatchEvent(new Ev('change', { bubbles: true }));
+      el.dispatchEvent(new InputEv('input', {
+        bubbles: true, composed: true, inputType: 'insertText', data: text
+      }));
+      el.dispatchEvent(new Ev('change', { bubbles: true, composed: true }));
     }
     /* Wait/recheck: two checkpoints (~90ms, ~240ms) so a value
      * applied asynchronously gets its chance and a value
@@ -2435,7 +2623,7 @@
       } else {
         ['keydown', 'keypress', 'keyup'].forEach(function (name) {
           el.dispatchEvent(new KeyEv(name, {
-            bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13
+            bubbles: true, cancelable: true, composed: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13
           }));
         });
       }
@@ -2470,11 +2658,28 @@
         } else {
           ensureOverlay();
           setCursorState('wait');
-          window.scrollBy({
-            top: (action.dir === 'up' ? -1 : 1) * Math.round(window.innerHeight * 0.8),
-            behavior: Logic.scrollBehavior(reducedMotion())
-          });
+          var beforeWinY = Number(window.scrollY) || 0;
+          var scrollDelta = (action.dir === 'up' ? -1 : 1) * Math.round((window.innerHeight || 800) * 0.8);
+          var behavior = Logic.scrollBehavior(reducedMotion());
+          try {
+            window.scrollBy({ top: scrollDelta, behavior: behavior });
+          } catch (e) {}
           await waitScrollSettle(null);
+          if (Math.abs((Number(window.scrollY) || 0) - beforeWinY) <= 2) {
+            var scroller = findScrollableContainer();
+            if (scroller) {
+              try {
+                if (typeof scroller.scrollBy === 'function') {
+                  scroller.scrollBy({ top: scrollDelta, behavior: behavior });
+                } else {
+                  scroller.scrollTop = (Number(scroller.scrollTop) || 0) + scrollDelta;
+                }
+              } catch (e) {
+                scroller.scrollTop = (Number(scroller.scrollTop) || 0) + scrollDelta;
+              }
+              await waitScrollSettle(null);
+            }
+          }
         }
         await settle();
         scheduleCursorHide();
@@ -2600,13 +2805,28 @@
       /* Restore the panel-remembered collapse/expand state
        * (default expanded for a first show). */
       showMini(typeof msg.text === 'string' ? msg.text : null,
-        typeof msg.collapsed === 'boolean' ? msg.collapsed : false);
+        typeof msg.collapsed === 'boolean' ? msg.collapsed : false,
+        typeof msg.mode === 'string' ? msg.mode : undefined,
+        msg.actionMeta || null);
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg.type === 'mini-action') {
+      ensureMini();
+      if (typeof msg.text === 'string') setMiniStepText(msg.text);
+      if (!mini.userHidden) {
+        showMini(null, typeof msg.collapsed === 'boolean' ? msg.collapsed : false,
+          typeof msg.mode === 'string' ? msg.mode : 'none', msg.actionMeta || null);
+      } else {
+        setMiniAction(typeof msg.mode === 'string' ? msg.mode : 'none', msg.actionMeta || null);
+      }
       sendResponse({ ok: true });
       return;
     }
     if (msg.type === 'mini-step') {
       ensureMini();
       if (typeof msg.text === 'string') setMiniStepText(msg.text);
+      if (typeof msg.mode === 'string') setMiniAction(msg.mode, msg.actionMeta || null);
       /* Live steps keep the bubble/panel up, but never resurrect
        * one the user hid with × (mini-show clears that). The mic
        * stays available: collapsed bubble is one tap from it. */
@@ -2620,6 +2840,7 @@
       return;
     }
     if (msg.type === 'mini-hide') {
+      setMiniAction('none', null);
       hideMini(false);
       sendResponse({ ok: true });
       return;

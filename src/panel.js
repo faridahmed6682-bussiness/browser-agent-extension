@@ -1158,8 +1158,7 @@ var BrowserAgentPanelFix = (function () {
     if (kind === 'pause') {
       return { bringPanel: false, activateWork: true,
         returnToWork: true,
-        miniText: 'গোপন ধাপটা এই পেজেই নিজে করুন — শেষ হলে ' +
-          'মিনি বড় করে প্যানেলে "আবার শুরু" চাপুন, বা বলুন "আবার শুরু"' };
+        miniText: 'গোপন ধাপটা এই পেজেই নিজে করুন — শেষ হলে নিচের "আবার শুরু" চাপুন, বা বলুন "আবার শুরু"' };
     }
     return { bringPanel: true, activateWork: false,
       returnToWork: kind !== 'permission', miniText: '' };
@@ -1429,6 +1428,13 @@ if (typeof globalThis !== 'undefined') {
     wakeLock: null,
     activeCheckpoint: null,
     resumeCheckpointContext: null,
+    miniActionMode: 'none',
+    miniActionMeta: null,
+    activeCardId: 0,
+    activeCardKind: null,
+    lastStoppedGoal: '',
+    lastStoppedTabId: null,
+    preferredResumeTabId: null,
     workflows: [],
     lastCompletedWorkflow: null
   };
@@ -3495,6 +3501,9 @@ if (typeof globalThis !== 'undefined') {
         resolve(false);
         return;
       }
+      state.activeCardId += 1;
+      var thisCardId = state.activeCardId;
+      state.activeCardKind = kind;
       card.textContent = '';
       card.hidden = false;
       var timer = setTimeout(function () { done(false); }, cap);
@@ -3512,6 +3521,12 @@ if (typeof globalThis !== 'undefined') {
           }
         }
         if (state.cardResolve === done) state.cardResolve = null;
+        if (state.activeCardId === thisCardId) {
+          state.activeCardKind = null;
+          if (kind === 'pause' || kind === 'confirm') {
+            miniAction('none', null, null, state.miniCollapsed);
+          }
+        }
         /* Gate resolved: queued interrupts may apply at the next
          * step boundary (the loop checks before executing). */
         if (state.interrupt.phase === 'gate') {
@@ -3547,10 +3562,9 @@ if (typeof globalThis !== 'undefined') {
       else {
         activateWorkTab(state.pinnedTabId != null
           ? state.pinnedTabId : state.lastTabId);
-        miniStep(plan.miniText, false);
+        miniAction('pause', plan.miniText, null, false);
         log('গোপন ধাপের জন্য কাজের পেজটাই সামনে রাখা হলো — ' +
-          'প্যানেল সেটা ঢাকবে না। নিজে শেষ করে মিনি বড় করে ' +
-          '"আবার শুরু" চাপুন, বা বলুন "আবার শুরু"।', 'step');
+          'নিজে শেষ করে এই পেজের মিনি প্যানেলেই "আবার শুরু" চাপুন, বা বলুন "আবার শুরু"।', 'step');
       }
     });
   }
@@ -3605,6 +3619,11 @@ if (typeof globalThis !== 'undefined') {
       card.appendChild(p); card.appendChild(detail);
       if (destWarn) card.appendChild(destWarn);
       card.appendChild(row);
+      miniAction('confirm', 'অনুমতি দিন: "' + Logic.cleanText(opts.label || '', 60) + '"', {
+        cardId: state.activeCardId,
+        tier: opts.tier || 'yellow',
+        allowSessionApprove: opts.allowSessionApprove === true
+      }, false);
     }, 60000);
   }
 
@@ -3614,7 +3633,7 @@ if (typeof globalThis !== 'undefined') {
     var shown = showCard(function (card, done) {
       var p = document.createElement('p');
       p.textContent = 'এই ধাপটা আপনি নিজে করুন — পেজে পাসওয়ার্ড / যাচাইকরণ কোড / কার্ড / CAPTCHA আছে। ' +
-        'এজেন্ট গোপন ঘরে লিখবে না। কাজের পেজটাই সামনে থাকবে — নিজে শেষ করে মিনি বড় করে প্যানেলে "আবার শুরু" চাপুন, বা বলুন "আবার শুরু" — তারপর এজেন্ট বাকি কাজ এগিয়ে নেবে।';
+        'এজেন্ট গোপন ঘরে লিখবে না। কাজের পেজটাই সামনে থাকবে — নিজে শেষ করে ওই পেজের মিনি প্যানেলেই "আবার শুরু" চাপুন, বা বলুন "আবার শুরু" — তারপর এজেন্ট বাকি কাজ এগিয়ে নেবে।';
       var row = document.createElement('div');
       row.className = 'row';
       var resume = document.createElement('button');
@@ -3659,6 +3678,29 @@ if (typeof globalThis !== 'undefined') {
     var msg = { type: type, collapsed: state.miniCollapsed };
     if (text != null) msg.text = String(text).slice(0, 300);
     if (collapse) msg.collapse = true;
+    if (state.miniActionMode && state.miniActionMode !== 'none') {
+      msg.mode = state.miniActionMode;
+      msg.actionMeta = state.miniActionMeta || null;
+    }
+    deliverMini(state.lastTabId, msg, false);
+  }
+  function miniAction(mode, text, meta, collapse) {
+    state.miniActionMode = mode || 'none';
+    state.miniActionMeta = meta || null;
+    if (typeof collapse === 'boolean') state.miniCollapsed = collapse;
+    if (text != null) state.miniText = String(text).slice(0, 300);
+    if (mode === 'pause' || mode === 'confirm' || mode === 'stopped') {
+      state.miniVisible = true;
+      state.miniUserHidden = false;
+    }
+    if (state.lastTabId == null || !api.tabs || !api.tabs.sendMessage) return;
+    var msg = {
+      type: 'mini-action',
+      mode: state.miniActionMode,
+      actionMeta: state.miniActionMeta,
+      collapsed: typeof collapse === 'boolean' ? collapse : state.miniCollapsed
+    };
+    if (text != null) msg.text = String(text).slice(0, 300);
     deliverMini(state.lastTabId, msg, false);
   }
   /* Deliver to the work tab; no receiver (fresh navigation / new
@@ -3895,9 +3937,9 @@ if (typeof globalThis !== 'undefined') {
           log('বিরতির নির্দেশ কিউতে আছে। ' + queuedNote, 'step');
           miniStep('বিরতির নির্দেশ পেয়েছি — এই ধাপ শেষেই বিরতি');
         } else if (res.action === 'pause') {
-          log('বিরতি নিলাম — "আবার শুরু" বা "চালাও" বললে/লিখলে এগোব।', 'step');
-          setStatus('বিরতিতে আছে — "আবার শুরু" বলুন/লিখুন');
-          miniStep('বিরতিতে আছে — "আবার শুরু" বলুন');
+          log('বিরতি নিলাম — এই পেজেই "আবার শুরু" চাপলে বা বললে এগোব।', 'step');
+          setStatus('বিরতিতে আছে — "আবার শুরু" চাপুন/বলুন/লিখুন');
+          miniAction('pause', 'বিরতিতে আছে — নিচের "আবার শুরু" চাপুন বা বলুন', null, false);
         } else {
           log('কাজটা ইতিমধ্যে বিরতিতে আছে।', 'step');
         }
@@ -3906,7 +3948,7 @@ if (typeof globalThis !== 'undefined') {
         if (res.action === 'resume') {
           log('আবার শুরু করছি।', 'step');
           setStatus('চলছে… থামাতে "থামো" বলুন/লিখুন');
-          miniStep('আবার শুরু হচ্ছে…');
+          miniAction('none', 'আবার শুরু হচ্ছে…', null, state.miniCollapsed);
         } else {
           log('কাজটা চলছেই — বিরতিতে নেই।', 'step');
         }
@@ -4021,6 +4063,16 @@ if (typeof globalThis !== 'undefined') {
   }
 
   async function pinnedTabCandidate() {
+    if (state.preferredResumeTabId != null) {
+      var prefId = state.preferredResumeTabId;
+      state.preferredResumeTabId = null;
+      try {
+        var prefTab = await tabOp(api.tabs.get(prefId), 'tabs.get');
+        if (prefTab && Logic.isWebTab(prefTab) && !Logic.isRestrictedTabUrl(prefTab.url)) {
+          return { tab: prefTab, source: 'captured' };
+        }
+      } catch (e) { /* fall back to normal pinning */ }
+    }
     var info = { captured: null, activatedIds: [] };
     try {
       var res = await tabOp(api.runtime.sendMessage({ type: 'get-source-tab' }), 'get-source-tab');
@@ -4951,6 +5003,7 @@ if (typeof globalThis !== 'undefined') {
         if (it.status === 'paused') {
           acted = true;
           persistRunState('paused');
+          miniAction('pause', 'বিরতিতে আছে — নিচের "আবার শুরু" চাপুন বা বলুন', null, false);
           var pauseStart = Date.now();
           while (state.interrupt.status === 'paused' &&
               !state.stopRequested && !state.interrupt.pendingIntent &&
@@ -5049,6 +5102,8 @@ if (typeof globalThis !== 'undefined') {
       persistRunState('running');
       /* Mini overlay up for the whole run: mic always available
        * on the page, live step text follows below. */
+      state.miniActionMode = 'none';
+      state.miniActionMeta = null;
       miniSend('mini-show',
         'কাজ চলছে — বলতে মাইক চাপুন, থামাতে "থামো", বিরতিতে "থামুন" বলুন');
       if (!localAction) {
@@ -5923,9 +5978,21 @@ if (typeof globalThis !== 'undefined') {
       state.interrupt.phase = 'between-steps';
       state.interrupt.status = 'idle';
       state.interrupt.step = currentStep;
-      miniStep(runOutcome === 'done'
-        ? 'কাজ শেষ — নতুন কাজ বলতে মাইক চাপুন'
-        : 'কাজ থেমেছে — নতুন কাজ বলতে মাইক চাপুন', true);
+      if (runOutcome === 'done') {
+        state.lastStoppedGoal = '';
+        state.lastStoppedTabId = null;
+        state.miniActionMode = 'none';
+        state.miniActionMeta = null;
+        miniStep('কাজ শেষ — নতুন কাজ বলতে মাইক চাপুন', true);
+      } else {
+        state.lastStoppedGoal = originalGoal || '';
+        state.lastStoppedTabId = state.pinnedTabId != null ? state.pinnedTabId : state.lastTabId;
+        if (state.lastStoppedGoal) {
+          miniAction('stopped', 'কাজ থেমেছে — এখান থেকেই "চালিয়ে যান" চাপুন বা বলুন', null, false);
+        } else {
+          miniStep('কাজ থেমেছে — নতুন কাজ বলতে মাইক চাপুন', true);
+        }
+      }
       hideCursor();
       state.runActive = false;
       state.running = false;
@@ -6223,9 +6290,39 @@ if (typeof globalThis !== 'undefined') {
     }
     log('ভয়েসের কথা বসানো হয়েছে — ঠিক থাকলে "শুরু করুন" চাপুন।', 'step');
   }
+  function resumeStoppedTaskFromPage(fromTabId) {
+    if (state.running) return;
+    var goal = state.lastStoppedGoal ||
+      (state.activeCheckpoint && state.activeCheckpoint.goal) || '';
+    if (!goal) {
+      log('আগে কোনো থেমে থাকা কাজ পাওয়া যায়নি।', 'step');
+      return;
+    }
+    if (state.activeCheckpoint && state.activeCheckpoint.goal === goal) {
+      state.resumeCheckpointContext = state.activeCheckpoint;
+    }
+    if (fromTabId != null) {
+      state.preferredResumeTabId = fromTabId;
+    } else if (state.lastStoppedTabId != null) {
+      state.preferredResumeTabId = state.lastStoppedTabId;
+    }
+    $('goal').value = goal;
+    var startBtn = $('start');
+    if (startBtn && !startBtn.disabled) {
+      log('এই পেজ থেকেই আগের কাজ চালিয়ে নিচ্ছি…', 'step');
+      startBtn.click();
+    } else {
+      bringPanelToFront();
+      log('শুরু বোতাম এখন প্রস্তুত নয় — সেটিংস দেখে শুরু করুন।', 'step');
+    }
+  }
   if (api.runtime && api.runtime.onMessage &&
       api.runtime.onMessage.addListener) {
-    api.runtime.onMessage.addListener(function (msg) {
+    api.runtime.onMessage.addListener(function (msg, sender) {
+      if (sender && sender.id && api.runtime.id && sender.id !== api.runtime.id) {
+        return undefined;
+      }
+      var senderTabId = sender && sender.tab && sender.tab.id != null ? sender.tab.id : null;
       if (msg && msg.type === 'voice-command' &&
           typeof msg.text === 'string') {
         handleVoiceText(msg.text, { autoStart: true });
@@ -6234,6 +6331,24 @@ if (typeof globalThis !== 'undefined') {
          * থামো — never the থামুন pause. */
         if (state.running) handleInterrupt('থামো', 'mini');
         else log('কোনো কাজ চলছে না।', 'step');
+      } else if (msg && msg.type === 'mini-resume') {
+        if (state.pauseCardOpen && state.cardResolve) {
+          log('গোপন ধাপ শেষ — এই পেজ থেকেই আবার শুরু করছি।', 'step');
+          state.cardResolve(true, true);
+        } else if (state.running && state.interrupt.status === 'paused') {
+          handleInterrupt('আবার শুরু', 'mini');
+        } else if (!state.running) {
+          resumeStoppedTaskFromPage(senderTabId);
+        }
+      } else if (msg && msg.type === 'mini-resume-last') {
+        resumeStoppedTaskFromPage(senderTabId);
+      } else if (msg && msg.type === 'mini-confirm') {
+        var validDecision = msg.decision === true || msg.decision === false || msg.decision === 'session';
+        var tabOk = senderTabId == null || state.pinnedTabId == null || senderTabId === state.pinnedTabId;
+        if (validDecision && tabOk && state.activeCardKind === 'confirm' &&
+            state.cardResolve && msg.cardId === state.activeCardId) {
+          state.cardResolve(msg.decision, true);
+        }
       } else if (msg && msg.type === 'mini-mic') {
         if (msg.fallback) {
           if (live) {
