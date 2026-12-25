@@ -20,7 +20,9 @@
 
 | ডেটা | কেন পাঠানো হয় |
 |---|---|
-| বর্তমান পেজের দৃশ্যমান লেখা (page text, সীমিত পরিমাণ) | পেজে কী আছে তা মডেলকে বোঝাতে |
+| বর্তমান পেজের লেখা (page text, সীমিত পরিমাণ; স্ক্রলের নিচে থাকা অংশসহ — below-fold উপাদানের লেবেলও যেতে পারে) | পেজে কী আছে তা মডেলকে বোঝাতে |
+| select/dropdown-এর অপশন তালিকা | কোন অপশন বাছতে হবে তা বুঝতে |
+| iframe-এর শিরোনাম ও ঠিকানা (src, query/fragment বাদে; iframe-এর ভেতরের লেখা নয়) | এমবেড করা অংশ চিনতে |
 | বাটন, লিংক, ইনপুট ঘরের লেবেল/নাম (element labels) | কোন উপাদানে ক্লিক/টাইপ করতে হবে তা চিনতে |
 | গোপন নয় এমন ঘরের বর্তমান মান (non-secret field values) | ঘরে আগে থেকে কী লেখা আছে তা বুঝতে |
 | লিংকের ঠিকানা (href) — query/fragment বাদ দিয়ে | লিংকটা কোথায় যাবে তা বুঝতে |
@@ -28,9 +30,9 @@
 | আপনার লেখা নির্দেশ (prompt/task) | আপনি কী করতে চান তা জানাতে |
 | আগের ধাপগুলোর ইতিহাস — কোন বোতামে ক্লিক, **কী লেখা টাইপ করা হয়েছে**সহ | একই কাজের পরের ধাপ ঠিকমতো করতে |
 
-এই ডেটা পাঠানো হয় সরাসরি আপনার ব্রাউজার থেকে প্রোভাইডারের সার্ভারে। Base URL **https:// হতে বাধ্য** করা হয় (শুধু নিজের কম্পিউটারের localhost পরীক্ষায় http চলতে পারে) — http ঠিকানায় key বা পেজের ডেটা পাঠানো হয় না। মাঝখানে ডেভেলপারের কোনো সার্ভার থাকে না।
+এই ডেটা পাঠানো হয় সরাসরি আপনার ব্রাউজার থেকে প্রোভাইডারের সার্ভারে। Base URL **https:// হতে বাধ্য** করা হয় — একমাত্র ব্যতিক্রম আপনি নিজে বসালে নিজের কম্পিউটারের localhost dev endpoint, যেখানে key/পেজের ডেটা http-তে সেই লোকাল ঠিকানাতেই যায়। অন্য কোনো http ঠিকানায় key বা পেজের ডেটা পাঠানো হয় না। মাঝখানে ডেভেলপারের কোনো সার্ভার থাকে না।
 
-**ট্যাবের তথ্য (লোকাল):** কোন ট্যাবে কাজ হবে তা ঠিক করতে এক্সটেনশন ব্রাউজারের কাছে খোলা ট্যাবগুলোর তালিকা চায় (`tabs.query`) এবং আপনি কোন ট্যাব থেকে প্যানেল খুলেছেন তা মনে রাখে। এই তালিকা **ডিভাইসের বাইরে যায় না** — মডেলের কাছে যায় শুধু নির্দিষ্ট (pinned) ট্যাবের পেজের তথ্য, উপরের তালিকা অনুযায়ী।
+**ট্যাবের তথ্য (লোকাল):** কোন ট্যাবে কাজ হবে তা ঠিক করতে এক্সটেনশন ব্রাউজারের কাছে খোলা ট্যাবগুলোর তালিকা চায় (`tabs.query`) এবং আপনি কোন ট্যাব থেকে প্যানেল খুলেছেন ও ট্যাব বদলের ক্রম মনে রাখে — এটি ব্রাউজারের session/local storage-এ সংরক্ষিত থাকে (tab capture persistence), যাতে প্যানেল আবার খুললেও সঠিক ট্যাব পাওয়া যায়; পুরনো capture মেয়াদ শেষে বাদ যায়। এই তালিকা **ডিভাইসের বাইরে যায় না** — মডেলের কাছে যায় শুধু নির্দিষ্ট (pinned) ট্যাবের পেজের তথ্য, উপরের তালিকা অনুযায়ী। সফল পথের route cache (শুধু navigate/scroll/back ও সাধারণ ক্লিক; টাইপ করা লেখা/গোপন/ঝুঁকির ধাপ নয়) ও লেনের চাবিগুলোও শুধু ডিভাইসের `storage.local`-এ থাকে। কোনো telemetry/analytics নেই।
 
 **গুরুত্বপূর্ণ:** ডেটা প্রোভাইডারের কাছে পৌঁছানোর পর সেটি কীভাবে সংরক্ষণ/ব্যবহার হবে, তা সেই প্রোভাইডারের নিজস্ব গোপনীয়তা নীতির অধীন। কোন প্রোভাইডার ব্যবহার করবেন, তা সম্পূর্ণ আপনার সিদ্ধান্ত। সংবেদনশীল পেজে কাজ চালানোর আগে সেই প্রোভাইডারের নীতি পড়ে নিন।
 
@@ -97,4 +99,4 @@ Mozilla Add-ons (AMO)-এর ঘোষণা অনুযায়ী এই এ
 
 ### English summary (for AMO listing)
 
-This extension sends the visible text and element labels of the pinned tab's page, non-secret field values, link hrefs (query/fragment stripped), the page URL (query/fragment stripped)/title, your instruction, and the step history including typed text, **only to the AI model provider you choose**, and only when you run a task. Your API key is stored in your browser's local storage and is sent only to that chosen provider (Authorization header, HTTPS enforced); it is never sent to a developer server — the developer operates **no server** and collects, stores, or sells no data. The open-tab list (`tabs.query`) is read locally only to pick the pinned tab and never leaves the device. No tracking or ads. Password, OTP, and payment-card field values are redacted/excluded by heuristic detection, and recognised payment or irreversible actions require your explicit confirmation. Declared data collection (AMO): `websiteContent`, `browsingActivity`, `websiteActivity`, `searchTerms`, `authenticationInfo`, transmitted solely to your chosen provider to perform the task you requested.
+This extension sends the text and element labels of the pinned tab's page (including below-fold element labels), select options, iframe titles/src (query/fragment stripped, never iframe contents), non-secret field values, link hrefs (query/fragment stripped), the page URL (query/fragment stripped)/title, your instruction, and the step history including typed text, **only to the AI model provider you choose**, and only when you run a task. The captured/activated tab record persists in browser session/local storage on the device only. No telemetry. Your API key is stored in your browser's local storage and is sent only to that chosen provider (Authorization header, HTTPS enforced); it is never sent to a developer server — the developer operates **no server** and collects, stores, or sells no data. The open-tab list (`tabs.query`) is read locally only to pick the pinned tab and never leaves the device. No tracking or ads. Password, OTP, and payment-card field values are redacted/excluded by heuristic detection, and recognised payment or irreversible actions require your explicit confirmation. Declared data collection (AMO): `websiteContent`, `browsingActivity`, `websiteActivity`, `searchTerms`, `authenticationInfo`, transmitted solely to your chosen provider to perform the task you requested.

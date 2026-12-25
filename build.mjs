@@ -37,6 +37,17 @@ export function chromeManifest(version = pkg.version) {
   return m;
 }
 
+/* Android Chromium variant (Lemur Browser first choice, Quetta
+ * fallback): no sidePanel permission/key (unsupported there), the
+ * panel opens as the action popup instead. Background guards every
+ * chrome.sidePanel call, so the same JS runs unchanged. */
+export function androidManifest(version = pkg.version) {
+  const m = baseManifest(version);
+  m.action = { ...m.action, default_popup: 'panel.html' };
+  m.background = { service_worker: 'background.js' };
+  return m;
+}
+
 export function firefoxManifest(version = pkg.version) {
   const m = baseManifest(version);
   m.background = { scripts: ['logic.js', 'background.js'] };
@@ -60,7 +71,8 @@ export const ICON_SIZES = [16, 32, 48, 128];
 export function build(version = pkg.version) {
   const targets = [
     ['chrome', chromeManifest(version)],
-    ['firefox', firefoxManifest(version)]
+    ['firefox', firefoxManifest(version)],
+    ['android', androidManifest(version)]
   ];
   for (const [name, manifest] of targets) {
     const out = join(root, 'dist', name);

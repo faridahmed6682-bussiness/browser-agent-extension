@@ -1,9 +1,27 @@
 # Browser Agent — ব্রাউজার এজেন্ট
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Manifest V3](https://img.shields.io/badge/manifest-V3-green.svg)](#)
+[![Platforms](https://img.shields.io/badge/Chrome%20%7C%20Firefox%20%7C%20Lemur%20Android-informational.svg)](#ইনস্টল)
+[![Telemetry](https://img.shields.io/badge/telemetry-none-success.svg)](#গোপনীয়তা-ও-নিরাপত্তা)
+[![Keys](https://img.shields.io/badge/keys-your%20own%2C%20on%20device-orange.svg)](#চাবি-api-key-বসানো)
+
 বাংলায় নির্দেশ দিন, এজেন্ট আপনার খোলা পেজে ক্লিক / লেখা / স্ক্রল করে কাজটা করবে।
-একই কোড থেকে দুটি বিল্ড হয়: **Chrome** (side panel) আর **Firefox** (desktop-এ
-sidebar, Android-এ পুরো ট্যাব)। কোনো বিল্ড টুল বা npm প্যাকেজ লাগে না — শুধু
-vanilla JavaScript।
+একই কোড থেকে তিনটি বিল্ড হয়: **Chrome** (side panel), **Firefox** (desktop-এ
+sidebar, Android-এ পুরো ট্যাব) আর **Android Lemur/Quetta** (popup প্যানেল)।
+কোনো বিল্ড টুল বা npm প্যাকেজ লাগে না — শুধু vanilla JavaScript।
+**কোনো telemetry/analytics নেই**, ডেভেলপারের সার্ভার নেই।
+
+## Features / বৈশিষ্ট্য
+
+- বাংলায় নির্দেশ, ধাপে ধাপে লগ, সবসময় দেখা যায় এমন **থামুন** বোতাম।
+- নিজের প্রোভাইডার + নিজের API key (Gemini/Groq/OpenRouter/Custom),
+  প্রতি প্রোভাইডারে **একসাথে অনেক চাবি** (bulk), 429/401-এ পরের চাবি,
+  তারপর পরের প্রোভাইডার — নিজের চাবি, নিজের কোটা।
+- লোকাল কমান্ড (মডেল ছাড়া): খোলো/খুঁজো/স্ক্রল/পেছনে/থামো।
+- দেখা যায় এমন কার্সর + নম্বর-ব্যাজ; পাসওয়ার্ড/OTP/কার্ড/CAPTCHA ধাপে থেমে
+  নিজে করতে দেয়; পেমেন্ট/মোছা/সাবমিটে নিশ্চিতকরণ কার্ড (গন্তব্যসহ)।
+- প্রতি-সাইট Allow/Ask/Block; ডার্ক/লাইট মোড; স্ক্রিন-রিডার লেবেল।
 
 ## কী পারে, কী পারে না
 
@@ -72,6 +90,13 @@ Snapshot-এর উপাদানগুলোর গায়ে ছোট ন�
    পারবেন; Custom লেনে নিজের Base URL + মডেল বসান)।
 3. **API চাবি** ঘরে চাবি বসান → **সেভ করুন**।
 
+**একসাথে অনেক চাবি (bulk) বসানোর ট্যাপ-ধাপ:** প্যানেল খুলুন → **সেটিংস** →
+প্রোভাইডারের (Gemini/OpenRouter/Groq/Custom) **API চাবি** ঘরে নিজের চাবিগুলো
+বসান (প্রতি লাইনে একটি, বা কমা/স্পেস দিয়ে আলাদা) → **সেভ করুন** →
+**সব চাবি পরীক্ষা করুন** চাপুন (প্রতিটি চাবির পাশে শুধু শেষ ৪ অক্ষরসহ
+ঠিক/ব্যর্থ দেখাবে)। চাবি মুছতে ওই প্রোভাইডারের **চাবি মুছুন** চাপুন।
+সেভ করা চাবি আবার দেখানো হয় না — শুধু সংখ্যা আর শেষ ৪ অক্ষর।
+
 চাবি এই ব্রাউজারের `storage.local`-এ সেভ থাকে; পাঠানো হয় শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছে (Authorization header-এ), ডেভেলপারের কোনো সার্ভারে কখনো নয়।
 লগে কখনো দেখানো হয় না। **চ্যাটে বা অন্য কোথাও চাবি পাঠাবেন না।** মডেল কল
 শুধু প্যানেল পেজ থেকে হয়, content script থেকে কখনো নয়। প্রিসেট বা Base URL
@@ -94,7 +119,43 @@ Snapshot-এর উপাদানগুলোর গায়ে ছোট ন�
 **https:// হতেই হবে** (শুধু নিজের কম্পিউটারের `localhost`-এ পরীক্ষার জন্য
 http চলবে); http ঠিকানায় চাবি পাঠানো হবে না।
 
-## Desktop Chrome-এ ইনস্টল (load unpacked)
+## গোপনীয়তা ও নিরাপত্তা
+
+- কোনো telemetry, analytics, বিজ্ঞাপন SDK নেই; ডেভেলপারের সার্ভার নেই।
+- পেজের লেখা/লেবেল যায় শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছে, কাজ
+  চালালেই। বিস্তারিত: [privacy policy](docs/privacy-policy.md)।
+- **Submit সতর্কতা:** Enter দিয়ে সাবমিট হলে (JS chat/message ঘরসহ,
+  search ছাড়া) নিশ্চিতকরণ কার্ড আসবে; তবে কিছু সাইটের নিজস্ব JS submit
+  handler Enter/requestSubmit কোনোটাতেই সাড়া নাও দিতে পারে — পেজ দেখে
+  যাচাই করুন। চেনা তালিকার বাইরের বোতামে কার্ড নাও আসতে পারে
+  (heuristic সীমা)।
+
+## গতি (লক্ষ্য, গ্যারান্টি নয়)
+
+লোকাল কমান্ড সাধারণত **০.২–০.৫ সেকেন্ড**, মডেল ধাপ সাধারণত
+**০.৭–১.৮ সেকেন্ড** — প্রোভাইডার, নেটওয়ার্ক ও পেজের ওপর নির্ভর করে,
+কোনো গ্যারান্টি নেই। প্রতি ধাপে সময়ের হিসাব (ms) ও শেষে p50/p95 লগে
+দেখায়। Batch action ও hedged request v1-এ নেই (কারণ নিচে); vision-ও
+পরে — DOM-এ কিছু না পেলে এজেন্ট ask দেবে।
+
+## ইনস্টল
+
+### Android — Lemur Browser (প্রথম পছন্দ, ফোনে প্রমাণ বাকি)
+
+1. Play Store থেকে **Lemur Browser** ইনস্টল করুন।
+2. Release থেকে `browser-agent-extension-android-lemur-v1.0.<run>.zip`
+   Downloads-এ নামান (unzip নয়)।
+3. Lemur → **▦ Extensions** → **Developer mode ON** → **+** → **from .zip**
+   → zip বেছে **Add**। Site access চাইলে **On all sites**।
+4. আগে কাজের পেজ খুলুন, তারপর Extensions থেকে Browser Agent খুলুন
+   (popup প্যানেল — কাজের সময় খোলা রাখুন), সেটিংসে চাবি বসিয়ে সেভ করুন।
+
+Quetta Browser-এ একই zip fallback হিসেবে চলার কথা। **Kiwi Browser
+ব্যবহার করবেন না** — জানুয়ারি ২০২৫-এ archived, পুরনো Chromium।
+Firefox Android signed XPI পথ পাশাপাশি আছে (নিচে)। সব ফোন পথেই
+**phone proof owed** — ফোনে পরীক্ষা এখনো বাকি।
+
+### Desktop Chrome-এ ইনস্টল (load unpacked)
 
 দুটি পথ — যেকোনো একটি:
 
@@ -148,21 +209,25 @@ Add-on** → `dist/firefox/manifest.json` — তবে এটা temporary, ব
 
 ```sh
 node --test 'tests/*.test.mjs'   # unit test (node:test, কোনো dependency নেই)
-node build.mjs       # dist/chrome + dist/firefox
+node build.mjs       # dist/chrome + dist/firefox + dist/android
 ```
 
 CI (`.github/workflows/ci.yml`): test + build + secret-pattern gate
 (source ও `dist/` দুটোতেই) + zip; `main`-এ push হলে আলাদা release job
 `v1.0.<run_number>` Release তৈরি করে। একটাই version গল্প: tag
 `v1.0.<run>`, manifest version `1.0.<run>`, asset
-`browser-agent-extension-chrome-v1.0.<run>.zip` ও
+`browser-agent-extension-chrome-v1.0.<run>.zip`,
 `browser-agent-extension-firefox-unsigned-v1.0.<run>.zip` (unsigned,
-AMO-তে সাইন করাতে হবে)। একই Release আবার তৈরি/overwrite করা হয় না —
+AMO-তে সাইন করাতে হবে),
+`browser-agent-extension-android-lemur-v1.0.<run>.zip` ও
+`SHA256SUMS.txt` (সব zip-এর checksum)। Version: `1.0.<run>` —
+patch অংশটাই CI run number (semver-ধাঁচের, প্রতিটি রিলিজে বাড়ে)। একই Release আবার তৈরি/overwrite করা হয় না —
 থাকলে CI জোরে fail করে।
 
 গঠন: `src/logic.js` (খাঁটি লজিক — snapshot সাজানো, action parse, নিরাপত্তা,
-stale-ref যাচাই, লেন failover), `src/content.js` (DOM snapshot + action),
-`src/panel.js` (এজেন্ট লুপ), `src/background.js` (শুধু প্যানেল খোলা)।
+stale-ref যাচাই, লেন/চাবি failover, লোকাল কমান্ড), `src/content.js`
+(DOM snapshot + action), `src/panel.js` (এজেন্ট লুপ),
+`src/background.js` (প্যানেল খোলা + কোন ট্যাব থেকে খোলা হয়েছে তা মনে রাখা)।
 
 ## অনুপ্রেরণা ও লাইসেন্স
 
@@ -186,7 +251,12 @@ stale-ref যাচাই, লেন failover), `src/content.js` (DOM snapshot +
 | Numbered badge overlay + visible smooth cursor (Vimium ধাঁচ) | **v1** — নম্বর-ব্যাজ ও কার্সর দুটোই (ফোনে প্রমাণ বাকি) |
 | Phone/OTP/card redaction (Stelee ধাঁচ) | **v1** |
 | Loop detection + step cap + DOM truncation | **v1** — ৩ বার একই কাজে থামে, ধাপ ৫–৪০, ১০০ উপাদান/সীমিত লেখা |
-| Multi-lane failover | **v1** |
+| Multi-lane + multi-key failover | **v1** — 429/401-এ পরের চাবি, তারপর পরের প্রোভাইডার |
+| লোকাল কমান্ড (Tier 0) | **v1** — খোলো/খুঁজো/স্ক্রল/পেছনে/থামো, মডেল ছাড়া, নিরাপত্তা গেটসহ |
+| Route cache replay | **v1 (সীমিত)** — শুধু navigate/scroll/back/সাধারণ ক্লিক, যাচাইসহ; টাইপ/গোপন/ঝুঁকির ধাপ কখনো নয়, মিল না হলে মডেল |
+| Batch action (৩–৫ একসাথে) | **পরে** — প্রতি action-এ পেজ বদলায়, ref stale হয়; নিরাপদ batch-এ মাঝখানে re-snapshot লাগবেই, লাভ কম, ঝুঁকি বেশি |
+| Hedged request (২ প্রোভাইডার) | **পরে** — দ্বিগুণ কোটা খরচ ও cooldown হিসাব জটিল; v1-এ sequential failover |
+| Vision/screenshot | **পরে** — v1 DOM-only; DOM খালি হলে ask |
 
 যা **নয়**: Cypress/Lightpanda-ধাঁচের test runner বা headless engine নয়,
 stealth/বট-শনাক্তকরণ এড়ানোর কোনো ব্যবস্থা নেই, আর কোনো paid cloud

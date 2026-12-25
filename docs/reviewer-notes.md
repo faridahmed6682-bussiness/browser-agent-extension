@@ -18,9 +18,12 @@ content script must be able to read and act on arbitrary pages the
 user explicitly starts a task on — the same reason other browser
 agents request broad host access. Mitigations:
 
-- Nothing runs until the user presses Start on a specific tab; the
-  panel shows that tab's origin and title before starting, and one
-  tab is pinned per run.
+- The content script is injected at document_idle but reads nothing
+  and acts on nothing until the user presses Start; the background
+  only records which tab opened the panel / tab activation order
+  (session/local storage, expires). No page data is read or sent
+  before Start. The panel shows the pinned tab's origin and title
+  before starting, and one tab is pinned per run.
 - Per-site modes: Ask (default, confirmation card on recognised
   consequential actions), Allow (payment/delete still confirm),
   Block (agent never runs or navigates there).
@@ -33,12 +36,14 @@ agents request broad host access. Mitigations:
 - No iframe content is read or entered (`all_frames: false`).
 - The API key is stored in `storage.local`, bound to the provider
   origin it was entered for (changing provider clears it), sent only
-  to that provider over HTTPS (base URL must be https; localhost http
-  only for local development), and never logged.
+  to that provider over HTTPS (base URL must be https; the sole http
+  exception is a user-configured localhost dev endpoint), and never
+  logged. Bulk keys per provider are stored the same way, shown
+  masked (count + last 4), tested via GET /models sequentially.
 - If host access is missing/revoked, the panel explains in Bengali
   and requests it from the Start click; without it the agent does
   not run.
-- No remote code, no eval, no tracking/analytics/ads SDKs. All JS is
+- No remote code, no eval, no telemetry/tracking/analytics/ads SDKs. All JS is
   in the package, unminified plain JavaScript.
 
 ## Data collection declaration

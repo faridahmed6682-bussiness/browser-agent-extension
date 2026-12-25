@@ -165,11 +165,11 @@ test('history trimming keeps last 6, collapses older', () => {
 test('lane order skips disabled/keyless/cooldown, wraps from preferred', () => {
   const now = 1000;
   const lanes = [
-    { id: 'a', baseUrl: 'https://a', model: 'm', key: 'k' },
-    { id: 'b', baseUrl: 'https://b', model: 'm', key: '' },
-    { id: 'c', baseUrl: 'https://c', model: 'm', key: 'k', cooldownUntil: 2000 },
-    { id: 'd', baseUrl: 'https://d', model: 'm', key: 'k', enabled: false },
-    { id: 'e', baseUrl: 'https://e', model: 'm', key: 'k' }
+    { id: 'a', baseUrl: 'https://a.com', model: 'm', key: 'k', keyOrigin: 'https://a.com' },
+    { id: 'b', baseUrl: 'https://b.com', model: 'm', key: '', keyOrigin: 'https://b.com' },
+    { id: 'c', baseUrl: 'https://c.com', model: 'm', key: 'k', keyOrigin: 'https://c.com', cooldownUntil: 2000 },
+    { id: 'd', baseUrl: 'https://d.com', model: 'm', key: 'k', keyOrigin: 'https://d.com', enabled: false },
+    { id: 'e', baseUrl: 'https://e.com', model: 'm', key: 'k', keyOrigin: 'https://e.com' }
   ];
   assert.deepEqual(Logic.laneOrder(lanes, now).map(l => l.id), ['a', 'e']);
   assert.deepEqual(Logic.laneOrder(lanes, now, 'e').map(l => l.id), ['e', 'a']);

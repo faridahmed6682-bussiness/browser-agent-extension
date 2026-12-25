@@ -41,7 +41,11 @@
     if (!store) return Promise.resolve();
     return Promise.resolve(store.get(['baCapturedTab', 'baActivatedIds']))
       .then(function (data) {
-        if (data && data.baCapturedTab && !captured) captured = data.baCapturedTab;
+        if (data && data.baCapturedTab && !captured) {
+          /* Expired captures are dropped, never revived. */
+          var at = data.baCapturedTab.at;
+          if (at == null || Date.now() - at <= 15 * 60 * 1000) captured = data.baCapturedTab;
+        }
         if (data && Array.isArray(data.baActivatedIds) && !activatedIds.length) {
           activatedIds = data.baActivatedIds;
         }
@@ -101,15 +105,10 @@
       Promise.resolve(api.tabs.get(info.tabId)).then(rememberActivated).catch(function () {});
     });
   }
-  if (api.tabs && api.tabs.onUpdated) {
-    api.tabs.onUpdated.addListener(function (tabId, change, tab) {
-      if (captured && captured.id === tabId && isWeb(tab)) {
-        captured.url = tab.url;
-        captured.title = tab.title || captured.title;
-        persist();
-      }
-    });
-  }
+  /* Deliberately NO onUpdated rewrite of captured.url/title: the
+   * capture records where the user opened the panel from. If the tab
+   * is later reused for a different origin, the panel's reuse guard
+   * must see the mismatch and ask, not silently follow the tab. */
   if (api.tabs && api.tabs.onRemoved) {
     api.tabs.onRemoved.addListener(function (tabId) {
       activatedIds = activatedIds.filter(function (id) { return id !== tabId; });

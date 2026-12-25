@@ -9,7 +9,7 @@
 ## ১. GitHub Repo Description (এক লাইন)
 
 **English (প্রস্তাবিত):**
-> Browser agent extension for Firefox Android & desktop Chrome — reads the current page and acts on it using your own AI model provider and API key. No developer server; your key is stored on your device and sent only to the provider you choose.
+> Browser agent extension for Lemur/Firefox Android & desktop Chrome — reads the current page and acts on it using your own AI provider and API key. No developer server; your key stays on your device.
 
 **বাংলা:**
 > Firefox Android ও ডেস্কটপ Chrome-এর জন্য ব্রাউজার এজেন্ট এক্সটেনশন — আপনার নিজের AI প্রোভাইডার ও API key দিয়ে পেজ পড়ে কাজ করে। ডেভেলপারের সার্ভার নেই; key ডিভাইসে সেভ থাকে, যায় শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছে।
@@ -24,10 +24,10 @@ chrome-extension, webextension, manifest-v3, browser-agent, web-automation
 ## ৩. AMO Summary (সংক্ষিপ্ত বিবরণ — ২৫০ অক্ষরের মধ্যে রাখুন)
 
 **English:**
-> An AI browser agent in your pocket: it reads the current page and clicks/types for you using your own model provider and API key. Built for Firefox Android and desktop Chrome. No developer server — your key is stored on your device and sent only to the provider you choose.
+> AI browser agent: reads the current page and clicks/types using your own model provider and API key. For Firefox Android, Lemur Android and desktop Chrome. No developer server; your key stays on your device.
 
 **বাংলা:**
-> পকেটে AI ব্রাউজার এজেন্ট: আপনার নিজের মডেল প্রোভাইডার ও API key দিয়ে বর্তমান পেজ পড়ে ক্লিক/টাইপের কাজ করে দেয়। Firefox Android ও ডেস্কটপ Chrome-এর জন্য। ডেভেলপারের সার্ভার নেই — key ডিভাইসে সেভ থাকে, যায় শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছে।
+> AI ব্রাউজার এজেন্ট: নিজের মডেল প্রোভাইডার ও API key দিয়ে পেজ পড়ে ক্লিক/টাইপ করে। Firefox Android, Lemur Android ও ডেস্কটপ Chrome-এর জন্য। ডেভেলপারের সার্ভার নেই; key ডিভাইসেই থাকে।
 
 ## ৪. AMO Description (বিস্তারিত বিবরণ)
 
@@ -38,8 +38,8 @@ chrome-extension, webextension, manifest-v3, browser-agent, web-automation
 **Why it is different**
 - **Your provider, your key:** bring your own API key for the model provider you trust. Nothing is locked to one vendor.
 - **No developer server:** the extension talks directly from your browser to your chosen provider. The developer collects and stores nothing.
-- **Your key, your provider:** your API key is stored in your browser's local storage and sent only to the provider you choose (HTTPS enforced), never to a developer server.
-- **Works on your phone:** signed for Firefox Android (install from file), and also runs on desktop Chrome (121+) and Firefox. Edge is unproven; the Firefox Android panel is not yet phone-proven.
+- **Your key, your provider:** your API key is stored in your browser's local storage and sent only to the provider you choose (HTTPS enforced; the only http exception is a localhost dev endpoint you configure yourself), never to a developer server.
+- **Phone paths (proof owed):** Lemur Browser on Android (install the android-lemur zip) and Firefox Android signed XPI; also desktop Chrome (121+) and Firefox. Edge is unproven and no phone path is phone-proven yet.
 - **Safety gates:** password, OTP, and payment-card field values are excluded/redacted by heuristic detection, recognised payment/delete/submit actions ask for your explicit confirmation first (payment/delete even in Allow mode), and the agent pauses on secret steps for you to finish by hand, then resumes the rest. Logins and payments stay in your own hands.
 
 **How it works**
@@ -56,8 +56,8 @@ chrome-extension, webextension, manifest-v3, browser-agent, web-automation
 **কেন এটি আলাদা**
 - **আপনার প্রোভাইডার, আপনার key:** যেই প্রোভাইডারকে বিশ্বাস করেন তার key বসান; কোনো এক বিক্রেতার কাছে আটকে থাকতে হয় না।
 - **ডেভেলপারের সার্ভার নেই:** এক্সটেনশন সরাসরি আপনার ব্রাউজার থেকে আপনার প্রোভাইডারের সঙ্গে কথা বলে। ডেভেলপার কিছুই সংগ্রহ বা সংরক্ষণ করেন না।
-- **key আপনার, প্রোভাইডার আপনার:** API key ডিভাইসের লোকাল স্টোরেজে সেভ থাকে, পাঠানো হয় শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছে (https বাধ্যতামূলক), ডেভেলপারের সার্ভারে কখনো নয়।
-- **ফোনেও চলে:** Firefox Android-এর জন্য সাইন করা (ফাইল থেকে ইনস্টল); ডেস্কটপ Chrome (121+) ও Firefox-এও চলে। Edge-এ পরীক্ষা হয়নি; Firefox Android প্যানেল ফোনে এখনো প্রমাণিত নয়।
+- **key আপনার, প্রোভাইডার আপনার:** API key ডিভাইসের লোকাল স্টোরেজে সেভ থাকে, পাঠানো হয় শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছে (https বাধ্যতামূলক; একমাত্র http ব্যতিক্রম নিজের বসানো localhost dev endpoint), ডেভেলপারের সার্ভারে কখনো নয়।
+- **ফোনের পথ (প্রমাণ বাকি):** Android-এ Lemur Browser (android-lemur zip) ও Firefox Android signed XPI; ডেস্কটপ Chrome (121+) ও Firefox-এও চলে। Edge-এ পরীক্ষা হয়নি, ফোনের কোনো পথই এখনো ফোনে প্রমাণিত নয়।
 - **নিরাপত্তা গেট:** পাসওয়ার্ড, OTP ও কার্ডের ঘরের মান heuristic শনাক্তকরণে বাদ/ঢেকে দেওয়া হয়; চেনা পেমেন্ট/মোছা/সাবমিট কাজের আগে স্পষ্ট অনুমতি চাওয়া হয় (Allow মোডেও পেমেন্ট/মোছায়); গোপন ধাপে এজেন্ট থেমে আপনাকে দিয়ে করিয়ে বাকিটা এগিয়ে নেয়। লগইন ও পেমেন্ট আপনার নিজের হাতেই থাকে।
 
 **যেভাবে কাজ করে**

@@ -21,7 +21,7 @@ Interpretation: the repo is **not reachable as a public repo yet**. GitHub gives
 - [ ] Visibility: **Public**
 - [ ] If the extension code is being prepared locally first (expected): create it **empty** — do NOT tick "Add a README file", ".gitignore", or "Choose a license" at creation time. An auto-initialised commit creates unrelated history that then has to be merged/force-pushed over. Push the prepared tree as the first commit instead.
 - [ ] If instead starting from scratch on GitHub: tick README only, and add `.gitignore` matching the actual stack.
-- [ ] License decision (needs owner call before first public push): public with no license file = all rights reserved, others may view/fork on GitHub but have no reuse rights. If reuse is intended, add `LICENSE` (e.g. MIT) in the first commit. Do not let GitHub's creation-time license picker make this decision by accident.
+- [x] License: MIT, `LICENSE` in repo, copyright faridahmed6682-bussiness. Do not let GitHub's creation-time license picker override it.
 
 ## 2. About box (repo home page → ⚙ next to "About")
 
@@ -62,7 +62,7 @@ web-automation
 
 ## 5. Settings → Actions → General
 
-- [ ] **Actions permissions:** "Allow all actions and reusable workflows" (or the stricter "Allow actions created by GitHub" + allowlist if only `actions/*` and the release action are used — decide when the workflow is written; start permissive only if a third-party release action is needed).
+- [ ] **Actions permissions:** the workflow (`.github/workflows/ci.yml`) uses only `actions/*` (checkout, setup-node, upload/download-artifact) at major tag v4 — "Allow actions created by GitHub" is enough. Pinning actions to verified full SHAs is a later hardening step (noted in the workflow; never invent SHAs).
 - [ ] **Workflow permissions:** leave the repo default at **"Read repository contents permission"** (read-only). Do NOT set the repo-wide default to read/write just for releases.
   - The release workflow instead declares the write grant itself, scoped to the one job that creates the tag/release:
 
@@ -83,6 +83,8 @@ One GitHub Release per version, assets named with browser + version, no spaces, 
 ```text
 browser-agent-extension-chrome-v1.0.<run_number>.zip
 browser-agent-extension-firefox-unsigned-v1.0.<run_number>.zip
+browser-agent-extension-android-lemur-v1.0.<run_number>.zip
+SHA256SUMS.txt
 ```
 
 - [ ] Chrome asset: `.zip` whose **root** contains `manifest.json` (not a zip of a folder containing the files) — required both for "Load unpacked" after extracting and for Chrome Web Store upload later.
@@ -93,7 +95,7 @@ browser-agent-extension-firefox-unsigned-v1.0.<run_number>.zip
   browser-agent-extension-firefox-signed-v1.0.<run_number>.xpi
   ```
 
-- [ ] Release title: `v1.0.<run_number>` (same as tag). Release notes: what changed, install steps per browser, and the Firefox unsigned-zip caveat above.
+- [ ] Release title: `Browser Agent v1.0.<run_number>` (as the workflow creates it; tag is `v1.0.<run_number>`). Release notes: install steps per browser, the Firefox unsigned-zip caveat, the Android Lemur zip, and `SHA256SUMS.txt` checksums.
 - [ ] Do not mark routine releases as "pre-release" — the newest one should show as "Latest". Reserve pre-release for genuinely experimental builds.
 
 ## 7. Version scheme: `v1.0.<run_number>`
@@ -172,5 +174,14 @@ these are the v1 systems (see README "v1 vs later" table):
 - [ ] CI: read-only default, release job alone has `contents: write`,
       existing release is never overwritten, secret gate covers
       `dist/` and Groq-shaped keys, asset names carry `-unsigned-`.
+- [ ] Bulk keys: per-provider paste box (line/comma/space), dedupe,
+      masked count+last-4 only, storage.local only, test-all sequential
+      with timeout, clear per provider, 429/401 rotation across keys
+      then providers, cooldown by key hash. User's own keys only; no
+      quota-evasion claims anywhere.
+- [ ] Android Lemur variant: no sidePanel permission/key,
+      action.default_popup=panel.html, sidePanel calls guarded;
+      Quetta same zip fallback; Kiwi not recommended (archived
+      Jan 2025, old Chromium). Phone proof owed.
 - [ ] Not claimed anywhere: Cypress/Lightpanda, stealth evasion,
       paid cloud, Edge support, Firefox Android phone proof.

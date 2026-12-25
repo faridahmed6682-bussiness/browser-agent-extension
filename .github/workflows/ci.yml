@@ -7,6 +7,9 @@ on:
 
 # Read-only by default. Only the release job below may write, and only
 # to create the tag/release for this run.
+# NOTE: actions are referenced by major tag (v4), not pinned to a full
+# commit SHA. Pinning to verified SHAs is a later hardening step; do
+# not invent SHAs here. No npm install / network dependencies in CI.
 permissions:
   contents: read
 
@@ -29,30 +32,40 @@ jobs:
           set -o pipefail
           node --test 'tests/*.test.mjs' 2>&1 | tee test.log
 
-      - name: Build dist/chrome and dist/firefox
+      - name: Build dist/chrome, dist/firefox and dist/android
         shell: bash
         run: |
           set -o pipefail
           node build.mjs --version "1.0.${{ github.run_number }}" 2>&1 | tee build.log
-          node -e "JSON.parse(require('fs').readFileSync('dist/chrome/manifest.json','utf8')); JSON.parse(require('fs').readFileSync('dist/firefox/manifest.json','utf8')); console.log('manifest JSON ok')"
+          node -e "for (const d of ['chrome','firefox','android']) JSON.parse(require('fs').readFileSync('dist/'+d+'/manifest.json','utf8')); console.log('manifest JSON ok')"
 
       - name: Secret-pattern gate (source and dist)
         shell: bash
         run: |
           set -o pipefail
+          # -q only: matched lines are NEVER printed to the log.
           BAD='<red''acted>'
-          if grep -RIn --exclude-dir=.git --exclude-dir=node_modules --exclude='*.png' -F "$BAD" . ; then
-            echo "FAIL: redaction marker found in files" | tee -a secret.log
+          if grep -Rq --exclude-dir=.git --exclude-dir=node_modules --exclude='*.png' -F "$BAD" . ; then
+            echo "FAIL: redaction marker found in files (lines not printed)" | tee -a secret.log
             exit 1
           fi
-          if grep -RInE --exclude-dir=.git --exclude-dir=node_modules --exclude='*.png' \
+          if grep -RqE --exclude-dir=.git --exclude-dir=node_modules --exclude='*.png' \
               '(sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bap]-[A-Za-z0-9-]{10,})' . ; then
-            echo "FAIL: key-shaped string found" | tee -a secret.log
+            echo "FAIL: key-shaped string found (lines not printed)" | tee -a secret.log
             exit 1
           fi
           echo "secret gate ok" | tee secret.log
 
-      # One naming story: browser-agent-extension-{chrome,firefox-unsigned}-v1.0.<run>.zip
+      - name: web-ext lint (only if already available; no npm install)
+        shell: bash
+        run: |
+          if command -v web-ext >/dev/null 2>&1; then
+            web-ext lint --source-dir dist/firefox
+          else
+            echo "web-ext not available; skipping (documented, no network deps in CI)"
+          fi
+
+      # One naming story: browser-agent-extension-{chrome,firefox-unsigned,android-lemur}-v1.0.<run>.zip
       # The Firefox zip is UNSIGNED (AMO submission package), never a
       # directly installable .xpi.
       - name: Zip artifacts
@@ -61,9 +74,12 @@ jobs:
           set -o pipefail
           CHROME_ZIP="browser-agent-extension-chrome-v1.0.${{ github.run_number }}.zip"
           FIREFOX_ZIP="browser-agent-extension-firefox-unsigned-v1.0.${{ github.run_number }}.zip"
+          ANDROID_ZIP="browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.zip"
           (cd dist/chrome && zip -qr "../../$CHROME_ZIP" .)
           (cd dist/firefox && zip -qr "../../$FIREFOX_ZIP" .)
-          sha256sum "$CHROME_ZIP" "$FIREFOX_ZIP" | tee sha256.log
+          (cd dist/android && zip -qr "../../$ANDROID_ZIP" .)
+          sha256sum "$CHROME_ZIP" "$FIREFOX_ZIP" "$ANDROID_ZIP" | tee SHA256SUMS.txt
+          cp SHA256SUMS.txt sha256.log
           {
             echo "## Browser Agent build v1.0.${{ github.run_number }}"
             echo '```'
@@ -78,6 +94,8 @@ jobs:
           path: |
             browser-agent-extension-chrome-v1.0.${{ github.run_number }}.zip
             browser-agent-extension-firefox-unsigned-v1.0.${{ github.run_number }}.zip
+            browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.zip
+            SHA256SUMS.txt
 
       - name: Failure summary (exact failing lines)
         if: failure()
@@ -123,6 +141,6 @@ jobs:
             echo "FAIL: release $TAG already exists — refusing to overwrite published assets." >&2
             exit 1
           fi
-          gh release create "$TAG" "$CHROME_ZIP" "$FIREFOX_ZIP" \
+          gh release create "$TAG" "$CHROME_ZIP" "$FIREFOX_ZIP" "$ANDROID_ZIP" SHA256SUMS.txt \
             --title "Browser Agent $TAG" \
-            --notes "Chrome: unzip, then Load unpacked the extracted folder (manifest.json at its root), Chrome 121+. Firefox: the firefox-unsigned zip is NOT installable as-is — it is the AMO submission package; a signed XPI from AMO (unlisted) is required for persistent install (see README/docs)."
+            --notes "Chrome: unzip, then Load unpacked the extracted folder (manifest.json at its root), Chrome 121+. Firefox: the firefox-unsigned zip is NOT installable as-is — it is the AMO submission package; a signed XPI from AMO (unlisted) is required for persistent install (see README/docs). Android: browser-agent-extension-android-lemur zip for Lemur Browser (Quetta fallback), phone proof owed. SHA256SUMS.txt has checksums for all zips."

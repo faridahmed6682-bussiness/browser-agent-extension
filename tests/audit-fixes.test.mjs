@@ -36,9 +36,9 @@ test('choosePinnedTab prefers captured, then activated, never lastAccessed', () 
 test('pause-resume proceeds, secret typing still forbidden, cards resolve', () => {
   assert.match(panel, /safetyAcknowledged/);
   assert.match(panel, /if \(!safetyAcknowledged\.has\(safetyKey\)\)/);
-  assert.match(panel, /action\.a === 'type' && target && Logic\.isSecretElement\(target\)/);
+  assert.match(panel, /action\.a === 'type' \|\| action\.a === 'click'\) && target && Logic\.isSecretElement\(target\)/);
   assert.match(panel, /state\.cardResolve\(false\)/, 'Stop resolves open card');
-  assert.match(panel, /setTimeout\(function \(\) \{ done\(false\); \}, timeoutMs \|\| 60000\)/);
+  assert.match(panel, /cap = Math\.min\(cap, Math\.max\(0, state\.deadline - Date\.now\(\)\)\)/, 'card timeout capped by deadline');
   assert.match(panel, /\}, 5 \* 60 \* 1000\)/, 'pause card has a timeout');
 });
 
@@ -160,6 +160,9 @@ test('preset/base-origin change clears key, HTTPS enforced, cooldown identity', 
   const same = Logic.applyPresetToLane(lane, Logic.PRESETS.find(p => p.id === 'groq'));
   assert.equal(same.key, 'k');
   assert.equal(Logic.bindLaneKey(lane, { ...lane, baseUrl: 'https://evil.example/v1' }).key, '');
+  /* legacy lane, same key, no recorded binding: never silently rebound */
+  assert.equal(Logic.bindLaneKey({ ...lane, keyOrigin: '' }, { ...lane, keyOrigin: '' }).keyOrigin, '');
+  assert.equal(Logic.laneUsable({ ...lane, keyOrigin: '' }, Date.now()), false);
   assert.equal(Logic.bindLaneKey(lane, { ...lane, key: 'newkey', baseUrl: 'https://evil.example/v1' }).keyOrigin,
     'https://evil.example', 'freshly typed key binds to new origin');
   assert.equal(Logic.validateBaseUrl('http://api.example.com/v1').ok, false);
@@ -177,7 +180,7 @@ test('preset/base-origin change clears key, HTTPS enforced, cooldown identity', 
 
 /* 8. Execute retry + content sender/shape validation */
 test('execute never blindly retried; content validates sender and shape', () => {
-  assert.match(panel, /msg\.type === 'execute' \|\| !isNoReceiverError\(e\)/);
+  assert.match(panel, /reason: 'no-receiver'/, 'execute no-receiver is stale resnapshot');
   assert.match(panel, /unknownOutcome: true/);
   assert.match(content, /trustedSender\(sender\)/);
   assert.match(content, /sender\.id !== api\.runtime\.id/);
@@ -198,7 +201,8 @@ test('deadline propagated, stop after awaits, triedNoChange consulted', () => {
 /* 10. Failover on lane errors + repair cooldown */
 test('400/404/422 fail over; repair failure cools lane down', () => {
   for (const st of [400, 404, 422, 429, 500, 401]) assert.equal(Logic.shouldFailover(st), true, st);
-  assert.match(panel, /applyCooldown\(state\.cooldowns, lane, 422/);
+  assert.match(panel, /applyKeyCooldown\(state\.cooldowns, lane, key, 422/);
+  assert.match(panel, /applyKeyCooldown\(state\.cooldowns, lane, key, res2\.status/, 'repair status cooldown');
   assert.match(panel, /applyCooldown\(state\.cooldowns, lane, res\.status/);
 });
 

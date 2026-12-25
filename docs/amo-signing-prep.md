@@ -76,8 +76,7 @@ Firefox-এর নতুন নিয়মে ডেটা সংগ্রহ�
 
 ## ৪. Unlisted জমা দেওয়ার ধাপ
 
-1. এক্সটেনশনের ফাইলগুলো ZIP করুন — **`manifest.json` যেন ZIP-এর একদম উপরের স্তরে (root-এ) থাকে**, কোনো ফোল্ডারের ভেতরে নয়। ফাইলের নাম `.zip` হলেই চলবে (AMO সাইন করে `.xpi` ফেরত দেবে)।
-   - ZIP-এ রাখবেন না: `.git`, `node_modules`, টেস্ট ফাইল, গোপন key/.env, অপ্রয়োজনীয় বড় ফাইল।
+1. GitHub Release থেকে **হুবহু প্রকাশিত** `browser-agent-extension-firefox-unsigned-v1.0.<run>.zip` ফাইলটি ডাউনলোড করুন — নিজে আবার build/ZIP করবেন না, প্রকাশিত ফাইলটাই সাইন করাতে হবে (exact published zip)। এর root-এই `manifest.json` আছে; AMO সাইন করে `.xpi` ফেরত দেবে।
 2. Developer Hub → **Submit a New Add-on**।
 3. "How will you distribute this add-on?" — **On your own (self-distributed / unlisted)** বেছে নিন। (AMO-র পাবলিক তালিকায় প্রকাশের অপশনটি বেছে নেবেন না।)
 4. ZIP ফাইল আপলোড করুন। AMO স্বয়ংক্রিয় যাচাই (validation) চালাবে — error থাকলে ঠিক করে আবার আপলোড করুন।

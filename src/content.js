@@ -12,10 +12,22 @@
     '[role="button"]', '[role="link"]', '[role="textbox"]', '[role="searchbox"]',
     '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="tab"]',
     '[role="menuitem"]', '[role="option"]', '[role="combobox"]',
-    '[contenteditable="true"]', '[contenteditable=""]', '[tabindex]'
+    '[contenteditable="true"]', '[contenteditable=""]',
+    '[contenteditable="plaintext-only"]', '[contenteditable]', '[tabindex]'
   ].join(',');
 
-  var state = { snapshotId: 0, refs: new Map() };
+  var state = { snapshotId: 0, refs: new Map(), stoppedRunId: null, activeRunId: null };
+
+  /* Stop flag consulted inside execute: a stop message for the active
+   * run (or a passed deadline) means click/type must NOT happen, even
+   * if the glide/press animation already finished. */
+  function stopRequested(runId, deadline) {
+    if (deadline && Date.now() >= deadline) return true;
+    if (runId != null && state.stoppedRunId === runId) return true;
+    if (runId == null && state.stoppedRunId != null &&
+        state.stoppedRunId === state.activeRunId) return true;
+    return false;
+  }
 
   /* ---------- visible cursor overlay ----------
    * Closed shadow root on a pointer-events:none host appended to
@@ -34,9 +46,10 @@
   }
 
   function isOverlayNode(el) {
-    if (!el) return false;
-    if (cursor.host && (el === cursor.host || cursor.host.contains(el))) return true;
-    return Logic.isCursorOverlayNode(el);
+    /* Identity only: page-settable id/data attributes are spoofable
+     * and are never trusted to hide a real control. */
+    if (!el || !cursor.host) return false;
+    return el === cursor.host || cursor.host.contains(el);
   }
 
   function ensureOverlay() {
@@ -69,7 +82,7 @@
       '.ripple{position:fixed;left:0;top:0;width:44px;height:44px;margin:-22px 0 0 -22px;' +
       'border:3px solid rgba(217,48,37,.8);border-radius:50%;opacity:0}' +
       '.ripple.go{animation:ba-ripple .45s ease-out}' +
-      '.badge{position:fixed;left:0;top:0;background:#f9ab00;color:#202124;' +
+      '.badge{position:fixed;left:0;top:0;white-space:nowrap;background:#f9ab00;color:#202124;' +
       'font:700 10px/1.5 system-ui,sans-serif;padding:0 4px;border-radius:3px;' +
       'box-shadow:0 1px 2px rgba(0,0,0,.4)}' +
       '@keyframes ba-ripple{from{transform:scale(.25);opacity:.85}to{transform:scale(1);opacity:0}}' +
@@ -127,7 +140,9 @@
   }
 
   var badgeTimer = null;
+  var badgeElements = null;
   function hideBadges() {
+    badgeElements = null;
     clearTimeout(badgeTimer);
     if (cursor.root) {
       var layer = cursor.root.querySelector('.badges');
@@ -142,8 +157,16 @@
   function showBadges(elements) {
     ensureOverlay();
     hideBadges();
+    badgeElements = elements;
     var layer = cursor.root.querySelector('.badges');
-    var positions = Logic.badgePositions(elements,
+    /* Fresh rects at draw time, not stale snapshot rects. */
+    var fresh = elements.map(function (info) {
+      var entry = state.refs.get(info.ref);
+      if (!entry || !entry.el.isConnected) return info;
+      var r = entry.el.getBoundingClientRect();
+      return { ref: info.ref, rect: { left: r.left, top: r.top, width: r.width, height: r.height } };
+    });
+    var positions = Logic.badgePositions(fresh,
       { width: window.innerWidth, height: window.innerHeight });
     positions.forEach(function (b) {
       var d = document.createElement('div');
@@ -156,6 +179,9 @@
       cursor.root.querySelector('.wrap').classList.add('on');
       badgeTimer = setTimeout(hideBadges, 30000);
       window.addEventListener('scroll', hideBadges, { passive: true, once: true });
+      window.addEventListener('resize', function () {
+        if (badgeElements) showBadges(badgeElements);
+      }, { passive: true, once: true });
     }
   }
 
@@ -181,20 +207,27 @@
     var duration = Logic.cursorDuration(Logic.pointDistance(from, to), reducedMotion());
     var token = ++cursor.animToken;
     if (duration === 0) { placeCursor(to); return Promise.resolve(true); }
+    /* The promise ALWAYS resolves: arrival, supersede, or the timer
+     * (background tab where rAF never fires) — never hangs. */
     return new Promise(function (resolve) {
-      var start = null;
-      /* Background tab (Firefox Android panel is its own tab): rAF may
-       * never fire, so a timer guarantees arrival instead of hanging. */
+      var settled = false;
+      var done = function (arrived) {
+        if (settled) return;
+        settled = true;
+        resolve(arrived);
+      };
       setTimeout(function () {
-        if (token === cursor.animToken) { placeCursor(to); resolve(true); }
+        if (token === cursor.animToken) { placeCursor(to); done(true); }
+        else done(false);
       }, duration + 300);
+      var start = null;
       var frame = function (now) {
-        if (token !== cursor.animToken) { resolve(false); return; }
+        if (token !== cursor.animToken) { done(false); return; }
         if (start === null) start = now;
         var t = Math.min(1, (now - start) / duration);
         placeCursor(Logic.interpolatePoint(from, to, t));
         if (t < 1) requestAnimationFrame(frame);
-        else resolve(true);
+        else done(true);
       };
       requestAnimationFrame(frame);
     });
@@ -258,12 +291,60 @@
 
   function isVisible(el) {
     if (!el || !el.isConnected) return false;
-    var style = getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+    if (el.type === 'hidden') return false;
+    var node = el;
+    var hops = 0;
+    while (node && node !== document.documentElement && hops < 12) {
+      if (node.inert) return false;
+      if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return false;
+      var style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' ||
+          style.visibility === 'collapse' || Number(style.opacity) === 0) return false;
+      if (style.contentVisibility === 'hidden') return false;
+      if (node === el && style.pointerEvents === 'none') return false;
+      var clip = String(style.clipPath || '');
+      if (/inset\(\s*(100%|5[0-9]%)/.test(clip)) return false;
+      var transform = String(style.transform || '');
+      var m = transform.match(/^matrix\(([^)]+)\)$/);
+      if (m) {
+        var parts = m[1].split(',').map(Number);
+        if (parts[0] === 0 && parts[3] === 0) return false;
+      }
+      if (/scale\(\s*0\s*\)/.test(transform)) return false;
+      node = node.parentElement;
+      hops++;
+    }
     var r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) return false;
-    if (el.type === 'hidden') return false;
     return true;
+  }
+
+  /* aria-describedby + fieldset legend context for classification. */
+  function contextTextOf(el) {
+    var parts = [];
+    var describedby = el.getAttribute && el.getAttribute('aria-describedby');
+    if (describedby) {
+      describedby.split(/\s+/).forEach(function (id) {
+        var n = document.getElementById(id);
+        if (n) parts.push(n.innerText || n.textContent || '');
+      });
+    }
+    var fieldset = el.closest && el.closest('fieldset');
+    if (fieldset) {
+      var legend = fieldset.querySelector('legend');
+      if (legend) parts.push(legend.innerText || '');
+      var flabel = fieldset.getAttribute && fieldset.getAttribute('aria-label');
+      if (flabel) parts.push(flabel);
+    }
+    return Logic.cleanText(parts.join(' '), 1000);
+  }
+
+  /* Row/ancestor context (hash only) so identical buttons in
+   * different rows get different fingerprints. */
+  function ancestorContextHash(el) {
+    var row = el.closest && el.closest('tr, li, [role="row"], [role="listitem"], article');
+    if (!row) return '';
+    return Logic.hashString(Logic.cleanText(row.innerText || row.textContent || '', 500));
   }
 
   function labelOf(el) {
@@ -328,6 +409,7 @@
       name: form.getAttribute ? (form.getAttribute('name') || '') : '',
       label: Logic.cleanText(label, 120),
       action: form.getAttribute ? (form.getAttribute('action') || '') : '',
+      target: form.getAttribute ? (form.getAttribute('target') || '') : '',
       method: (form.getAttribute ? (form.getAttribute('method') || '') : '').toLowerCase()
     };
   }
@@ -346,7 +428,7 @@
       type: (el.type || '').toLowerCase(),
       role: roleOf(el),
       label: Logic.cleanText(fullLabel, Logic.MAX_LABEL),
-      labelFull: Logic.cleanText(fullLabel, 500),
+      labelFull: Logic.cleanText(fullLabel, 10000), /* classification: untruncated, cap high */
       ariaLabel: el.getAttribute ? (el.getAttribute('aria-label') || '') : '',
       placeholder: el.placeholder || '',
       id: el.id || '',
@@ -355,6 +437,9 @@
       autocomplete: el.getAttribute ? (el.getAttribute('autocomplete') || '') : '',
       inputMode: el.getAttribute ? (el.getAttribute('inputmode') || '') : '',
       href: tag === 'a' ? (el.getAttribute('href') || '') : '',
+      targetAttr: el.getAttribute ? (el.getAttribute('target') || '') : '',
+      contextText: contextTextOf(el),
+      contextHash: ancestorContextHash(el),
       formContext: formContext,
       formAction: formContext ? formContext.action : '',
       disabled: !!(el.disabled || el.getAttribute && el.getAttribute('aria-disabled') === 'true'),
@@ -373,7 +458,7 @@
         return { label: Logic.cleanText(o.text || o.value || '', 60), selected: !!o.selected };
       });
     }
-    if (info.secret || info.sensitiveValue) info.value = null;
+    if (info.secret || info.sensitiveValue || info.type === 'file') info.value = null;
     else if (tag === 'input' || tag === 'textarea' || tag === 'select') info.value = el.value || '';
     else if (el.isContentEditable) info.value = Logic.cleanText(el.innerText || '', 40);
     info.fingerprint = Logic.fingerprint(info);
@@ -395,24 +480,39 @@
     if (dialog && dialog.matches && dialog.matches(SELECTOR)) nodes.unshift(dialog);
 
     var seen = new Set();
-    var elements = [];
-    var omitted = 0;
+    var candidates = [];
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
       if (isOverlayNode(el)) continue;
       if (seen.has(el)) continue;
       seen.add(el);
+      if (el.hasAttribute && el.hasAttribute('contenteditable') &&
+          !el.isContentEditable &&
+          !/^(a|button|input|select|textarea|summary)$/i.test(el.tagName) &&
+          !(el.getAttribute && el.getAttribute('role'))) continue;
       var ti = el.getAttribute && el.getAttribute('tabindex');
       if (ti !== null && ti !== undefined && parseInt(ti, 10) < 0 &&
           !/^(a|button|input|select|textarea|summary)$/i.test(el.tagName) &&
           !(el.getAttribute && el.getAttribute('role'))) continue;
       if (!isVisible(el)) continue;
-      if (elements.length >= Logic.MAX_REFS) { omitted++; continue; }
-      var ref = elements.length + 1;
-      var info = describe(el, ref);
-      elements.push(info);
-      state.refs.set(ref, { el: el, info: info });
+      candidates.push(el);
     }
+    /* Viewport-first before the 100-ref cap; describe() (expensive)
+     * runs only for the elements that make the cap. */
+    var folded = candidates.map(function (el) {
+      var r = el.getBoundingClientRect();
+      return { el: el, fold: r.bottom < 0 ? 'above' : (r.top > window.innerHeight ? 'below' : 'in') };
+    });
+    var ordered = Logic.viewportFirst(folded);
+    var elements = [];
+    var omitted = 0;
+    ordered.forEach(function (item) {
+      if (elements.length >= Logic.MAX_REFS) { omitted++; return; }
+      var ref = elements.length + 1;
+      var info = describe(item.el, ref);
+      elements.push(info);
+      state.refs.set(ref, { el: item.el, info: info });
+    });
 
     var iframes = Array.prototype.slice.call(document.querySelectorAll('iframe')).slice(0, 10).map(function (f) {
       var cross = false;
@@ -429,9 +529,18 @@
      * card field at position 150 or outside an open dialog still
      * pauses the run. Descriptors carry no values. */
     var safetyElements = [];
+    var safetyTruncated = false;
     var fields = document.querySelectorAll(
-      'input, textarea, select, [role="textbox"], [role="searchbox"], [contenteditable="true"]');
+      'input, textarea, select, [role="textbox"], [role="searchbox"],' +
+      '[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]');
+    var scanStart = Date.now();
     for (var f = 0; f < fields.length; f++) {
+      /* Bounded scan: huge pages cannot stall the agent; truncation
+       * itself pauses the run (classifySafety) instead of guessing. */
+      if (f >= 1000 || (f % 50 === 49 && Date.now() - scanStart > 250)) {
+        safetyTruncated = true;
+        break;
+      }
       var fel = fields[f];
       if (isOverlayNode(fel) || fel.type === 'hidden') continue;
       if (!isVisible(fel)) continue;
@@ -439,6 +548,17 @@
       finfo.value = null;
       safetyElements.push(finfo);
     }
+    /* Div-based CAPTCHA widgets. */
+    var captchaElements = Array.prototype.slice.call(document.querySelectorAll(
+      '.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey],' +
+      'div[class*="recaptcha"], div[class*="turnstile"], div[class*="hcaptcha"]'
+    )).slice(0, 10).filter(function (n) { return !isOverlayNode(n); }).map(function (n) {
+      return {
+        tag: n.tagName.toLowerCase(), className: String(n.className || ''),
+        id: n.id || '', title: n.title || '',
+        ariaLabel: n.getAttribute ? (n.getAttribute('aria-label') || '') : ''
+      };
+    });
 
     showBadges(elements);
     return {
@@ -448,6 +568,10 @@
       dialog: !!dialog,
       elements: elements,
       safetyElements: safetyElements,
+      safetyTruncated: safetyTruncated,
+      captchaElements: captchaElements,
+      domHash: pageState().domHash,
+      textHash: pageState().textHash,
       iframes: iframes,
       excerpt: excerpt,
       omitted: omitted
@@ -465,24 +589,31 @@
       };
       var observer = new MutationObserver(function () {
         clearTimeout(quiet);
-        quiet = setTimeout(finish, 300);
+        quiet = setTimeout(finish, 250);
       });
       try {
         observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
       } catch (e) { resolve(); return; }
-      quiet = setTimeout(finish, 300);
-      setTimeout(finish, 2500);
+      quiet = setTimeout(finish, 180); /* adaptive: quiet page settles fast */
+      setTimeout(finish, 2000);
     });
   }
 
+  function sampledHash(str) {
+    var t = String(str || '');
+    var mid = Math.floor(t.length / 2);
+    return Logic.hashString(t.length + '|' + t.slice(0, 2000) + '|' +
+      t.slice(mid, mid + 2000) + '|' + t.slice(-2000));
+  }
   function pageState() {
     var text = document.body ? (document.body.innerText || '') : '';
+    var html = document.documentElement ? document.documentElement.innerHTML : '';
+    if (cursor.host) html = html.replace(cursor.host.outerHTML, '');
     return {
       url: location.href,
       scrollY: window.scrollY,
-      textHash: Logic.hashString(text.slice(0, 4000) + '|' + text.length),
-      domHash: Logic.hashString(String(document.documentElement.innerHTML.length -
-        (cursor.host ? cursor.host.outerHTML.length : 0)))
+      textHash: sampledHash(text),
+      domHash: sampledHash(html)
     };
   }
 
@@ -562,31 +693,45 @@
       el.dispatchEvent(new Event('change', { bubbles: true }));
     }
     if (submit) {
-      ['keydown', 'keypress', 'keyup'].forEach(function (name) {
-        el.dispatchEvent(new KeyboardEvent(name, {
-          bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13
-        }));
-      });
+      /* Enter XOR requestSubmit, never both (double submit): a real
+       * form is submitted via requestSubmit; a form-less JS chat box
+       * gets the Enter key events its handler listens for. */
       var form = el.form || (el.closest && el.closest('form'));
       if (form && typeof form.requestSubmit === 'function') {
         try { form.requestSubmit(); } catch (e) {}
+      } else {
+        ['keydown', 'keypress', 'keyup'].forEach(function (name) {
+          el.dispatchEvent(new KeyboardEvent(name, {
+            bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13
+          }));
+        });
       }
     }
     return true;
   }
 
-  async function execute(action, snapshotId) {
+  async function execute(action, snapshotId, opts) {
+    opts = opts || {};
+    var runId = opts.runId != null ? opts.runId : null;
+    var deadline = opts.deadline || 0;
+    state.activeRunId = runId;
+    var stopped = function () { return stopRequested(runId, deadline); };
     hideBadges();
     var before = pageState();
     try {
+      if (stopped()) return { ok: false, stopped: true, change: 'error' };
       if (action.a === 'scroll') {
         if (action.ref) {
           var rv = revalidate(action, snapshotId);
           if (rv.decision === 'stale') return { ok: false, stale: true, reason: rv.reason };
           await ensureVisible(rv.el);
+          if (stopped()) return { ok: false, stopped: true, change: 'error' };
           var sc = elementCenter(rv.el);
           showRing(rv.el);
           await glideTo(sc.x, sc.y);
+          /* Revalidate the scroll target after the glide. */
+          var rv2 = revalidate(action, snapshotId);
+          if (rv2.decision === 'stale') return { ok: false, stale: true, reason: rv2.reason };
           setCursorState('wait');
         } else {
           ensureOverlay();
@@ -604,31 +749,32 @@
       if (action.a === 'wait') {
         ensureOverlay();
         setCursorState('wait');
-        await new Promise(function (r) { setTimeout(r, action.ms || 1000); });
+        var waitMs = Math.min(action.ms || 1000,
+          deadline ? Math.max(0, deadline - Date.now()) : (action.ms || 1000));
+        await new Promise(function (r) { setTimeout(r, waitMs); });
+        if (stopped()) return { ok: false, stopped: true, change: 'error' };
         scheduleCursorHide();
         return { ok: true, change: Logic.classifyChange(before, pageState()) };
       }
       if (action.a === 'click' || action.a === 'type') {
         var entry = state.refs.get(action.ref);
+        /* Clicking a secret field is gated too, not only typing. */
         if (entry && Logic.isSecretElement(entry.info)) {
           return { ok: false, blocked: 'secret-field', change: 'error' };
         }
         var check = revalidate(action, snapshotId);
         if (check.decision === 'stale') return { ok: false, stale: true, reason: check.reason };
         var el = check.el;
-        var liveInfo = describe(el, action.ref);
-        if (Logic.isSecretElement(liveInfo)) {
+        if (Logic.isSecretElement(describe(el, action.ref))) {
           return { ok: false, blocked: 'secret-field', change: 'error' };
         }
-        /* Visible approach: smooth-scroll if needed, ring the target,
-         * glide the cursor to its centre — then re-validate, because
-         * the page may have changed during the glide. Any mismatch is
-         * stale (re-snapshot); we never act on a lookalike element. */
         await ensureVisible(el);
+        if (stopped()) { hideCursorNow(); return { ok: false, stopped: true, change: 'error' }; }
         if (!el.isConnected) return { ok: false, stale: true, reason: 'disconnected' };
         showRing(el);
         var center = elementCenter(el);
         await glideTo(center.x, center.y);
+        if (stopped()) { hideCursorNow(); return { ok: false, stopped: true, change: 'error' }; }
         var again = revalidate(action, snapshotId);
         if (again.decision === 'stale') {
           hideCursorNow();
@@ -645,12 +791,38 @@
         if (action.a === 'click') {
           setCursorState('arrive-click');
           await pressEffect(point.x, point.y);
+          /* Final gates after the press effect: stop/deadline and a
+           * fresh revalidation. If either fails, do NOT click. */
+          if (stopped()) { hideCursorNow(); return { ok: false, stopped: true, change: 'error' }; }
+          var finalCheck = revalidate(action, snapshotId);
+          if (finalCheck.decision === 'stale') {
+            hideCursorNow();
+            return { ok: false, stale: true, reason: finalCheck.reason };
+          }
+          el = finalCheck.el;
+          if (Logic.isSecretElement(describe(el, action.ref))) {
+            hideCursorNow();
+            return { ok: false, blocked: 'secret-field', change: 'error' };
+          }
           nativeClick(el);
           await settle();
           scheduleCursorHide();
           return { ok: true, change: Logic.classifyChange(before, pageState()) };
         }
         setCursorState('arrive-type');
+        /* Focus, then revalidate: focus handlers can swap the field. */
+        try { el.focus(); } catch (e) {}
+        if (stopped()) { hideCursorNow(); return { ok: false, stopped: true, change: 'error' }; }
+        var focusCheck = revalidate(action, snapshotId);
+        if (focusCheck.decision === 'stale') {
+          hideCursorNow();
+          return { ok: false, stale: true, reason: focusCheck.reason };
+        }
+        el = focusCheck.el;
+        if (Logic.isSecretElement(describe(el, action.ref))) {
+          hideCursorNow();
+          return { ok: false, blocked: 'secret-field', change: 'error' };
+        }
         var typed = typeInto(el, action.text || '', !!action.submit);
         await new Promise(function (r) { setTimeout(r, reducedMotion() ? 60 : 300); });
         await settle();
@@ -678,6 +850,9 @@
     if (!trustedSender(sender)) return;
     if (msg.type === 'ping') { sendResponse({ ok: true }); return; }
     if (msg.type === 'cursor-hide' || msg.type === 'stop') {
+      if (msg.type === 'stop') {
+        state.stoppedRunId = msg.runId != null ? msg.runId : state.activeRunId;
+      }
       hideCursorNow();
       sendResponse({ ok: true });
       return;
@@ -695,7 +870,10 @@
         sendResponse({ ok: false, error: 'bad-action', change: 'error' });
         return;
       }
-      execute(validated.action, snapshotId).then(sendResponse);
+      execute(validated.action, snapshotId, {
+        runId: msg.runId != null ? msg.runId : null,
+        deadline: typeof msg.deadline === 'number' ? msg.deadline : 0
+      }).then(sendResponse);
       return true;
     }
   });

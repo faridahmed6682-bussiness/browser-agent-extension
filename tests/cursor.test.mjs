@@ -78,12 +78,12 @@ test('scrollBehavior respects prefers-reduced-motion', () => {
   assert.equal(Logic.scrollBehavior(true), 'auto');
 });
 
-test('isCursorOverlayNode recognises only our overlay', () => {
-  assert.equal(Logic.isCursorOverlayNode({ id: 'browser-agent-cursor-host' }), true);
-  assert.equal(Logic.isCursorOverlayNode({ dataset: { browserAgentCursor: '1' } }), true);
-  assert.equal(Logic.isCursorOverlayNode({ id: 'submit', dataset: {} }), false);
+test('isCursorOverlayNode trusts no page-settable attribute (spoofing)', () => {
+  assert.equal(Logic.isCursorOverlayNode({ id: 'browser-agent-cursor-host' }), false);
+  assert.equal(Logic.isCursorOverlayNode({ dataset: { browserAgentCursor: '1' } }), false);
   assert.equal(Logic.isCursorOverlayNode(null), false);
-  assert.equal(Logic.isCursorOverlayNode({}), false);
+  assert.match(content, /el === cursor\.host \|\| cursor\.host\.contains\(el\)/,
+    'content compares node identity only');
 });
 
 test('content overlay: closed shadow root, pointer-events none, outside body', () => {
@@ -115,5 +115,5 @@ test('cursor hides on idle timer, stop message, and panel run end', () => {
   assert.match(content, /CURSOR_IDLE_HIDE_MS/);
   assert.match(content, /msg\.type === 'cursor-hide' \|\| msg\.type === 'stop'/);
   assert.match(panel, /type: 'cursor-hide'/);
-  assert.match(panel, /hideCursor\(\);\n      state\.running = false;/);
+  assert.match(panel, /hideCursor\(\);\n      state\.runActive = false;/);
 });
