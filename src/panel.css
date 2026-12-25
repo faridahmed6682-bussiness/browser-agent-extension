@@ -1,0 +1,50 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 12px;
+  font-family: system-ui, "Noto Sans Bengali", sans-serif;
+  font-size: 15px; line-height: 1.5;
+  background: #fff; color: #1a1a1a;
+}
+@media (prefers-color-scheme: dark) {
+  body { background: #17181c; color: #ececec; }
+  textarea, input, select { background: #22242a; color: #ececec; border-color: #444; }
+  #log div { border-color: #333; }
+  .lane { border-color: #333; }
+  #card { background: #2a2118; border-color: #8a6d3b; }
+}
+h1 { font-size: 19px; margin: 0; }
+h2 { font-size: 15px; margin: 14px 0 4px; }
+#status { margin: 2px 0 10px; opacity: .75; font-size: 13px; }
+#log { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+#log div { border: 1px solid #ddd; border-radius: 8px; padding: 7px 10px; overflow-wrap: anywhere; }
+#log .me { align-self: flex-end; background: rgba(30, 110, 255, .12); }
+#log .step { font-size: 13px; opacity: .9; }
+#log .done { border-color: #2e7d32; }
+#log .err { border-color: #b3261e; }
+#card {
+  border: 1px solid #d9a441; background: #fff8e6; border-radius: 10px;
+  padding: 12px; margin-bottom: 10px;
+}
+label { display: block; margin: 10px 0 4px; font-weight: 600; }
+textarea, input, select {
+  width: 100%; padding: 9px; border: 1px solid #bbb; border-radius: 8px;
+  font: inherit;
+}
+.row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+button {
+  font: inherit; padding: 10px 16px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #888; background: transparent; color: inherit;
+  min-height: 44px;
+}
+#start { background: #1e6eff; border-color: #1e6eff; color: #fff; flex: 1; }
+#stop.danger { background: #b3261e; border-color: #b3261e; color: #fff; flex: 1; }
+button[disabled] { opacity: .45; cursor: default; }
+button.mode-on { outline: 3px solid #1e6eff; font-weight: 700; }
+.hint { font-size: 13px; opacity: .78; }
+details { margin-top: 16px; border-top: 1px solid #ccc; padding-top: 10px; }
+summary { font-weight: 700; cursor: pointer; padding: 6px 0; }
+.lane { border: 1px solid #ddd; border-radius: 10px; padding: 10px; margin: 10px 0; }
+.lane .row { align-items: center; }
+.lane label { font-weight: 500; font-size: 13px; }
+.lane .check { display: flex; gap: 8px; align-items: center; }
+.lane .check input { width: auto; }

@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Unit tests
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test 'tests/*.test.mjs' 2>&1 | tee test.log
+
+      - name: Build dist/chrome and dist/firefox
+        shell: bash
+        run: |
+          set -o pipefail
+          node build.mjs --version "1.0.${{ github.run_number }}" 2>&1 | tee build.log
+          node -e "JSON.parse(require('fs').readFileSync('dist/chrome/manifest.json','utf8')); JSON.parse(require('fs').readFileSync('dist/firefox/manifest.json','utf8')); console.log('manifest JSON ok')"
+
+      - name: Secret-pattern gate
+        shell: bash
+        run: |
+          set -o pipefail
+          BAD='<red''acted>'
+          if grep -RIn --exclude-dir=.git --exclude-dir=dist --exclude-dir=node_modules -F "$BAD" . ; then
+            echo "FAIL: redaction marker found in staged files" | tee -a secret.log
+            exit 1
+          fi
+          if grep -RInE --exclude-dir=.git --exclude-dir=dist --exclude-dir=node_modules \
+              '(sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bap]-[A-Za-z0-9-]{10,})' . ; then
+            echo "FAIL: key-shaped string found" | tee -a secret.log
+            exit 1
+          fi
+          echo "secret gate ok" | tee secret.log
+
+      - name: Zip artifacts
+        shell: bash
+        run: |
+          set -o pipefail
+          (cd dist/chrome && zip -qr ../../browser-agent-chrome.zip .)
+          (cd dist/firefox && zip -qr ../../browser-agent-firefox.xpi .)
+          sha256sum browser-agent-chrome.zip browser-agent-firefox.xpi | tee sha256.log
+          {
+            echo "## Browser Agent build"
+            echo '```'
+            cat sha256.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-agent-dist
+          path: |
+            browser-agent-chrome.zip
+            browser-agent-firefox.xpi
+
+      - name: Release on push to main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -o pipefail
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" browser-agent-chrome.zip browser-agent-firefox.xpi \
+            --title "Browser Agent $TAG" \
+            --notes "Chrome: load unpacked / zip. Firefox: signed XPI via AMO unlisted needed for persistent install (see README)." \
+          || gh release upload "$TAG" browser-agent-chrome.zip browser-agent-firefox.xpi --clobber
+
+      - name: Failure summary (exact failing lines)
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## CI failure — exact failing lines"
+            echo '```'
+            for f in test.log build.log secret.log sha256.log; do
+              if [ -f "$f" ]; then
+                echo "--- $f (fail/error lines) ---"
+                grep -inE 'fail|error|not ok' "$f" | head -n 100 || true
+                echo "--- $f (tail) ---"
+                tail -n 50 "$f" || true
+              fi
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ব্রাউজার এজেন্ট</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<header>
+  <h1>ব্রাউজার এজেন্ট</h1>
+  <p id="status" role="status">প্রস্তুত</p>
+</header>
+
+<main>
+  <section aria-label="লগ">
+    <div id="log" aria-live="polite"></div>
+    <div id="card" hidden></div>
+  </section>
+
+  <section aria-label="নির্দেশ">
+    <label for="goal">কী করতে হবে, বাংলায় লিখুন</label>
+    <textarea id="goal" rows="3" placeholder="যেমন: এই পেজে দামটা খুঁজে বলো"></textarea>
+    <div class="row">
+      <button id="start" type="button">শুরু করুন</button>
+      <button id="stop" type="button" class="danger">থামুন</button>
+    </div>
+    <p class="hint">থামুন বোতাম সবসময় দেখা যাবে। পাসওয়ার্ড/OTP/কার্ডের ধাপ এলে এজেন্ট থেমে যাবে — সেটা আপনি নিজে করবেন।</p>
+  </section>
+
+  <details id="settings">
+    <summary>সেটিংস — মডেলের লেন ও চাবি</summary>
+    <p class="hint">চাবি শুধু এই ব্রাউজারের storage-এ থাকে, লগে কখনো দেখানো হয় না। চ্যাটে চাবি পাঠাবেন না।</p>
+    <div id="lanes"></div>
+    <button id="add-lane" type="button">+ আরেকটি লেন</button>
+    <label for="max-steps">সর্বোচ্চ ধাপ (৫–৪০)</label>
+    <input id="max-steps" type="number" min="5" max="40" step="1" value="20">
+    <h2>এই সাইটের অনুমতি</h2>
+    <p class="hint" id="site-origin">সাইট: —</p>
+    <div class="row" role="group" aria-label="সাইটের অনুমতি">
+      <button type="button" data-mode="allow">Allow</button>
+      <button type="button" data-mode="ask">Ask</button>
+      <button type="button" data-mode="block">Block</button>
+    </div>
+    <p class="hint">Ask (সাধারণ): পাঠানো/কেনা/মোছার মতো কাজে আগে জিজ্ঞেস করবে। Allow: জিজ্ঞেস না করে করবে (পাসওয়ার্ড/OTP/কার্ডে তবু থামবে)। Block: এই সাইটে এজেন্ট চলবে না।</p>
+    <button id="save" type="button">সেভ করুন</button>
+    <p id="save-note" class="hint" role="status"></p>
+  </details>
+</main>
+
+<script src="logic.js"></script>
+<script src="panel.js"></script>
+</body>
+</html>
