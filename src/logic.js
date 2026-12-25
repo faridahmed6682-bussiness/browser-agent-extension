@@ -1140,6 +1140,7 @@ var Logic = (function () {
      * div, not only an iframe) pause the run. */
     var signals = (snapshot && snapshot.captchaElements) || [];
     for (i = 0; i < signals.length; i++) {
+      if (signals[i] && signals[i].visible === false) continue;
       var sigText = [signals[i].className, signals[i].id, signals[i].name,
         signals[i].title, signals[i].alt, signals[i].placeholder,
         signals[i].ariaLabel, signals[i].src,
@@ -1161,6 +1162,7 @@ var Logic = (function () {
     }
     var frames = (snapshot && snapshot.iframes) || [];
     for (i = 0; i < frames.length; i++) {
+      if (frames[i] && frames[i].visible === false) continue;
       var ftext = String(frames[i].src || '') + ' ' + String(frames[i].title || '');
       /* A visible cross-origin frame's contents cannot be scanned:
        * it may hold a password/OTP/payment form whatever its src
@@ -1813,21 +1815,116 @@ var Logic = (function () {
     return null;
   }
 
+  var DELETE_ONLY_RE = /\b(delete|remove|erase|destroy|purge|wipe|revoke|terminate|deactivate|close[-_ ]?account|clear[-_ ]?all|empty[-_ ]?trash|move[-_ ]?to[-_ ]?trash|trash|discard)\b/i;
+  var DELETE_ONLY_BN = ['মুছুন', 'মুছে ফেলুন', 'মুছে দিন', 'ডিলিট করুন', 'ডিলিট', 'সরিয়ে ফেলুন', 'ট্র্যাশ'];
+  var PAYMENT_ONLY_RE = /\b(place (?:your |a |the )?bid|make (?:your |a |the )?bid|submit (?:your |a |the )?bid|bid now|bid on|pay|payment|checkout|purchase|buy|buy[-_ ]?now|order|place[-_ ]?order|complete[-_ ]?order|confirm[-_ ]?order|complete[-_ ]?purchase|send[-_ ]?money|transfer|withdraw|donate|donation|subscribe|upgrade|renew|refund|charge)\b/i;
+  var PAYMENT_ONLY_BN = ['পেমেন্ট', 'কিনুন', 'অর্ডার', 'চেকআউট', 'টাকা পাঠান', 'ফেরত দিন', 'চার্জ করুন', 'আপগ্রেড', 'রিনিউ'];
+
+  function normalizeConfirmPolicy(policy) {
+    return (policy === 'delete_only' || policy === 'delete_payment' || policy === 'standard')
+      ? policy : 'standard';
+  }
+
+  function hasPathToken(rawUrl, tokenRe, compactRe) {
+    var path = pathOfDest(rawUrl);
+    if (!path) return false;
+    var segs = String(path).split('/');
+    for (var i = 0; i < segs.length; i++) {
+      var seg = segs[i];
+      if (!seg) continue;
+      try { seg = decodeURIComponent(seg); } catch (e) {}
+      var toks = seg.toLowerCase().split(/[-_.]+/).filter(Boolean).map(function (t) { return t.replace(/s$/, ''); });
+      if (compactRe && compactRe.test(toks.join(''))) return true;
+      if (toks.some(function (t) { return tokenRe.test(t); })) return true;
+    }
+    var q = String(rawUrl || '').split('?')[1] || '';
+    return !!(q && tokenRe.test(identWords(q)));
+  }
+
+  function isDeleteActionPath(rawUrl) {
+    return hasPathToken(
+      rawUrl,
+      /^(delete|remove|erase|destroy|purge|wipe|revoke|terminate|deactivate|trash|discard)$/,
+      /(deleteaccount|closeaccount|clearall|emptytrash|movetotrash)/
+    );
+  }
+
+  function isPaymentActionPath(rawUrl) {
+    return hasPathToken(
+      rawUrl,
+      /^(pay|payment|checkout|purchase|buy|subscribe|transfer|withdraw|donate|donation|upgrade|renew|refund|charge)$/,
+      /(placeorder|orderconfirm|confirmorder|confirmpurchase|paynow|transfermoney|buynow|sendmoney|placebid|makebid|submitbid|bidnow)/
+    );
+  }
+
+  function isDeleteElement(el, destOverride) {
+    if (!el) return false;
+    var labelled = el.labelledControl || {};
+    var checkText = function (x) {
+      if (!x) return false;
+      var t = labelTextOf(x) + ' ' + identTextOf(x);
+      if (DELETE_ONLY_RE.test(t)) return true;
+      return DELETE_ONLY_BN.some(function (w) { return t.indexOf(w) !== -1; });
+    };
+    if (checkText(el) || checkText(labelled)) return true;
+    var form = el.formContext || {};
+    var labelledForm = labelled.formContext || {};
+    var dest = destOverride != null ? destOverride : clickDestination(el);
+    var hiddenActs = [form.hiddenAction, labelledForm.hiddenAction, el.submitValue, labelled.submitValue]
+      .filter(Boolean).map(identWords).join(' ');
+    if (/\b(delete|remove|erase|destroy|purge|wipe|revoke|terminate|deactivate|trash|discard|clear all|close account|empty trash|move to trash)\b/.test(hiddenActs)) {
+      return true;
+    }
+    return [dest, el.href, labelled.href, el.ancestorHref, labelled.ancestorHref,
+      form.action, labelledForm.action, labelled.formAction, el.formAction]
+      .some(function (u) { return u && isDeleteActionPath(u); });
+  }
+
+  function isPaymentElement(el, destOverride) {
+    if (!el) return false;
+    var labelled = el.labelledControl || {};
+    var checkText = function (x) {
+      if (!x) return false;
+      var t = labelTextOf(x) + ' ' + identTextOf(x);
+      if (PAYMENT_ONLY_RE.test(t) || DONATE_BN_RE.test(t) || BID_BN_RE.test(t) || BARE_BID_RE.test(t)) return true;
+      return PAYMENT_ONLY_BN.some(function (w) { return t.indexOf(w) !== -1; });
+    };
+    if (checkText(el) || checkText(labelled)) return true;
+    var form = el.formContext || {};
+    var labelledForm = labelled.formContext || {};
+    var dest = destOverride != null ? destOverride : clickDestination(el);
+    var hiddenActs = [form.hiddenAction, labelledForm.hiddenAction, el.submitValue, labelled.submitValue]
+      .filter(Boolean).map(identWords).join(' ');
+    if (/\b(pay|payment|checkout|purchase|buy|subscribe|transfer|withdraw|donate|donation|upgrade|renew|refund|charge|place bid|make bid|submit bid|bid now)\b/.test(hiddenActs)) {
+      return true;
+    }
+    return [dest, el.href, labelled.href, el.ancestorHref, labelled.ancestorHref,
+      form.action, labelledForm.action, labelled.formAction, el.formAction]
+      .some(function (u) { return u && isPaymentActionPath(u); });
+  }
+
   /* One decision point for click/type/navigate/back. */
   function confirmationDecision(opts) {
     opts = opts || {};
     var action = opts.action || {};
     var mode = opts.mode || 'ask';
+    var policy = normalizeConfirmPolicy(opts.confirmPolicy);
     if (action.a === 'fetch_page' && !isPublicHttpUrl(action.url)) {
       return { confirm: false, blocked: 'private-host', reason: 'non-public-url' };
     }
     if (action.a === 'navigate' || action.a === 'new_tab' || action.a === 'fetch_page') {
       var risk = navigateRisk(action.url, opts.origin, opts.siteModes);
       if (risk.blocked) return { confirm: false, blocked: risk.blocked, reason: risk.reason };
+      if (policy !== 'standard') {
+        if (isDeleteActionPath(action.url)) return { confirm: true, reason: 'delete' };
+        if (policy === 'delete_payment' && isPaymentActionPath(action.url)) return { confirm: true, reason: 'payment' };
+        return { confirm: false, reason: 'policy-auto' };
+      }
       if (risk.confirm) return { confirm: true, reason: risk.reason };
       return { confirm: false, reason: 'same-origin' };
     }
     if (action.a === 'close_tab') {
+      if (policy !== 'standard') return { confirm: false, reason: 'policy-auto' };
       var created = opts.createdTabIds;
       var ownedByAgent = created && typeof created.has === 'function'
         ? created.has(action.tabId)
@@ -1841,6 +1938,27 @@ var Logic = (function () {
     var target = opts.target || null;
     var acts = action.a === 'click' || (action.a === 'type' && action.submit);
     if (!acts || !target) return { confirm: false, reason: 'routine' };
+    if (policy !== 'standard') {
+      if (action.a === 'type' && action.submit) {
+        var subDest = submitDestination(target);
+        var subGate = destinationDecision(subDest, opts);
+        if (subGate && subGate.blocked) return subGate;
+        if (isDeleteElement(target, subDest)) return { confirm: true, reason: 'delete' };
+        if (policy === 'delete_payment' && isPaymentElement(target, subDest)) return { confirm: true, reason: 'payment' };
+        return { confirm: false, reason: 'policy-auto' };
+      }
+      var clkDest = clickDestination(target);
+      var clkDests = allClickDestinations(target);
+      for (var pdi = 0; pdi < clkDests.length; pdi++) {
+        var pGate = destinationDecision(clkDests[pdi], {
+          origin: opts.origin, currentUrl: opts.currentUrl, siteModes: opts.siteModes
+        });
+        if (pGate && pGate.blocked) return pGate;
+      }
+      if (isDeleteElement(target, clkDest)) return { confirm: true, reason: 'delete' };
+      if (policy === 'delete_payment' && isPaymentElement(target, clkDest)) return { confirm: true, reason: 'payment' };
+      return { confirm: false, reason: 'policy-auto' };
+    }
     if (action.a === 'type' && action.submit) {
       var form = target.formContext || {};
       /* Gate the destination requestSubmit(defaultSubmitter)
@@ -2314,7 +2432,7 @@ var Logic = (function () {
       if (typeof obj.ref === 'number' && Number.isInteger(obj.ref) && obj.ref >= 1) {
         parsedRef = obj.ref;
       } else if (typeof obj.ref === 'string') {
-        var rm = /^@e([1-9]\d*)$/.exec(obj.ref.trim());
+        var rm = /^(?:@e|e|@)([1-9]\d*)$/i.exec(obj.ref.trim());
         if (rm) parsedRef = Number(rm[1]);
       }
       if (!parsedRef) {
@@ -2350,7 +2468,7 @@ var Logic = (function () {
         if (typeof obj.ref === 'number' && Number.isInteger(obj.ref) && obj.ref >= 1) {
           sRef = obj.ref;
         } else if (typeof obj.ref === 'string') {
-          var srm = /^@e([1-9]\d*)$/.exec(obj.ref.trim());
+          var srm = /^(?:@e|e|@)([1-9]\d*)$/i.exec(obj.ref.trim());
           if (srm) sRef = Number(srm[1]);
         }
         if (!sRef) {
@@ -2370,6 +2488,28 @@ var Logic = (function () {
     return { ok: true, action: out };
   }
 
+  function sanitizeJsonControlChars(str) {
+    var out = '';
+    var inStr = false;
+    var esc = false;
+    for (var i = 0; i < str.length; i++) {
+      var ch = str[i];
+      if (inStr) {
+        if (esc) { esc = false; out += ch; continue; }
+        if (ch === '\\') { esc = true; out += ch; continue; }
+        if (ch === '"') { inStr = false; out += ch; continue; }
+        if (ch === '\n') { out += '\\n'; continue; }
+        if (ch === '\r') { out += '\\r'; continue; }
+        if (ch === '\t') { out += '\\t'; continue; }
+        out += ch;
+      } else {
+        if (ch === '"') inStr = true;
+        out += ch;
+      }
+    }
+    return out;
+  }
+
   function parseAction(raw) {
     var text = String(raw == null ? '' : raw);
     text = text.replace(/<think>[\s\S]*?<\/think>/gi, ' ');
@@ -2377,7 +2517,17 @@ var Logic = (function () {
     var json = firstBalancedJson(text);
     if (!json) return { ok: false, error: 'no-json' };
     var obj;
-    try { obj = JSON.parse(json); } catch (e) { return { ok: false, error: 'json-parse' }; }
+    try { obj = JSON.parse(json); } catch (e) {
+      try { obj = JSON.parse(sanitizeJsonControlChars(json)); }
+      catch (e2) { return { ok: false, error: 'json-parse' }; }
+    }
+    if (obj && typeof obj === 'object' && !Array.isArray(obj) && typeof obj.a !== 'string') {
+      if (obj.action && typeof obj.action === 'object' && !Array.isArray(obj.action)) {
+        obj = obj.action;
+      } else if (Array.isArray(obj.actions) && obj.actions[0] && typeof obj.actions[0] === 'object') {
+        obj = obj.actions[0];
+      }
+    }
     return validateAction(obj);
   }
 
@@ -2758,18 +2908,18 @@ var Logic = (function () {
   function buildModelRequest(lane, messages, opts) {
     opts = opts || {};
     var base = String(lane.baseUrl || '').replace(/\/+$/, '');
+    var kind = providerKind(lane);
     var body = {
       model: lane.model,
       messages: messages,
       temperature: 0.1,
-      max_tokens: 320
+      max_tokens: opts.maxTokens || (kind === 'gemini' ? 1200 : 320)
     };
     if (opts.jsonMode !== false) body.response_format = { type: 'json_object' };
-    var kind = providerKind(lane);
     if (kind === 'groq') body.reasoning_effort = 'none';
     else if (kind === 'openrouter') body.reasoning = { effort: 'none', exclude: true };
     /* Gemini via OpenAI-compat: thinking controls are not part of the
-     * compat surface, so nothing extra is sent (best effort). */
+     * compat surface, so give enough max_tokens for thinking + JSON. */
     return { url: base + '/chat/completions', body: body, kind: kind };
   }
 
@@ -3115,6 +3265,22 @@ var Logic = (function () {
       try { edgePath = decodeURIComponent(edgePath); } catch (e) {}
       if (edgePath === '/addons' ||
           edgePath.indexOf('/addons/') === 0) return true;
+    }
+    return false;
+  }
+
+  function isTabStillTransitioning(tab) {
+    if (!tab || typeof tab !== 'object') return false;
+    var pending = String(tab.pendingUrl || '').trim();
+    if (pending) {
+      return isWebTab({ url: pending }) && !isRestrictedTabUrl(pending);
+    }
+    var url = String(tab.url || '').trim();
+    if (tab.status === 'loading') {
+      if (!url || /^about:blank$/i.test(url) ||
+          /^(?:chrome|edge|brave|opera|vivaldi):\/\/newtab\/?$/i.test(url)) {
+        return true;
+      }
     }
     return false;
   }
@@ -5038,6 +5204,9 @@ var Logic = (function () {
     isConsequentialElement: isConsequentialElement,
     isPaymentOrDeleteLabel: isPaymentOrDeleteLabel,
     isPaymentOrDeleteElement: isPaymentOrDeleteElement,
+    normalizeConfirmPolicy: normalizeConfirmPolicy,
+    isDeleteElement: isDeleteElement,
+    isPaymentElement: isPaymentElement,
     confirmationDecision: confirmationDecision, destinationDecision: destinationDecision,
     isSearchContext: isSearchContext, sanitizeRole: sanitizeRole,
     allClickDestinations: allClickDestinations,
@@ -5072,6 +5241,7 @@ var Logic = (function () {
     classifyInterrupt: classifyInterrupt,
     interruptTransition: interruptTransition,
     isRestrictedTabUrl: isRestrictedTabUrl,
+    isTabStillTransitioning: isTabStillTransitioning,
     injectionFailureKind: injectionFailureKind,
     friendlyErrorBn: friendlyErrorBn,
     routeCacheKey: routeCacheKey, isCacheableStep: isCacheableStep,

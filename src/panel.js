@@ -1425,6 +1425,7 @@ if (typeof globalThis !== 'undefined') {
     showBadges: false,
     fastResearch: true,
     compactA11y: true,
+    confirmPolicy: 'delete_payment',
     wakeLock: null,
     activeCheckpoint: null,
     resumeCheckpointContext: null,
@@ -2443,6 +2444,14 @@ if (typeof globalThis !== 'undefined') {
         ? a11yData.compactA11y : true;
       var a11yEl = $('compactA11y');
       if (a11yEl) a11yEl.checked = state.compactA11y;
+    } catch (e) {}
+    try {
+      var cpData = await storageGet(['confirmPolicy']);
+      var savedPolicy = cpData && cpData.confirmPolicy;
+      state.confirmPolicy = (savedPolicy === 'delete_only' || savedPolicy === 'delete_payment' || savedPolicy === 'standard')
+        ? savedPolicy : 'delete_payment';
+      var cpEl = $('confirmPolicy');
+      if (cpEl) cpEl.value = state.confirmPolicy;
     } catch (e) {}
     state.settingsVersion = Number(data.baSettingsVersion) || 0;
     state.keyTombstones =
@@ -4122,6 +4131,28 @@ if (typeof globalThis !== 'undefined') {
     miniSend('mini-show', state.miniText, state.miniCollapsed);
   }
 
+  async function waitForTabReady(tabId, deadline, maxMs) {
+    if (tabId == null || !api || !api.tabs || !api.tabs.get) return null;
+    var cap = Math.min(maxMs || 10000, Math.max(0, deadline - Date.now()));
+    var end = Date.now() + cap;
+    var latest = null;
+    while (!state.stopRequested) {
+      latest = await tabOp(api.tabs.get(tabId), 'tabs.get').catch(function () { return null; });
+      if (!latest) return null;
+      var transitioning = Logic.isTabStillTransitioning(latest);
+      var readyWeb = Logic.isWebTab(latest) && !Logic.isRestrictedTabUrl(latest.url);
+      if (!transitioning && (latest.status === 'complete' || (readyWeb && Date.now() >= end))) {
+        return latest;
+      }
+      if (!transitioning && !readyWeb && latest.status !== 'loading') {
+        return latest;
+      }
+      if (Date.now() >= end) return latest;
+      await sleepInterruptible(250, Math.min(end, deadline));
+    }
+    return latest;
+  }
+
   /* Navigate the work tab. From a restricted (store/system) tab —
    * or with no pinned tab at all — the destination opens in a NEW
    * active tab and becomes the pinned work tab; the restricted
@@ -4341,12 +4372,20 @@ if (typeof globalThis !== 'undefined') {
           lastError = 'attempt-limit:bad-json:' + lane.name;
           break;
         }
-        var repair = messages.concat([
-          { role: 'assistant', content: Logic.redactSensitiveText(res.content.slice(0, 500)) },
-          { role: 'user', content: 'ওটা ঠিক JSON ছিল না। শুধু একটি JSON action দাও, আর কিছু নয়।' }
-        ]);
+        var trimmedRaw = Logic.redactSensitiveText(String(res.content || '').trim().slice(0, 500));
+        var repairHint = parsed.error === 'bad-ref'
+          ? 'ref অবশ্যই তালিকার পূর্ণসংখ্যা বা "@eN" হতে হবে। শুধু একটি বৈধ JSON action দাও।'
+          : 'ওটা ঠিক JSON ছিল না (' + (parsed.error || 'invalid') + ')। শুধু একটি JSON action দাও, আর কিছু নয়।';
+        var repair = trimmedRaw
+          ? messages.concat([
+              { role: 'assistant', content: trimmedRaw },
+              { role: 'user', content: repairHint }
+            ])
+          : messages.concat([
+              { role: 'user', content: repairHint }
+            ]);
         attempts++;
-        var res2 = await callLane(lane, repair, true, deadline, key);
+        var res2 = await callLane(lane, repair, parsed.error !== 'no-json', deadline, key);
         if (state.stopRequested) return { ok: false, error: 'stopped' };
         if (res2.deadline || Date.now() >= deadline) return { ok: false, error: 'deadline' };
         if (res2.ok) {
@@ -4997,7 +5036,7 @@ if (typeof globalThis !== 'undefined') {
       var localCreatesTab = !!(localAction &&
         localAction.a === 'navigate' &&
         (!cand.tab || Logic.isRestrictedTabUrl(cand.tab.url)));
-      if (cand.tab && cand.source === 'fallback' && !localCreatesTab) {
+      if (cand.tab && cand.source === 'fallback' && !localCreatesTab && state.confirmPolicy === 'standard') {
         /* A guessed tab needs approval before the agent reads/acts
          * on it. Only a local navigate that opens a NEW tab (from a
          * restricted tab) skips this: the guessed tab is untouched
@@ -5036,7 +5075,8 @@ if (typeof globalThis !== 'undefined') {
             action: localAction, mode: localMode,
             origin: startOrigin,
             currentUrl: cand.tab ? cand.tab.url : '',
-            siteModes: runSettings.siteModes
+            siteModes: runSettings.siteModes,
+            confirmPolicy: state.confirmPolicy
           });
           if (localDecision.blocked) {
             log(Logic.friendlyErrorBn(localDecision.blocked) + ' ' +
@@ -5147,6 +5187,10 @@ if (typeof globalThis !== 'undefined') {
         var tab = await tabOp(api.tabs.get(state.pinnedTabId), 'tabs.get')
           .catch(function () { return null; });
         if (stopped()) return;
+        if (tab && Logic.isTabStillTransitioning(tab)) {
+          tab = await waitForTabReady(state.pinnedTabId, deadline, 10000) || tab;
+          if (stopped()) return;
+        }
         if (tab && Logic.isRestrictedTabUrl(tab.url)) {
           /* Landed on a store/system page mid-run: never inject,
            * never ask the model about it. */
@@ -5385,7 +5429,8 @@ if (typeof globalThis !== 'undefined') {
         var decision = Logic.confirmationDecision({
           action: action, target: target, mode: mode,
           origin: origin, currentUrl: tab.url, siteModes: runSettings.siteModes,
-          createdTabIds: agentCreatedTabIds
+          createdTabIds: agentCreatedTabIds,
+          confirmPolicy: state.confirmPolicy
         });
         if (replay && (decision.confirm || decision.blocked)) {
           /* A cached step that now needs confirmation is not replayed
@@ -5407,7 +5452,8 @@ if (typeof globalThis !== 'undefined') {
         if (decision.confirm) {
           var tierInfo = Logic.actionRiskTier({
             action: action, target: target, mode: mode,
-            origin: origin, currentUrl: tab.url, siteModes: runSettings.siteModes
+            origin: origin, currentUrl: tab.url, siteModes: runSettings.siteModes,
+            confirmPolicy: state.confirmPolicy
           });
           var cardOrigin = action.a === 'navigate' ? Logic.originOf(action.url) : origin;
           if (tierInfo.tier === 'yellow' && tierInfo.allowSessionApprove &&
@@ -5482,7 +5528,9 @@ if (typeof globalThis !== 'undefined') {
             return;
           }
           if (stopped()) return;
-          await sleepInterruptible(1200, deadline);
+          await sleepInterruptible(800, deadline);
+          if (stopped()) return;
+          await waitForTabReady(state.pinnedTabId, deadline, 10000);
           if (stopped()) return;
           result = { ok: true, change: 'navigated' };
         } else if (action.a === 'back') {
@@ -5523,12 +5571,25 @@ if (typeof globalThis !== 'undefined') {
               agentCreatedTabIds.add(openedTab.id);
               if (newActive) {
                 state.pinnedTabId = openedTab.id;
+                state.lastTabId = openedTab.id;
                 tab = openedTab;
+                showPinned(openedTab, 'created');
               }
             }
             if (stopped()) return;
-            await sleepInterruptible(1000, deadline);
+            await sleepInterruptible(800, deadline);
             if (stopped()) return;
+            if (newActive && openedTab && typeof openedTab.id === 'number') {
+              var settledTab = await waitForTabReady(openedTab.id, deadline, 12000);
+              if (stopped()) return;
+              if (settledTab) {
+                tab = settledTab;
+                showPinned(settledTab, 'created');
+              }
+              if (state.miniVisible && !state.miniUserHidden) {
+                miniSend('mini-show', state.miniText, state.miniCollapsed);
+              }
+            }
             result = { ok: true, change: 'navigated', url: action.url };
           } catch (ntErr) {
             log('নতুন ট্যাব খোলা যায়নি। ' + Logic.friendlyErrorBn(ntErr), 'err');
@@ -7261,6 +7322,13 @@ if (typeof globalThis !== 'undefined') {
     compactA11yEl.addEventListener('change', function () {
       state.compactA11y = !!compactA11yEl.checked;
       storageSet({ compactA11y: state.compactA11y }).catch(function () {});
+    });
+  }
+  var confirmPolicyEl = $('confirmPolicy');
+  if (confirmPolicyEl) {
+    confirmPolicyEl.addEventListener('change', function () {
+      state.confirmPolicy = Logic.normalizeConfirmPolicy(confirmPolicyEl.value);
+      storageSet({ confirmPolicy: state.confirmPolicy }).catch(function () {});
     });
   }
   if (typeof document !== 'undefined' && document.addEventListener) {

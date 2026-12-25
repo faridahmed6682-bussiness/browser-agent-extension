@@ -142,6 +142,12 @@
           <input id="compactA11y" type="checkbox" checked aria-label="কম্প্যাক্ট অ্যাক্সেসিবিলিটি ট্রি (@eN)">
           <span>কম্প্যাক্ট অ্যাক্সেসিবিলিটি ট্রি (<code>@e1</code>/<code>@e2</code> ও পেজ আউটলাইন — কম টোকেনে দ্রুত ও নির্ভুল কাজ)</span>
         </label>
+        <label for="confirmPolicy" class="field-label">কাজে অনুমতি নীতি</label>
+        <select id="confirmPolicy" aria-label="কাজে অনুমতি নীতি">
+          <option value="delete_payment" selected>শুধু ডিলিট ও পেমেন্টে অনুমতি (বাকি সব অটো — প্রস্তাবিত)</option>
+          <option value="delete_only">শুধু ডিলিটে অনুমতি (বাকি সব অটো)</option>
+          <option value="standard">সব ঝুঁকিপূর্ণ কাজে অনুমতি (সাধারণ)</option>
+        </select>
         <p class="hint">প্রতি ধাপ শেষে প্রগতি ব্রাউজারে সেভ থাকে (গোপন তথ্য ছাড়া), যাতে প্যানেল রিলোড হলেও আগের ধাপ থেকে চালিয়ে যাওয়া যায়। বহু-ঘণ্টার আন-অ্যাটেন্ডেড কাজের জন্য রেপোর <code>scripts/long-run-worker.mjs</code> ব্যবহার করুন।</p>
       </div>
 

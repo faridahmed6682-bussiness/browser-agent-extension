@@ -233,7 +233,8 @@ test('panel.html: Live button, model select in preset order, custom input', () =
   assert.match(panelHtml,
     /<button id="liveBtn" type="button"[^>]*aria-pressed="false">🔴 Live বলুন<\/button>/);
   assert.match(panelHtml, /<select id="liveModel" aria-label="Gemini Live মডেল">/);
-  const options = [...panelHtml.matchAll(/<option value="([^"]+)">/g)]
+  const liveSelectMatch = /<select id="liveModel"[^>]*>([\s\S]*?)<\/select>/.exec(panelHtml);
+  const options = [...(liveSelectMatch ? liveSelectMatch[1] : '').matchAll(/<option value="([^"]+)">/g)]
     .map(m => m[1]);
   assert.deepEqual(options,
     [...Logic.LIVE_MODEL_PRESETS.map(p => p.id), 'custom']);

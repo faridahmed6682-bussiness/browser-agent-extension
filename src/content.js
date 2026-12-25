@@ -1645,7 +1645,8 @@
             ariaLabel: caps[c].getAttribute
               ? (caps[c].getAttribute('aria-label') || '') : '',
             dataSitekey: !!(caps[c].getAttribute &&
-              caps[c].getAttribute('data-sitekey'))
+              caps[c].getAttribute('data-sitekey')),
+            visible: nestedVisible(caps[c])
           });
         }
       } catch (e) {}
@@ -1770,7 +1771,11 @@
         alt: n.alt || '', placeholder: n.placeholder || '',
         ariaLabel: n.getAttribute ? (n.getAttribute('aria-label') || '') : '',
         /* Boolean only — the sitekey value itself is never sent. */
-        dataSitekey: !!(n.getAttribute && n.getAttribute('data-sitekey'))
+        dataSitekey: !!(n.getAttribute && n.getAttribute('data-sitekey')),
+        visible: (function () {
+          var cr = n.getBoundingClientRect();
+          return cr.width > 0 && cr.height > 0 && isVisible(n);
+        })()
       };
     });
 
