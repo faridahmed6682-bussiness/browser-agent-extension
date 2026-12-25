@@ -93,6 +93,26 @@
       </div>
 
       <div class="settings-group">
+        <h2>সংরক্ষিত ওয়ার্কফ্লো ও ডেটা এক্সপোর্ট</h2>
+        <p class="hint">সফল কাজকে পুনরায় ব্যবহারের জন্য সেভ রাখুন (JSON এক্সপোর্ট/ইম্পোর্ট), অথবা বর্তমান পেজের তালিকা/টেবিল থেকে সরাসরি CSV বা JSON ডাউনলোড করুন।</p>
+        <div class="row wf-toolbar">
+          <button id="wf-save-last" type="button" class="btn-secondary">শেষ কাজ সেভ করুন</button>
+          <button id="wf-export" type="button" class="btn-secondary">JSON এক্সপোর্ট</button>
+          <label class="btn-file" for="wf-import">
+            <span>JSON ইম্পোর্ট</span>
+            <input id="wf-import" type="file" accept=".json,application/json" hidden aria-label="ওয়ার্কফ্লো JSON ইম্পোর্ট করুন">
+          </label>
+        </div>
+        <div id="workflow-list" class="workflow-list" aria-live="polite"></div>
+        <label for="extract-selector" class="field-label">কাস্টম CSS সিলেক্টর (ঐচ্ছিক, খালি রাখলে অটো-ডিটেক্ট)</label>
+        <input id="extract-selector" type="text" autocomplete="off" spellcheck="false" placeholder="যেমন: table tbody tr বা article" aria-label="তালিকা তোলার CSS সিলেক্টর">
+        <div class="row wf-toolbar">
+          <button id="extract-csv" type="button" class="btn-secondary">তালিকা তুলুন (CSV)</button>
+          <button id="extract-json" type="button" class="btn-secondary">তালিকা তুলুন (JSON)</button>
+        </div>
+      </div>
+
+      <div class="settings-group">
         <h2>এই সাইটের অনুমতি</h2>
         <p class="hint" id="site-origin">সাইট: —</p>
         <div class="row permission-group" role="group" aria-label="সাইটের অনুমতি">

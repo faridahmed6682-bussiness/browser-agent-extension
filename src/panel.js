@@ -1424,7 +1424,9 @@ if (typeof globalThis !== 'undefined') {
     visionFallback: false,
     wakeLock: null,
     activeCheckpoint: null,
-    resumeCheckpointContext: null
+    resumeCheckpointContext: null,
+    workflows: [],
+    lastCompletedWorkflow: null
   };
 
   /* ---------- long-running tasks: plan, checkpoint, wake lock, vision, AMO consent ---------- */
@@ -1593,7 +1595,13 @@ if (typeof globalThis !== 'undefined') {
   async function requestVisionCapture(tab) {
     /* Only capture when the work tab is actually active, so we never screenshot the panel tab. */
     if (!tab || tab.active !== true) return '';
+    var somShown = false;
     try {
+      var somRes = await withTimeout(sendToTab(tab.id, { type: 'show-som', maxMarks: 40 }), 1200, 'show-som').catch(function () { return null; });
+      if (somRes && somRes.ok && somRes.count > 0) {
+        somShown = true;
+        await new Promise(function (r) { setTimeout(r, 60); });
+      }
       var res = await withTimeout(api.runtime.sendMessage({
         type: 'capture-visible-tab',
         windowId: typeof tab.windowId === 'number' ? tab.windowId : null
@@ -1601,7 +1609,11 @@ if (typeof globalThis !== 'undefined') {
       if (res && res.ok && Logic.sanitizeCaptureDataUrl(res.dataUrl)) {
         return Logic.sanitizeCaptureDataUrl(res.dataUrl);
       }
-    } catch (e) {}
+    } catch (e) {} finally {
+      if (somShown) {
+        try { sendToTab(tab.id, { type: 'hide-som' }).catch(function () {}); } catch (e2) {}
+      }
+    }
     return '';
   }
 
@@ -3521,7 +3533,9 @@ if (typeof globalThis !== 'undefined') {
     state.cardKind = 'confirm';
     return showCard(function (card, done) {
       var p = document.createElement('p');
-      p.textContent = 'নিশ্চিত করুন — এই কাজটা করা হবে কি?';
+      var riskTag = opts.tier === 'red' ? ' (উচ্চ ঝুঁকি — প্রতিবার অনুমতি লাগবে)'
+        : (opts.tier === 'yellow' ? ' (মাঝারি ঝুঁকি)' : '');
+      p.textContent = 'নিশ্চিত করুন — এই কাজটা করা হবে কি?' + riskTag;
       var detail = document.createElement('p');
       detail.textContent = 'সাইট: ' + opts.origin + ' · বোতাম/ঘর: "' + opts.label + '"' +
         (opts.destination ? ' · যাবে: ' + opts.destination : '') +
@@ -3553,7 +3567,15 @@ if (typeof globalThis !== 'undefined') {
       no.type = 'button'; no.textContent = 'না, করবেন না';
       yes.addEventListener('click', function () { done(true, true); });
       no.addEventListener('click', function () { done(false, true); });
-      row.appendChild(yes); row.appendChild(no);
+      row.appendChild(yes);
+      if (opts.allowSessionApprove === true && opts.tier === 'yellow') {
+        var sessionYes = document.createElement('button');
+        sessionYes.type = 'button';
+        sessionYes.textContent = 'এই কাজের জন্য মনে রাখো';
+        sessionYes.addEventListener('click', function () { done('session', true); });
+        row.appendChild(sessionYes);
+      }
+      row.appendChild(no);
       card.appendChild(p); card.appendChild(detail);
       if (destWarn) card.appendChild(destWarn);
       card.appendChild(row);
@@ -4438,6 +4460,7 @@ if (typeof globalThis !== 'undefined') {
      * task instead of pausing again on the same page, while typing
      * into a secret field stays forbidden (checked per action). */
     var safetyAcknowledged = new Set();
+    var sessionAllowedYellowOrigins = new Set();
     var localAction = Logic.parseLocalCommand(goal);
     var localDone = false;
     var prevSignature = '';
@@ -4975,7 +4998,7 @@ if (typeof globalThis !== 'undefined') {
             capUrl = await requestVisionCapture(tab);
             if (capUrl) {
               notice = (notice ? notice + ' ' : '') +
-                'স্ক্রিনশট ফলব্যাক সক্রিয় (' + visDecision.reason + '); দৃশ্যমান পর্দার ছবি সংযুক্ত হয়েছে।';
+                'স্ক্রিনশট ফলব্যাক সক্রিয় (' + visDecision.reason + '); ছবির হলুদ নম্বরযুক্ত ব্যাজগুলো [ref] নম্বরের সাথে মেলে।';
             }
           }
           if (!(snapshot.elements || []).length) {
@@ -5040,6 +5063,13 @@ if (typeof globalThis !== 'undefined') {
             persistRouteCacheMerged();
           } else if (routeSteps.length && !replay) {
             log('শেষ অবস্থা যাচাই হয়নি বলে এই পথ সংরক্ষণ করা হলো না।', 'step');
+          }
+          if (!Logic.hasSensitiveText(goal)) {
+            state.lastCompletedWorkflow = {
+              goal: goal,
+              origin: startOrigin || state.currentOrigin || '',
+              steps: routeSteps.slice(0, Logic.WORKFLOW_MAX_STEPS)
+            };
           }
           log(action.note || 'কাজ শেষ।', 'done');
           return;
@@ -5108,43 +5138,58 @@ if (typeof globalThis !== 'undefined') {
           continue;
         }
         if (decision.confirm) {
-          /* Show the destination this action will actually use
-           * (click: own formaction || form action / labelled
-           * submit; type+Enter: default submitter's formaction
-           * || form action). */
-          var destRaw = Logic.actualDestination(action, target);
-          /* Own destination + ancestor link destination(s), all
-           * redacted, all shown on the card (never just the own). */
-          var labelledTarget = target && target.labelledControl || {};
-          var ancestorRaw = action.a === 'click' && target
-            ? [target.ancestorHref, labelledTarget.ancestorHref]
-              .filter(Boolean) : [];
-          /* actualDestination falls back to the ancestor href when
-           * there is no own destination: that one is the ancestor's,
-           * not the control's own. */
-          var ownRaw = destRaw &&
-            ancestorRaw.indexOf(destRaw) === -1 ? destRaw : '';
-          var cardDests = Fix.confirmationDestinations(
-            ownRaw ? Logic.redactDestination(ownRaw, tab.url) : '',
-            ancestorRaw.map(function (d) {
-              return Logic.redactDestination(d, tab.url);
-            }));
-          var approved = await confirmCard({
-            origin: action.a === 'navigate' ? Logic.originOf(action.url) : origin,
-            label: action.a === 'navigate'
-              ? 'অন্য পেজে যাওয়া: ' + Logic.redactUrl(action.url)
-              : (target ? Logic.redactSensitiveText(target.label || '') : summary),
-            destination: destRaw ? Logic.redactDestination(destRaw, tab.url) : '',
-            destinations: cardDests,
-            text: action.a === 'type' ? Logic.redactSensitiveText(action.text || '') : ''
+          var tierInfo = Logic.actionRiskTier({
+            action: action, target: target, mode: mode,
+            origin: origin, currentUrl: tab.url, siteModes: runSettings.siteModes
           });
-          if (stopped()) return;
-          if (!approved) {
-            if (localAction) { log('থামানো হয়েছে।', 'err'); return; }
-            cancelled.add(sig);
-            history.push({ summary: summary + ' → ব্যবহারকারী অনুমতি দেননি' });
-            notice = 'ব্যবহারকারী ওই কাজটা বাতিল করেছেন। আবার প্রস্তাব করো না।';
-            continue;
+          var cardOrigin = action.a === 'navigate' ? Logic.originOf(action.url) : origin;
+          if (tierInfo.tier === 'yellow' && tierInfo.allowSessionApprove &&
+              sessionAllowedYellowOrigins.has(cardOrigin)) {
+            log('আগের সেশন অনুমতি অনুযায়ী চলছে (মাঝারি ঝুঁকি): ' + summary, 'step');
+          } else {
+            /* Show the destination this action will actually use
+             * (click: own formaction || form action / labelled
+             * submit; type+Enter: default submitter's formaction
+             * || form action). */
+            var destRaw = Logic.actualDestination(action, target);
+            /* Own destination + ancestor link destination(s), all
+             * redacted, all shown on the card (never just the own). */
+            var labelledTarget = target && target.labelledControl || {};
+            var ancestorRaw = action.a === 'click' && target
+              ? [target.ancestorHref, labelledTarget.ancestorHref]
+                .filter(Boolean) : [];
+            /* actualDestination falls back to the ancestor href when
+             * there is no own destination: that one is the ancestor's,
+             * not the control's own. */
+            var ownRaw = destRaw &&
+              ancestorRaw.indexOf(destRaw) === -1 ? destRaw : '';
+            var cardDests = Fix.confirmationDestinations(
+              ownRaw ? Logic.redactDestination(ownRaw, tab.url) : '',
+              ancestorRaw.map(function (d) {
+                return Logic.redactDestination(d, tab.url);
+              }));
+            var approved = await confirmCard({
+              origin: cardOrigin,
+              label: action.a === 'navigate'
+                ? 'অন্য পেজে যাওয়া: ' + Logic.redactUrl(action.url)
+                : (target ? Logic.redactSensitiveText(target.label || '') : summary),
+              destination: destRaw ? Logic.redactDestination(destRaw, tab.url) : '',
+              destinations: cardDests,
+              text: action.a === 'type' ? Logic.redactSensitiveText(action.text || '') : '',
+              tier: tierInfo.tier,
+              allowSessionApprove: tierInfo.allowSessionApprove
+            });
+            if (stopped()) return;
+            if (approved === 'session' && tierInfo.tier === 'yellow' && tierInfo.allowSessionApprove) {
+              sessionAllowedYellowOrigins.add(cardOrigin);
+              log('এই কাজের জন্য ' + cardOrigin + '-এ মাঝারি ঝুঁকির অনুমতি মনে রাখা হলো (পেমেন্ট/ডিলিট/পাসওয়ার্ড তবু জিজ্ঞেস করবে)।', 'step');
+            } else if (!approved) {
+              if (localAction) { log('থামানো হয়েছে।', 'err'); return; }
+              cancelled.add(sig);
+              history.push({ summary: summary + ' → ব্যবহারকারী অনুমতি দেননি' });
+              notice = 'ব্যবহারকারী ওই কাজটা বাতিল করেছেন। আবার প্রস্তাব করো না।';
+              continue;
+            }
           }
         }
         /* Gate resolved: an interrupt queued during the gate applies
@@ -6788,7 +6833,182 @@ if (typeof globalThis !== 'undefined') {
     });
   }
 
-  loadSettings().then(refreshSiteMode).catch(function (err) {
+  /* ---------- Automa-inspired workflow library & CSV/JSON extractor ---------- */
+  function triggerLocalDownload(filename, content, mimeType) {
+    try {
+      var blob = new Blob([content], { type: mimeType });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) {} }, 1500);
+      return true;
+    } catch (e) {
+      log('ফাইল ডাউনলোড করা যায়নি।', 'err');
+      return false;
+    }
+  }
+
+  function persistWorkflows(list) {
+    state.workflows = Logic.sanitizeWorkflowList(list);
+    renderWorkflowList();
+    storageSet({ baWorkflows: state.workflows }).catch(function () {});
+  }
+
+  function renderWorkflowList() {
+    var box = $('workflow-list');
+    if (!box) return;
+    box.textContent = '';
+    var list = Array.isArray(state.workflows) ? state.workflows : [];
+    for (var i = 0; i < list.length; i++) {
+      (function (wf) {
+        var item = document.createElement('div');
+        item.className = 'wf-item';
+        var title = document.createElement('div');
+        title.className = 'wf-item-title';
+        title.textContent = wf.name;
+        var meta = document.createElement('div');
+        meta.className = 'wf-item-meta';
+        meta.textContent = (wf.origin || 'যেকোনো সাইট') + ' · ' + (wf.steps ? wf.steps.length : 0) + ' ধাপ';
+        var row = document.createElement('div');
+        row.className = 'row';
+        var runBtn = document.createElement('button');
+        runBtn.type = 'button';
+        runBtn.className = 'btn-primary';
+        runBtn.textContent = '▶ চালান';
+        runBtn.addEventListener('click', function () {
+          if (state.running) { log('আগের কাজ চলছে — শেষ হলে চালান।', 'err'); return; }
+          $('goal').value = wf.goal;
+          if (!$('start').disabled) $('start').click();
+        });
+        var delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.textContent = 'মুছুন';
+        delBtn.addEventListener('click', function () {
+          persistWorkflows(state.workflows.filter(function (x) { return x.id !== wf.id; }));
+          log('ওয়ার্কফ্লো মুছে ফেলা হয়েছে।', 'step');
+        });
+        row.appendChild(runBtn);
+        row.appendChild(delBtn);
+        item.appendChild(title);
+        item.appendChild(meta);
+        item.appendChild(row);
+        box.appendChild(item);
+      })(list[i]);
+    }
+  }
+
+  async function loadWorkflows() {
+    try {
+      var data = await storageGet(['baWorkflows']);
+      state.workflows = Logic.sanitizeWorkflowList(data && data.baWorkflows);
+      renderWorkflowList();
+    } catch (e) {}
+  }
+
+  async function runListExtraction(format) {
+    try {
+      var cand = await pinnedTabCandidate();
+      var tab = cand && cand.tab;
+      if (!tab || !Logic.isWebTab(tab) || Logic.isRestrictedTabUrl(tab.url)) {
+        log('তালিকা তুলতে একটি সাধারণ ওয়েব পেজ (https://) খোলা রাখুন।', 'err');
+        return;
+      }
+      var selEl = $('extract-selector');
+      var selector = selEl ? selEl.value.trim() : '';
+      var res = await withTimeout(sendToTab(tab.id, {
+        type: 'extract-list',
+        selector: selector,
+        maxRows: 150
+      }), 10000, 'extract-list');
+      if (!res || !res.ok || !Array.isArray(res.rows) || !res.rows.length) {
+        log('এই পেজে তোলার মতো কোনো তালিকা বা টেবিল পাওয়া যায়নি। চাইলে কাস্টম CSS সিলেক্টর দিন।', 'err');
+        return;
+      }
+      var stamp = new Date().toISOString().slice(0, 10);
+      if (format === 'csv') {
+        var csv = Logic.rowsToCsv(res.rows);
+        if (triggerLocalDownload('browser-agent-' + stamp + '.csv', csv, 'text/csv;charset=utf-8')) {
+          log(res.rows.length + 'টি আইটেম CSV হিসেবে ডাউনলোড হয়েছে।', 'done');
+        }
+      } else {
+        var json = JSON.stringify(res.rows, null, 2) + '\n';
+        if (triggerLocalDownload('browser-agent-' + stamp + '.json', json, 'application/json;charset=utf-8')) {
+          log(res.rows.length + 'টি আইটেম JSON হিসেবে ডাউনলোড হয়েছে।', 'done');
+        }
+      }
+    } catch (e) {
+      log('ডেটা তোলা যায়নি। ' + Logic.friendlyErrorBn(e), 'err');
+    }
+  }
+
+  var wfSaveBtn = $('wf-save-last');
+  if (wfSaveBtn) {
+    wfSaveBtn.addEventListener('click', function () {
+      var goalText = (state.lastCompletedWorkflow && state.lastCompletedWorkflow.goal) || ($('goal') && $('goal').value.trim()) || '';
+      if (!goalText) {
+        log('সেভ করার মতো কোনো কাজ পাওয়া যায়নি — আগে একটি কাজ লিখুন বা শেষ করুন।', 'err');
+        return;
+      }
+      var wf = Logic.createSavedWorkflow({
+        name: goalText.slice(0, 60),
+        goal: goalText,
+        origin: (state.lastCompletedWorkflow && state.lastCompletedWorkflow.origin) || state.currentOrigin || '',
+        steps: (state.lastCompletedWorkflow && state.lastCompletedWorkflow.steps) || []
+      });
+      if (!wf) {
+        log('গোপন/সংবেদনশীল তথ্যযুক্ত কাজ ওয়ার্কফ্লো হিসেবে সেভ করা হয় না।', 'err');
+        return;
+      }
+      var next = [wf].concat(state.workflows.filter(function (x) { return x.goal !== wf.goal || x.origin !== wf.origin; }));
+      persistWorkflows(next);
+      log('ওয়ার্কফ্লো সেভ হয়েছে: "' + wf.name + '"।', 'done');
+    });
+  }
+  var wfExportBtn = $('wf-export');
+  if (wfExportBtn) {
+    wfExportBtn.addEventListener('click', function () {
+      if (!state.workflows.length) {
+        log('এক্সপোর্ট করার মতো কোনো সেভ করা ওয়ার্কফ্লো নেই।', 'err');
+        return;
+      }
+      var out = Logic.exportWorkflowsJson(state.workflows);
+      if (triggerLocalDownload('browser-agent-workflows.json', out, 'application/json;charset=utf-8')) {
+        log(state.workflows.length + 'টি ওয়ার্কফ্লো JSON ফাইলে এক্সপোর্ট হয়েছে।', 'done');
+      }
+    });
+  }
+  var wfImportInput = $('wf-import');
+  if (wfImportInput) {
+    wfImportInput.addEventListener('change', function () {
+      var file = wfImportInput.files && wfImportInput.files[0];
+      wfImportInput.value = '';
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onload = function () {
+        var res = Logic.importWorkflowsJson(String(reader.result || ''));
+        if (!res.ok) {
+          log(res.error || 'ইম্পোর্ট ব্যর্থ হয়েছে।', 'err');
+          return;
+        }
+        persistWorkflows(res.workflows.concat(state.workflows));
+        log(res.workflows.length + 'টি ওয়ার্কফ্লো ইম্পোর্ট হয়েছে' + (res.skipped ? ' (' + res.skipped + 'টি অনিরাপদ/ভুল বাদ দেওয়া হয়েছে)' : '') + '।', 'done');
+      };
+      reader.readAsText(file);
+    });
+  }
+  var extractCsvBtn = $('extract-csv');
+  if (extractCsvBtn) extractCsvBtn.addEventListener('click', function () { runListExtraction('csv'); });
+  var extractJsonBtn = $('extract-json');
+  if (extractJsonBtn) extractJsonBtn.addEventListener('click', function () { runListExtraction('json'); });
+
+  loadSettings().then(function () {
+    loadWorkflows();
+    return refreshSiteMode();
+  }).catch(function (err) {
     /* Buttons stay disabled: starting/saving from the empty pre-load
      * state could wipe saved keys. */
     var msg = 'সেটিংস পড়া যায়নি। ' + Logic.friendlyErrorBn(err) +

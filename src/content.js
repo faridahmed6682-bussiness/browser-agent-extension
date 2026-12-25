@@ -61,6 +61,71 @@
   /* Floating mini panel (bubble + live step + stop/mic/expand).
    * Same closed-shadow, pointer-events:none host pattern as the
    * cursor; only its own controls take pointer events. */
+  var som = { host: null, root: null };
+
+  function hideSomMarks() {
+    if (som.host) {
+      try { som.host.remove(); } catch (e) {}
+    }
+    som.host = null;
+    som.root = null;
+  }
+
+  function showSomMarks(maxMarks) {
+    hideSomMarks();
+    var limit = Math.max(1, Math.min(60, Number(maxMarks) || 40));
+    var refs = state && state.refs;
+    var entries = [];
+    if (refs && typeof refs.forEach === 'function') {
+      refs.forEach(function (entry, refId) {
+        if (entries.length < limit && entry && entry.el) {
+          entries.push([refId, entry.el]);
+        }
+      });
+    }
+    if (!entries.length || !document.documentElement) return 0;
+    var host = document.createElement('div');
+    host.id = 'browser-agent-som-host';
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;';
+    /* Closed shadow root keeps badges isolated from page styles & scripts. */
+    var shadowCfg = { mode: 'closed' };
+    var root = host.attachShadow(shadowCfg);
+    var style = document.createElement('style');
+    style.textContent =
+      '.som-box{position:fixed;border:1.5px solid #f59e0b;border-radius:4px;pointer-events:none;box-sizing:border-box;}' +
+      '.som-tag{position:absolute;top:-11px;left:-1px;background:#111827;color:#fbbf24;font:700 10px/1 system-ui,sans-serif;padding:2px 4px;border-radius:3px;border:1px solid #f59e0b;white-space:nowrap;}';
+    root.appendChild(style);
+    var placed = 0;
+    var vw = window.innerWidth || 0;
+    var vh = window.innerHeight || 0;
+    for (var i = 0; i < entries.length; i++) {
+      var refId = entries[i][0];
+      var el = entries[i][1];
+      if (!el || !el.isConnected || typeof el.getBoundingClientRect !== 'function') continue;
+      var r = el.getBoundingClientRect();
+      if (r.width < 6 || r.height < 6) continue;
+      if (r.bottom < 0 || r.right < 0 || (vw && r.left > vw) || (vh && r.top > vh)) continue;
+      var box = document.createElement('div');
+      box.className = 'som-box';
+      box.style.left = Math.max(0, r.left) + 'px';
+      box.style.top = Math.max(0, r.top) + 'px';
+      box.style.width = Math.min(r.width, Math.max(0, vw - r.left)) + 'px';
+      box.style.height = Math.min(r.height, Math.max(0, vh - r.top)) + 'px';
+      var tag = document.createElement('span');
+      tag.className = 'som-tag';
+      tag.textContent = String(refId);
+      box.appendChild(tag);
+      root.appendChild(box);
+      placed++;
+    }
+    if (!placed) return 0;
+    document.documentElement.appendChild(host);
+    som.host = host;
+    som.root = root;
+    return placed;
+  }
+
   var mini = {
     host: null, root: null, box: null, bubble: null, panel: null,
     step: null, micBtn: null, guard: null, visible: false,
@@ -79,6 +144,7 @@
     if (!el) return false;
     if (cursor.host && (el === cursor.host || cursor.host.contains(el))) return true;
     if (mini.host && (el === mini.host || mini.host.contains(el))) return true;
+    if (som.host && (el === som.host || som.host.contains(el))) return true;
     return false;
   }
 
@@ -2144,6 +2210,78 @@
       }
       hideCursorNow();
       sendResponse({ ok: true });
+      return;
+    }
+    if (msg.type === 'show-som') {
+      try {
+        var count = showSomMarks(Number(msg.maxMarks) || 40);
+        sendResponse({ ok: true, count: count });
+      } catch (somErr) {
+        sendResponse({ ok: false, count: 0 });
+      }
+      return;
+    }
+    if (msg.type === 'hide-som') {
+      hideSomMarks();
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg.type === 'extract-list') {
+      try {
+        var maxRows = Math.max(1, Math.min(200, Number(msg.maxRows) || 100));
+        var candidates = [
+          { sel: 'table tbody tr', kind: 'table' },
+          { sel: 'article', kind: 'article' },
+          { sel: '[role="listitem"]', kind: 'listitem' },
+          { sel: 'main li, ul li, ol li', kind: 'list' }
+        ];
+        var chosenSel = '';
+        var nodeList = [];
+        if (typeof msg.selector === 'string' && msg.selector.trim()) {
+          try {
+            var customNodes = document.querySelectorAll(msg.selector.trim());
+            if (customNodes.length) {
+              chosenSel = msg.selector.trim();
+              nodeList = Array.prototype.slice.call(customNodes, 0, maxRows);
+            }
+          } catch (selErr) { /* fall back to auto detection */ }
+        }
+        if (!nodeList.length) {
+          for (var ci = 0; ci < candidates.length; ci++) {
+            var found = document.querySelectorAll(candidates[ci].sel);
+            if (found.length >= 2) {
+              chosenSel = candidates[ci].sel;
+              nodeList = Array.prototype.slice.call(found, 0, maxRows);
+              break;
+            }
+          }
+        }
+        var rows = [];
+        for (var ri = 0; ri < nodeList.length; ri++) {
+          var node = nodeList[ri];
+          if (isOverlayNode(node)) continue;
+          if (node.querySelector && node.querySelector('input[type="password"]')) continue;
+          var txt = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!txt || txt.length < 2) continue;
+          var headEl = node.querySelector ? node.querySelector('h1,h2,h3,h4,strong,a') : null;
+          var title = headEl ? (headEl.innerText || headEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+          var linkEl = node.tagName === 'A' ? node : (node.querySelector ? node.querySelector('a[href]') : null);
+          var link = linkEl && linkEl.href ? String(linkEl.href) : '';
+          rows.push({
+            title: title.slice(0, 180),
+            text: txt.slice(0, 400),
+            link: /^https?:\/\//i.test(link) ? link : ''
+          });
+        }
+        sendResponse({
+          ok: true,
+          selectorUsed: chosenSel,
+          count: rows.length,
+          rows: Logic.sanitizeExtractedRows(rows)
+        });
+      } catch (extErr) {
+        sendResponse({ ok: false, error: 'extract-failed', rows: [] });
+      }
       return;
     }
     if (msg.type === 'snapshot') {
