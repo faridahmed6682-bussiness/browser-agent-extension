@@ -83,7 +83,8 @@ test('Set-of-Mark overlay + yellow session approval wiring', () => {
   assert.match(content, /refs\.forEach\(function \(entry, refId\)/);
   assert.match(panel, /show-som/);
   assert.match(panel, /hide-som/);
-  assert.match(panel, /sessionAllowedYellowOrigins/);
+  assert.match(panel, /sessionAllowedYellow/);
+  assert.match(panel, /sessionApproveKey/);
   assert.match(panel, /opts\.allowSessionApprove === true && opts\.tier === 'yellow'/);
   assert.match(panel, /এই কাজের জন্য মনে রাখো/);
 });

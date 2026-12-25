@@ -163,3 +163,5 @@
 ---
 
 ডেভেলপার: faridahmed6682-bussiness · Firefox (Gecko) ID: `agent@farid.browseragent` · ন্যূনতম সংস্করণ: Firefox desktop 140.0, Firefox Android 142.0, Chrome 121। API key ডিভাইসে সেভ থাকে, পাঠানো হয় শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছে — ডেভেলপারের কোনো সার্ভার নেই। গোপনীয়তা নীতি: https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
+
+> **ঐচ্ছিক সার্ভার লগইন:** সেটিংসে পেয়ারিং কোড বসালে এক্সটেনশন শুধু `https://website-builder-agent-1vp3.onrender.com`-এ যুক্ত হয় (ফ্রি লেন + কোডিং/ওয়েবসাইট মোড); তখন নির্দেশ/পেজ-স্ন্যাপশট ওই সার্ভারে যায়। পেয়ারিং না করলে আগের মতোই শুধু নিজের বেছে নেওয়া প্রোভাইডারে যায়। নিজের API চাবি কখনো ওই সার্ভারে পাঠানো হয় না। ডিফল্ট অনুমতি নীতি এখন **standard** (সব ঝুঁকিপূর্ণ কাজে অনুমতি)।

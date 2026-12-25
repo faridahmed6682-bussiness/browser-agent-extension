@@ -60,3 +60,5 @@ holds store-specific fields. Real screenshots are later
 
 Real screenshots/GIF, store submission itself, signed XPI attached
 to the release, Edge verification, phone proof on Galaxy A07.
+
+> **Optional server login:** entering a pairing code in Settings connects only to `https://website-builder-agent-1vp3.onrender.com` (free lane + coding/website modes); instructions/page snapshots then go to that server. Without pairing, data goes only to your chosen provider as before. Your own API keys are never sent to that server. Default confirmation policy is now **standard**.

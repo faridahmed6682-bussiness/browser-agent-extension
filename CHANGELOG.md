@@ -8,6 +8,23 @@ asset names always agree).
 
 ## [Unreleased]
 
+### Added
+- Pairing-code login to the website-builder server (fixed origin),
+  server free lane first with bulk-key fallback, coding/website tabs
+  streaming `/api/gemini/chat` SSE with live step ticks, question
+  cards, diff card, session + stop/cancel, Bengali Muse-style UI
+  with dark/light toggle, big mic, always-visible sticky Stop and a
+  first-run guide.
+### Fixed
+- Default confirmation policy is now `standard`; red/unknown tiers
+  are never session-approvable and yellow session approval is scoped
+  to origin+action+reason+destination; untrusted-data delimiter
+  injection escaped; `fetch_page` validates every redirect hop
+  (SSRF) and mapped/link-local/multicast hosts are private; mini-mic
+  waits for panel voice-data consent; docs no longer claim there is
+  no server (pairing is optional and disclosed).
+
+
 > Version reconciliation: `package.json` carries the base version
 > `1.0.0`; published releases are `v1.0.<ci-run-number>` and the
 > manifest/asset versions always match the tag. The `[1.0.0]` entry

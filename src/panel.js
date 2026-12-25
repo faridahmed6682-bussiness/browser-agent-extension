@@ -1424,7 +1424,9 @@ if (typeof globalThis !== 'undefined') {
     showBadges: false,
     fastResearch: true,
     compactA11y: true,
-    confirmPolicy: 'delete_payment',
+    confirmPolicy: 'standard',
+    modeTab: 'browser', serverToken: '', codingSessionId: '',
+    codingMessages: [], theme: 'auto',
     wakeLock: null,
     activeCheckpoint: null,
     resumeCheckpointContext: null,
@@ -1450,11 +1452,12 @@ if (typeof globalThis !== 'undefined') {
       var perms = await api.permissions.getAll();
       var dc = perms && Array.isArray(perms.data_collection) ? perms.data_collection : null;
       /* Chrome/Lemur/older browsers have no data_collection field: nothing to gate. */
-      if (!dc) return true;
+      if (!dc) { storageSet({ baVoiceConsentGranted: true }).catch(function () {}); return true; }
       var missing = VOICE_DATA_CATEGORIES.filter(function (c) { return dc.indexOf(c) === -1; });
       if (!missing.length) return true;
       if (typeof api.permissions.request !== 'function') return false;
       var granted = await api.permissions.request({ data_collection: missing });
+      if (granted) storageSet({ baVoiceConsentGranted: true }).catch(function () {});
       if (!granted) {
         log('ভয়েস ব্যবহারের জন্য মাইক/কণ্ঠস্বর ডেটা-অনুমতি দেওয়া হয়নি। লিখে কাজ চালিয়ে যেতে পারেন।', 'err');
         return false;
@@ -2455,7 +2458,7 @@ if (typeof globalThis !== 'undefined') {
       var cpData = await storageGet(['confirmPolicy']);
       var savedPolicy = cpData && cpData.confirmPolicy;
       state.confirmPolicy = (savedPolicy === 'delete_only' || savedPolicy === 'delete_payment' || savedPolicy === 'standard')
-        ? savedPolicy : 'delete_payment';
+        ? savedPolicy : 'standard';
       var cpEl = $('confirmPolicy');
       if (cpEl) cpEl.value = state.confirmPolicy;
     } catch (e) {}
@@ -4411,6 +4414,12 @@ if (typeof globalThis !== 'undefined') {
    * same dead key/lane is not retried first on every ask. Uses the
    * run's settings snapshot, never a mid-run DOM re-read. */
   async function askModel(messages, deadline) {
+    var serverRes = await askServerLane(messages, deadline);
+    if (serverRes) return serverRes;
+    if (state.stopRequested) return { ok: false, error: 'stopped' };
+    if (state.serverToken) {
+      log('সার্ভার ফ্রি লেন সাড়া দেয়নি — নিজের চাবির লেনে যাচ্ছি।', 'step');
+    }
     var lanes = state.runSettings ? state.runSettings.lanes : state.lanes;
     if (!state.runSettings) readLanesFromDom();
     var entries = Logic.laneKeyOrder(lanes, Date.now(), state.cooldowns);
@@ -4558,13 +4567,25 @@ if (typeof globalThis !== 'undefined') {
     var controller = new AbortController();
     var timer = setTimeout(function () { controller.abort(); }, timeout);
     try {
-      var res = await fetch(rawUrl, {
-        method: 'GET',
-        credentials: 'omit',
-        redirect: 'follow',
-        signal: controller.signal
-      });
-      var finalUrl = res.url || rawUrl;
+      var currentUrl = rawUrl;
+      var res = null;
+      for (var hop = 0; hop <= 3; hop++) {
+        if (!Logic.isPublicHttpUrl(currentUrl)) {
+          return { ok: false, error: 'blocked-redirect' };
+        }
+        res = await fetch(currentUrl, {
+          method: 'GET', credentials: 'omit', redirect: 'manual',
+          referrerPolicy: 'no-referrer', signal: controller.signal
+        });
+        if (res.status >= 300 && res.status < 400) {
+          var loc = res.headers && res.headers.get('location');
+          if (!loc || hop === 3) return { ok: false, error: 'blocked-redirect' };
+          currentUrl = new URL(loc, currentUrl).href;
+          continue;
+        }
+        break;
+      }
+      var finalUrl = currentUrl;
       if (!Logic.isPublicHttpUrl(finalUrl)) return { ok: false, error: 'blocked-redirect' };
       if (!res.ok) return { ok: false, error: 'http-' + res.status };
       var ct = String((res.headers && res.headers.get('content-type')) || '').toLowerCase();
@@ -4794,7 +4815,7 @@ if (typeof globalThis !== 'undefined') {
      * task instead of pausing again on the same page, while typing
      * into a secret field stays forbidden (checked per action). */
     var safetyAcknowledged = new Set();
-    var sessionAllowedYellowOrigins = new Set();
+    var sessionAllowedYellow = new Set();
     var localAction = Logic.parseLocalCommand(goal);
     var localDone = false;
     var prevSignature = '';
@@ -5125,6 +5146,7 @@ if (typeof globalThis !== 'undefined') {
          * restricted tab) skips this: the guessed tab is untouched
          * and the destination confirmation below is the gate. */
         var okTab = await confirmCard({
+          tier: 'yellow', allowSessionApprove: false,
           origin: Logic.originOf(cand.tab.url),
           label: 'এই ট্যাবেই কাজ হবে: "' + Logic.cleanText(cand.tab.title || '', 80) + '"',
           text: ''
@@ -5167,7 +5189,13 @@ if (typeof globalThis !== 'undefined') {
             return;
           }
           if (localDecision.confirm) {
+            var localTier = Logic.actionRiskTier({
+              action: localAction, mode: localMode, origin: startOrigin,
+              currentUrl: cand.tab ? cand.tab.url : '',
+              siteModes: runSettings.siteModes, confirmPolicy: state.confirmPolicy
+            });
             var localApproved = await confirmCard({
+              tier: localTier.tier, allowSessionApprove: false,
               origin: Logic.originOf(localAction.url),
               label: 'অন্য পেজে যাওয়া: ' + Logic.redactUrl(localAction.url),
               destination: Logic.redactDestination(localAction.url,
@@ -5560,8 +5588,12 @@ if (typeof globalThis !== 'undefined') {
             confirmPolicy: state.confirmPolicy
           });
           var cardOrigin = action.a === 'navigate' ? Logic.originOf(action.url) : origin;
-          if (tierInfo.tier === 'yellow' && tierInfo.allowSessionApprove &&
-              sessionAllowedYellowOrigins.has(cardOrigin)) {
+          var sessKey = Logic.sessionApproveKey({
+            tier: tierInfo.tier, allowSessionApprove: tierInfo.allowSessionApprove,
+            origin: cardOrigin, actionType: action.a, reason: tierInfo.reason,
+            destination: Logic.actualDestination(action, target) || action.url || ''
+          });
+          if (sessKey && sessionAllowedYellow.has(sessKey)) {
             log('আগের সেশন অনুমতি অনুযায়ী চলছে (মাঝারি ঝুঁকি): ' + summary, 'step');
           } else {
             /* Show the destination this action will actually use
@@ -5597,8 +5629,8 @@ if (typeof globalThis !== 'undefined') {
               allowSessionApprove: tierInfo.allowSessionApprove
             });
             if (stopped()) return;
-            if (approved === 'session' && tierInfo.tier === 'yellow' && tierInfo.allowSessionApprove) {
-              sessionAllowedYellowOrigins.add(cardOrigin);
+            if (approved === 'session' && sessKey) {
+              sessionAllowedYellow.add(sessKey);
               log('এই কাজের জন্য ' + cardOrigin + '-এ মাঝারি ঝুঁকির অনুমতি মনে রাখা হলো (পেমেন্ট/ডিলিট/পাসওয়ার্ড তবু জিজ্ঞেস করবে)।', 'step');
             } else if (!approved) {
               if (localAction) { log('থামানো হয়েছে।', 'err'); return; }
@@ -6005,6 +6037,309 @@ if (typeof globalThis !== 'undefined') {
     }
   }
 
+  /* ---------- Nexus server: pairing, free lane, coding/website ---------- */
+  var Nexus = globalThis.BrowserAgentNexus || null;
+
+  function stepTick(text, cls) {
+    var row = document.createElement('div');
+    row.className = 'step-tick ' + (cls || 'running');
+    var tick = document.createElement('span');
+    tick.className = 'tick';
+    tick.textContent = cls === 'done' ? '✓' : '…';
+    var label = document.createElement('span');
+    label.textContent = Logic.redactSensitiveText(String(text || '')).slice(0, 240);
+    row.appendChild(tick); row.appendChild(label);
+    $('log').appendChild(row);
+    row.scrollIntoView({ block: 'nearest' });
+    return { done: function () {
+      row.className = 'step-tick done'; tick.textContent = '✓';
+    } };
+  }
+  function renderDiffCard(text) {
+    if (!Nexus) return;
+    var lines = Nexus.diffLines(text, 120);
+    if (!lines.length) return;
+    var card = document.createElement('div');
+    card.className = 'diff-card';
+    var head = document.createElement('strong');
+    head.textContent = 'পরিবর্তন (diff)';
+    var pre = document.createElement('pre');
+    lines.forEach(function (l) {
+      var span = document.createElement('span');
+      span.className = l.kind === 'add' ? 'diff-add' : (l.kind === 'del' ? 'diff-del' : '');
+      span.textContent = l.text + '\n';
+      pre.appendChild(span);
+    });
+    card.appendChild(head); card.appendChild(pre);
+    $('log').appendChild(card);
+  }
+  function questionCard(ev) {
+    state.cardKind = 'confirm';
+    return showCard(function (card, done) {
+      var answers = {};
+      var questions = Array.isArray(ev.questions) ? ev.questions : [];
+      var title = document.createElement('p');
+      title.textContent = 'একটু জানতে চাই — উত্তর দিলে কাজ এগোবে:';
+      card.appendChild(title);
+      questions.slice(0, 4).forEach(function (q, qi) {
+        var qp = document.createElement('p');
+        qp.textContent = String(q.question || q.text || ('প্রশ্ন ' + (qi + 1)));
+        card.appendChild(qp);
+        var key = String(q.id || q.question || ('q' + qi));
+        (Array.isArray(q.options) ? q.options : []).slice(0, 6).forEach(function (opt) {
+          var label = typeof opt === 'string' ? opt : String(opt.label || opt.value || '');
+          if (!label) return;
+          var btn = document.createElement('button');
+          btn.type = 'button'; btn.textContent = label;
+          btn.addEventListener('click', function () {
+            answers[key] = [label];
+            btn.classList.add('mode-on');
+          });
+          card.appendChild(btn);
+        });
+        var input = document.createElement('input');
+        input.type = 'text'; input.placeholder = 'নিজে লিখুন (ঐচ্ছিক)';
+        input.setAttribute('aria-label', qp.textContent);
+        input.addEventListener('change', function () {
+          if (input.value.trim()) answers[key] = [input.value.trim()];
+        });
+        card.appendChild(input);
+      });
+      var row = document.createElement('div'); row.className = 'row';
+      var send = document.createElement('button');
+      send.type = 'button'; send.textContent = 'উত্তর পাঠান';
+      send.addEventListener('click', function () {
+        done({ answers: answers, skipped: false }, true);
+      });
+      var skip = document.createElement('button');
+      skip.type = 'button'; skip.textContent = 'বাদ দিন';
+      skip.addEventListener('click', function () {
+        done({ answers: {}, skipped: true }, true);
+      });
+      row.appendChild(send); row.appendChild(skip);
+      card.appendChild(row);
+    }, 5 * 60 * 1000);
+  }
+
+  /* Server free lane for one browser-agent step. Returns parsed
+   * action or null (caller falls back to bulk-key lanes). */
+  async function askServerLane(messages, deadline) {
+    if (!Nexus || !state.serverToken) return null;
+    var timeout = Logic.modelTimeoutMs(deadline, Date.now(), 30000);
+    if (timeout <= 0) return null;
+    var controller = new AbortController();
+    state.abort = controller;
+    var timer = setTimeout(function () { controller.abort(); }, timeout);
+    var stopCheck = setInterval(function () {
+      if (state.stopRequested || Date.now() >= deadline) controller.abort();
+    }, 200);
+    try {
+      var res = await Nexus.streamChat(fetch, {
+        token: state.serverToken, messages: messages, mode: 'general',
+        sessionId: state.codingSessionId || undefined,
+        customSystemInstruction: 'তুমি ব্রাউজার এজেন্টের মডেল। উত্তরে ঠিক একটি JSON action দাও, আর কিছু নয়। কোনো টুল চালাবে না, ওয়েবসাইট বানাবে না।',
+        signal: controller.signal, bypassCache: true
+      });
+      if (!res.ok || !res.text) return null;
+      var parsed = Logic.parseAction(res.text);
+      return parsed.ok ? { ok: true, action: parsed.action, laneName: 'সার্ভার ফ্রি লেন' } : null;
+    } catch (e) { return null; }
+    finally { clearTimeout(timer); clearInterval(stopCheck); }
+  }
+
+  async function runCoding(goal, modeTab) {
+    if (!Nexus) { log('সার্ভার ক্লায়েন্ট পাওয়া যায়নি।', 'err'); return; }
+    if (!state.serverToken) {
+      log('কোডিং/ওয়েবসাইট মোডে আগে সেটিংসে পেয়ারিং কোড দিয়ে সার্ভারে লগইন করুন।', 'err');
+      var settings = $('settings'); if (settings) settings.open = true;
+      return;
+    }
+    if (!state.codingSessionId) {
+      state.codingSessionId = Nexus.newSessionId();
+      storageSet({ baCodingSessionId: state.codingSessionId }).catch(function () {});
+    }
+    updateCodingSessionLabel();
+    var prompt = modeTab === 'website'
+      ? 'একটি সম্পূর্ণ ওয়েবসাইট বানাও: ' + goal
+      : goal;
+    state.codingMessages.push({ role: 'user', content: prompt });
+    state.codingMessages = state.codingMessages.slice(-24);
+    log(goal, 'me');
+    setStatus(modeTab === 'website' ? 'ওয়েবসাইট বানানো চলছে…' : 'কোডিং চলছে…');
+    var controller = new AbortController();
+    state.abort = controller;
+    var liveText = log('', 'done');
+    var currentTick = null;
+    var res = await Nexus.streamChat(fetch, {
+      token: state.serverToken, messages: state.codingMessages,
+      mode: 'coding', sessionId: state.codingSessionId,
+      signal: controller.signal,
+      onEvent: function (ev) {
+        if (ev.type === 'text' && typeof ev.text === 'string') {
+          liveText.textContent = Logic.redactSensitiveText(ev.text).slice(0, 12000);
+        } else if (ev.type === 'action' && ev.action) {
+          if (currentTick) currentTick.done();
+          currentTick = stepTick(String(ev.action), 'running');
+          miniStep(String(ev.action).slice(0, 120));
+        } else if (ev.type === 'action_step' && ev.step) {
+          var label = ev.step.label || ev.step.title || ev.step.details || ev.step.detail || 'ধাপ';
+          if (ev.step.status === 'done' || ev.step.status === 'completed') {
+            stepTick(String(label), 'done');
+          } else {
+            if (currentTick) currentTick.done();
+            currentTick = stepTick(String(label), 'running');
+          }
+        } else if (ev.type === 'agent_status') {
+          stepTick(String(ev.agent || 'এজেন্ট') + ': ' + String(ev.status || ''),
+            ev.status === 'done' ? 'done' : 'running');
+        } else if (ev.type === 'file_modified' && ev.filePath) {
+          stepTick('ফাইল: ' + ev.filePath, 'done');
+        } else if (ev.type === 'preview_ready' && ev.url) {
+          log('প্রিভিউ তৈরি: ' + Logic.redactUrl(String(ev.url)), 'done');
+        } else if (ev.type === 'ask_question' && ev.questionId) {
+          questionCard(ev).then(function (ans) {
+            if (!ans || ans === false) ans = { answers: {}, skipped: true };
+            return Nexus.answerQuestion(fetch, state.serverToken,
+              ev.questionId, ans.answers, ans.skipped);
+          }).catch(function () {});
+        } else if (ev.type === 'error' && ev.error) {
+          log('সার্ভার: ' + Logic.redactSensitiveText(String(ev.error)).slice(0, 300), 'err');
+        }
+      }
+    });
+    if (currentTick) currentTick.done();
+    if (state.stopRequested || res.error === 'aborted') {
+      log('থামানো হয়েছে।', 'err');
+      return;
+    }
+    if (!res.ok) {
+      log(res.status === 401
+        ? 'সার্ভার লগইন মেয়াদ শেষ/ভুল — সেটিংসে আবার পেয়ারিং কোড বসান।'
+        : 'সার্ভার সাড়া দেয়নি (' + (res.error || 'ত্রুটি') + ') — একটু পরে আবার চেষ্টা করুন।', 'err');
+      return;
+    }
+    if (res.text) {
+      liveText.textContent = Logic.redactSensitiveText(res.text).slice(0, 12000);
+      renderDiffCard(res.text);
+      state.codingMessages.push({ role: 'assistant', content: res.text.slice(0, 8000) });
+      storageSet({ baCodingMessages: state.codingMessages.slice(-12).map(function (m) {
+        return { role: m.role, content: Logic.redactSensitiveText(m.content) };
+      }) }).catch(function () {});
+    }
+    setStatus('প্রস্তুত');
+  }
+  function updateCodingSessionLabel() {
+    var el = $('coding-session');
+    if (el) el.textContent = 'কোডিং সেশন: ' +
+      (state.codingSessionId ? state.codingSessionId.slice(-6) : 'নতুন');
+    var row = $('coding-row');
+    if (row) row.hidden = state.modeTab === 'browser';
+  }
+  function updatePairStatus() {
+    var el = $('pair-status');
+    if (el) el.textContent = state.serverToken
+      ? '✓ সার্ভারে লগইন করা আছে — ফ্রি লেন আগে চলবে, ব্যর্থ হলে নিজের চাবি।'
+      : 'লগইন করা নেই — ফ্রি লেনের জন্য পেয়ারিং কোড বসান।';
+    var un = $('unpair-btn');
+    if (un) un.hidden = !state.serverToken;
+  }
+  function applyTheme(theme) {
+    state.theme = theme;
+    if (theme === 'dark' || theme === 'light') {
+      document.documentElement.setAttribute('data-theme', theme);
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    var btn = $('theme-toggle');
+    if (btn) btn.textContent = theme === 'dark' ? '☀️ লাইট' : '🌙 ডার্ক';
+  }
+  function setModeTab(tab) {
+    state.modeTab = (tab === 'coding' || tab === 'website') ? tab : 'browser';
+    document.querySelectorAll('[data-mode-tab]').forEach(function (btn) {
+      var on = btn.getAttribute('data-mode-tab') === state.modeTab;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    var goal = $('goal');
+    if (goal) goal.placeholder = state.modeTab === 'coding'
+      ? 'কী কোড বানাতে/ঠিক করতে হবে বাংলায় লিখুন…'
+      : (state.modeTab === 'website'
+        ? 'কেমন ওয়েবসাইট চান বাংলায় লিখুন…'
+        : 'কী করতে হবে বাংলায় লিখুন… (যেমন: এই পেজে দামটা খুঁজে বলো)');
+    updateCodingSessionLabel();
+    storageSet({ baModeTab: state.modeTab }).catch(function () {});
+  }
+  function initNexusUi() {
+    document.querySelectorAll('[data-mode-tab]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        setModeTab(btn.getAttribute('data-mode-tab'));
+      });
+    });
+    var themeBtn = $('theme-toggle');
+    if (themeBtn) themeBtn.addEventListener('click', function () {
+      var next = state.theme === 'dark' ? 'light' : 'dark';
+      applyTheme(next);
+      storageSet({ baTheme: next }).catch(function () {});
+    });
+    var pairBtn = $('pair-btn');
+    if (pairBtn) pairBtn.addEventListener('click', async function () {
+      if (!Nexus) return;
+      var input = $('pair-code');
+      pairBtn.disabled = true;
+      var res = await Nexus.pairWithServer(fetch, input ? input.value : '');
+      pairBtn.disabled = false;
+      if (!res.ok) {
+        log(res.error === 'wrong-code'
+          ? 'পেয়ারিং কোড মেলেনি — ঠিক কোডটা আবার বসান।'
+          : 'লগইন হয়নি (' + res.error + ') — নেট/সার্ভার দেখে আবার চেষ্টা করুন।', 'err');
+        return;
+      }
+      state.serverToken = res.token;
+      if (input) input.value = '';
+      await storageSet({ baServerToken: res.token }).catch(function () {});
+      updatePairStatus();
+      log('✓ সার্ভারে লগইন হয়েছে — এখন ফ্রি লেন আগে চলবে।', 'done');
+    });
+    var unpairBtn = $('unpair-btn');
+    if (unpairBtn) unpairBtn.addEventListener('click', async function () {
+      state.serverToken = '';
+      await storageSet({ baServerToken: '' }).catch(function () {});
+      updatePairStatus();
+      log('সার্ভার থেকে লগআউট করা হয়েছে।', 'step');
+    });
+    var guideDone = $('guide-done');
+    if (guideDone) guideDone.addEventListener('click', function () {
+      var g = $('first-run-guide'); if (g) g.hidden = true;
+      storageSet({ baGuideDone: true }).catch(function () {});
+    });
+    var newSession = $('coding-new-session');
+    if (newSession) newSession.addEventListener('click', function () {
+      if (!Nexus) return;
+      state.codingSessionId = Nexus.newSessionId();
+      state.codingMessages = [];
+      storageSet({ baCodingSessionId: state.codingSessionId, baCodingMessages: [] })
+        .catch(function () {});
+      updateCodingSessionLabel();
+      log('নতুন কোডিং সেশন শুরু হলো।', 'step');
+    });
+    storageGet(['baServerToken', 'baCodingSessionId', 'baCodingMessages',
+      'baTheme', 'baModeTab', 'baGuideDone']).then(function (data) {
+      data = data || {};
+      if (typeof data.baServerToken === 'string') state.serverToken = data.baServerToken;
+      if (typeof data.baCodingSessionId === 'string') state.codingSessionId = data.baCodingSessionId;
+      if (Array.isArray(data.baCodingMessages)) {
+        state.codingMessages = data.baCodingMessages.filter(function (m) {
+          return m && typeof m.content === 'string';
+        }).slice(-12);
+      }
+      applyTheme(data.baTheme === 'dark' || data.baTheme === 'light' ? data.baTheme : 'auto');
+      setModeTab(data.baModeTab || 'browser');
+      updatePairStatus();
+      var guide = $('first-run-guide');
+      if (guide) guide.hidden = !!data.baGuideDone;
+    }).catch(function () {});
+  }
+
   /* ---------- wiring ---------- */
 
   $('start').addEventListener('click', async function () {
@@ -6095,6 +6430,14 @@ if (typeof globalThis !== 'undefined') {
         state.taskQueue = [];
         state.pendingNewTasks = [];
         log('থামানো হয়েছে।', 'done');
+        return;
+      }
+      if (state.modeTab !== 'browser') {
+        if (!(await acquireRunLease())) return;
+        try {
+          runBegan = true;
+          await runCoding(goal, state.modeTab);
+        } finally { await releaseRunLease(); }
         return;
       }
       /* Host-access request must come from this user gesture. */
@@ -6210,6 +6553,10 @@ if (typeof globalThis !== 'undefined') {
     }
     hideCursor();
     if (state.abort) state.abort.abort();
+    if (Nexus && state.serverToken && state.codingSessionId) {
+      Nexus.cancelTurn(fetch, state.serverToken, state.codingSessionId)
+        .catch(function () {});
+    }
     if (state.cardResolve) {
       state.cardResolve(state.interruptCardOpen ? 'cancel' : false);
     }
@@ -7676,6 +8023,7 @@ if (typeof globalThis !== 'undefined') {
   var extractJsonBtn = $('extract-json');
   if (extractJsonBtn) extractJsonBtn.addEventListener('click', function () { runListExtraction('json'); });
 
+  initNexusUi();
   loadSettings().then(function () {
     loadWorkflows();
     return refreshSiteMode();

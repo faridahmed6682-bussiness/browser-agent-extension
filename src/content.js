@@ -735,6 +735,28 @@
    * Bengali in the step line instead of failing silently. */
   function startMiniVoice() {
     if (mini.listening) { stopMiniVoice(); return; }
+    /* Mini-mic consent: page-context recognition must not start
+     * before the user granted voice-data consent in the panel.
+     * Without the stored grant, route to the panel mic, which
+     * asks first and only then listens. */
+    var api = globalThis.browser ?? globalThis.chrome;
+    if (api && api.storage && api.storage.local) {
+      Promise.resolve(api.storage.local.get(['baVoiceConsentGranted']))
+        .then(function (data) {
+          if (data && data.baVoiceConsentGranted) startMiniVoiceConsented();
+          else {
+            setMiniCollapsed(false);
+            setMiniStepText('মাইকের অনুমতি প্যানেলে দিন — প্যানেলের মাইকে শুনছি…');
+            sendMini('mini-mic', null, { fallback: true });
+          }
+        }).catch(function () {
+          sendMini('mini-mic', null, { fallback: true });
+        });
+      return;
+    }
+    sendMini('mini-mic', null, { fallback: true });
+  }
+  function startMiniVoiceConsented() {
     sendMini('mini-mic');
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
-const SHARED_FILES = ['logic.js', 'content.js', 'background.js', 'panel.html', 'panel.css', 'panel.js'];
+const SHARED_FILES = ['logic.js', 'content.js', 'background.js', 'panel.html', 'panel.css', 'panel.js', 'nexus-client.js'];
 
 function baseManifest(version) {
   return {

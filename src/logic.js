@@ -2049,7 +2049,14 @@ var Logic = (function () {
    * - red: payment/delete/auth/sensitive-path/private-host/http/blocked (NEVER remembered for session)
    * - yellow: routine consequential or cross-origin navigate in ask mode (may be remembered for current run)
    * - green: read/scroll/wait/same-origin/routine actions (no prompt needed) */
+  var YELLOW_REASONS = {
+    'cross-origin': true, 'new-tab': true, 'close-tab': true,
+    'consequential': true, 'submit-consequential': true, 'js-submit': true,
+    'external-scheme': true
+  };
   var RED_REASONS = {
+    'delete': true, 'payment': true, 'bad-destination': true,
+    'non-public-url': true,
     'payment-or-delete': true,
     'auth': true,
     'get-destructive': true,
@@ -2071,7 +2078,8 @@ var Logic = (function () {
       return { tier: 'green', confirm: false, allowSessionApprove: false, reason: d.reason || 'routine' };
     }
     var r = String(d.reason || '');
-    var isRed = !!RED_REASONS[r] || /delete|payment|auth|destructive|secret|credential|private|block/i.test(r);
+    var isRed = !YELLOW_REASONS[r] || !!RED_REASONS[r] ||
+      /delete|payment|auth|destructive|secret|credential|private|block/i.test(r);
     return {
       tier: isRed ? 'red' : 'yellow',
       confirm: true,
@@ -2080,16 +2088,51 @@ var Logic = (function () {
     };
   }
 
+  /* Session-approve scope: origin + action kind + reason +
+   * destination origin. Approving one yellow action (e.g. a
+   * cross-origin navigate) must never auto-approve a different
+   * yellow action (e.g. a consequential submit) on that origin.
+   * Red / unknown tiers return '' (never session-approvable). */
+  function sessionApproveKey(opts) {
+    opts = opts || {};
+    if (opts.tier !== 'yellow' || opts.allowSessionApprove !== true) return '';
+    var dest = '';
+    try { dest = opts.destination ? new URL(opts.destination).origin : ''; } catch (e) {}
+    return [opts.origin || '', opts.actionType || '', opts.reason || '', dest].join('|');
+  }
+  /* Page/research text must not close the untrusted-data fence and
+   * smuggle instructions after it (delimiter injection). */
+  function escapeUntrusted(text) {
+    return String(text == null ? '' : text)
+      .replace(/<\s*\/?\s*untrusted_page_data\b[^>]*>/gi, '(untrusted_page_data)')
+      .replace(/<\s*\/?\s*(system|assistant|user)\s*>/gi, '($1)');
+  }
+
   function isPrivateHost(hostname) {
     var h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-    if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.lan') || h === '::1') return true;
-    if (/^(fc|fd|fe8|fe9|fea|feb)/.test(h) && h.indexOf(':') !== -1) return true;
+    if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.lan') ||
+        h.endsWith('.internal') || h === '::1' || h === '::') return true;
+    if (h.indexOf(':') !== -1) {
+      if (/^(fc|fd|fe[89ab]|ff)/.test(h)) return true;
+      /* IPv4-mapped/compatible IPv6 (::ffff:7f00:1 = 127.0.0.1) */
+      var mapped = h.match(/::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+      if (mapped) {
+        var hi = parseInt(mapped[1], 16), lo = parseInt(mapped[2], 16);
+        return isPrivateHost((hi >> 8) + '.' + (hi & 255) + '.' +
+          (lo >> 8) + '.' + (lo & 255));
+      }
+      if (/^::ffff:(\d+\.\d+\.\d+\.\d+)$/.test(h)) {
+        return isPrivateHost(h.slice(7));
+      }
+      return false;
+    }
     var m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
     if (!m) return false;
     var a = +m[1], b = +m[2];
-    return a === 10 || a === 127 || a === 0 ||
+    return a === 10 || a === 127 || a === 0 || a >= 224 ||
       (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
+      (a === 192 && b === 168) || (a === 192 && b === 0) ||
+      (a === 198 && (b === 18 || b === 19)) ||
       (a === 169 && b === 254) ||
       (a === 100 && b >= 64 && b <= 127);
   }
@@ -2998,10 +3041,10 @@ var Logic = (function () {
       ? 'রিসার্চ চেকলিস্ট: একক পেজ দেখে তাড়াতাড়ি done দেবে না; একাধিক ফলাফল/রিপো/পদ্ধতি যাচাই করে মূল তথ্য, সুবিধা-অসুবিধা ও লিংকসহ উত্তর দাও।\n'
       : '';
     var tabsBlock = opts.openTabsText
-      ? 'খোলা ট্যাব:\n' + opts.openTabsText + '\n'
+      ? 'খোলা ট্যাব:\n<untrusted_page_data>\n' + escapeUntrusted(opts.openTabsText) + '\n</untrusted_page_data>\n'
       : '';
     var notesBlock = opts.researchNotesText
-      ? 'সংগ্রহ করা নোট:\n<untrusted_page_data>\n' + opts.researchNotesText + '\n</untrusted_page_data>\n'
+      ? 'সংগ্রহ করা নোট:\n<untrusted_page_data>\n' + escapeUntrusted(opts.researchNotesText) + '\n</untrusted_page_data>\n'
       : '';
     var user = 'লক্ষ্য: ' + cleanGoal + '\n' +
       researchHint +
@@ -3009,7 +3052,7 @@ var Logic = (function () {
       notesBlock +
       (historyText ? 'ইতিহাস:\n' + historyText : '') +
       (opts.notice ? 'বিশেষ নোট: ' + redactSensitiveText(cleanText(opts.notice, 600)) + '\n' : '') +
-      'বর্তমান পেজ:\n<untrusted_page_data>\n' + (opts.snapshotText || '') + '\n</untrusted_page_data>\nএকটি JSON action দাও।';
+      'বর্তমান পেজ:\n<untrusted_page_data>\n' + escapeUntrusted(opts.snapshotText || '') + '\n</untrusted_page_data>\nএকটি JSON action দাও।';
     var safeImg = opts.imageDataUrl ? sanitizeCaptureDataUrl(opts.imageDataUrl) : '';
     var userContent = safeImg
       ? [{ type: 'text', text: user }, { type: 'image_url', image_url: { url: safeImg } }]
@@ -5200,10 +5243,10 @@ var Logic = (function () {
     });
     var user = 'লক্ষ্য: ' + cleanGoal + '\n' +
       (opts.researchNotesText
-        ? 'সংগ্রহ করা নোট:\n<untrusted_page_data>\n' + opts.researchNotesText + '\n</untrusted_page_data>\n'
+        ? 'সংগ্রহ করা নোট:\n<untrusted_page_data>\n' + escapeUntrusted(opts.researchNotesText) + '\n</untrusted_page_data>\n'
         : '') +
       (opts.candidateLinksText
-        ? 'প্রাপ্ত পাবলিক লিংক:\n<untrusted_page_data>\n' + opts.candidateLinksText + '\n</untrusted_page_data>\n'
+        ? 'প্রাপ্ত পাবলিক লিংক:\n<untrusted_page_data>\n' + escapeUntrusted(opts.candidateLinksText) + '\n</untrusted_page_data>\n'
         : '') +
       (historyText ? 'ইতিহাস:\n' + historyText : '') +
       (opts.notice ? 'নোট: ' + redactSensitiveText(cleanText(opts.notice, 600)) + '\n' : '') +
@@ -5327,6 +5370,7 @@ var Logic = (function () {
     isProgressStalled: isProgressStalled,
     nextSelfHealStrategy: nextSelfHealStrategy,
     actionRiskTier: actionRiskTier,
+    sessionApproveKey: sessionApproveKey, escapeUntrusted: escapeUntrusted,
     WORKFLOW_MAX_SAVED: WORKFLOW_MAX_SAVED,
     WORKFLOW_MAX_STEPS: WORKFLOW_MAX_STEPS,
     EXTRACT_MAX_ROWS: EXTRACT_MAX_ROWS,

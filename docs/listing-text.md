@@ -83,3 +83,5 @@ chrome-extension, webextension, manifest-v3, browser-agent, web-automation
 ---
 
 Developer: faridahmed6682-bussiness · Firefox (Gecko) ID: `agent@farid.browseragent` · Minimum versions: Firefox desktop 140.0, Firefox Android 142.0, Chrome 121. Your API key is stored on your device and sent only to the provider you choose — there is no developer server. Privacy policy: https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
+
+> **Optional server login:** entering a pairing code in Settings connects only to `https://website-builder-agent-1vp3.onrender.com` (free lane + coding/website modes); instructions/page snapshots then go to that server. Without pairing, data goes only to your chosen provider as before. Your own API keys are never sent to that server. Default confirmation policy is now **standard**.

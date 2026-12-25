@@ -23,14 +23,29 @@
     </div>
   </div>
   <div class="header-actions">
+    <button id="theme-toggle" type="button" class="btn-ghost btn-compact" aria-label="ডার্ক বা লাইট মোড বদলান">🌙 ডার্ক</button>
     <button id="settings-jump" type="button" class="btn-ghost btn-compact" aria-label="সেটিংস খুলুন">⚙ সেটিংস</button>
     <button id="open-tab" type="button" class="btn-ghost btn-compact" aria-label="প্যানেল পুরো ট্যাবে খুলুন">ট্যাবে খুলুন</button>
   </div>
 </header>
 
+<nav class="mode-tabs" role="tablist" aria-label="কাজের ধরন">
+  <button type="button" role="tab" data-mode-tab="browser" aria-selected="true" class="mode-tab on">🌐 ব্রাউজার</button>
+  <button type="button" role="tab" data-mode-tab="coding" aria-selected="false" class="mode-tab">💻 কোডিং</button>
+  <button type="button" role="tab" data-mode-tab="website" aria-selected="false" class="mode-tab">🏗️ ওয়েবসাইট</button>
+</nav>
 <main class="app-main">
   <div class="stage-column">
     <section class="panel-section log-section" aria-label="লগ">
+      <div id="first-run-guide" class="guide-card" hidden>
+        <h2>স্বাগতম! ৩ ধাপে শুরু করুন</h2>
+        <ol>
+          <li>নিচে সেটিংসে <b>পেয়ারিং কোড</b> দিয়ে সার্ভারে লগইন করুন — তাহলে ফ্রি লেনেই কাজ চলবে, নিজের চাবি লাগবে না।</li>
+          <li>উপরে ধরন বেছে নিন: <b>ব্রাউজার</b> (পেজে কাজ), <b>কোডিং</b> বা <b>ওয়েবসাইট</b> বানানো।</li>
+          <li>বড় মাইকে বাংলায় বলুন বা লিখুন, তারপর <b>শুরু করুন</b> চাপুন। থামাতে সবসময় <b>থামুন</b> বোতাম আছে।</li>
+        </ol>
+        <button id="guide-done" type="button" class="btn-secondary">বুঝেছি, শুরু করি</button>
+      </div>
       <div id="plan-bar" class="plan-bar" hidden aria-live="polite"></div>
       <div id="checkpoint-card" class="checkpoint-card" hidden role="region" aria-label="আগের কাজের চেকপয়েন্ট"></div>
       <div id="log" aria-live="polite"></div>
@@ -72,7 +87,7 @@
         <textarea id="goal" rows="2" aria-label="কী করতে হবে, বাংলায় লিখুন" placeholder="কী করতে হবে বাংলায় লিখুন… (যেমন: এই পেজে দামটা খুঁজে বলো)"></textarea>
         <div class="composer-toolbar">
           <div class="row voice-row">
-            <button id="micBtn" type="button" aria-label="ভয়েসে বলুন">🎤 বলুন</button>
+            <button id="micBtn" type="button" class="mic-big" aria-label="ভয়েসে বলুন" aria-pressed="false">🎤 বলুন</button>
             <button id="liveBtn" type="button" aria-label="Gemini Live ভয়েস চালু বা বন্ধ করুন" aria-pressed="false">🔴 Live বলুন</button>
             <label class="voice-check" for="voiceAutoStart">
               <input id="voiceAutoStart" type="checkbox" aria-label="বললেই শুরু">
@@ -91,6 +106,10 @@
           <span class="meta-sep" aria-hidden="true">·</span>
           <span id="voiceStatus" role="status" aria-live="polite">ভয়েস প্রস্তুত</span>
         </div>
+        <div id="coding-row" class="row coding-row" hidden>
+          <span id="coding-session" class="hint">কোডিং সেশন: নতুন</span>
+          <button id="coding-new-session" type="button" class="btn-ghost btn-compact">নতুন সেশন</button>
+        </div>
         <p class="hint meta-safety">পাসওয়ার্ড/OTP/কার্ডের ধাপে এজেন্ট থেমে থাকবে — আপনি নিজে করলে বাকি কাজ এগোবে।</p>
       </div>
     </section>
@@ -100,6 +119,17 @@
     <summary>সেটিংস — মডেলের লেন, চাবি ও ওয়ার্কফ্লো</summary>
     <div class="settings-body">
       <p class="hint">চাবি এই ব্রাউজারের storage-এ সেভ থাকে; শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছেই পাঠানো হয়, ডেভেলপারের কোনো সার্ভারে নয়। লগে কখনো দেখানো হয় না। চ্যাটে চাবি পাঠাবেন না। Base URL হলো API-র মূল ঠিকানা (শেষে /chat/completions এজেন্ট নিজে যোগ করে), https:// হতে হবে।</p>
+      <div class="settings-group" id="pairing-group">
+        <h2>সার্ভার লগইন (পেয়ারিং কোড)</h2>
+        <p class="hint">ওয়েবসাইট-বিল্ডার সার্ভারের পেয়ারিং কোড একবার বসালে ফ্রি লেন আগে চলবে; সার্ভার ব্যস্ত/বন্ধ থাকলে নিচের নিজের চাবির লেনে নিজে নিজে যাবে। কোড শুধু ওই সার্ভারেই পাঠানো হয়, লগে দেখানো হয় না।</p>
+        <p id="pair-status" class="hint" role="status">লগইন করা নেই — ফ্রি লেনের জন্য পেয়ারিং কোড বসান।</p>
+        <label for="pair-code" class="field-label">পেয়ারিং কোড</label>
+        <input id="pair-code" type="password" autocomplete="off" spellcheck="false" placeholder="পেয়ারিং কোড বসান" aria-label="পেয়ারিং কোড">
+        <div class="row">
+          <button id="pair-btn" type="button" class="btn-secondary">লগইন করুন</button>
+          <button id="unpair-btn" type="button" class="btn-ghost" hidden>লগআউট</button>
+        </div>
+      </div>
       <div id="lanes"></div>
       <button id="add-lane" type="button" class="btn-secondary btn-full" disabled aria-label="আরেকটি লেন যোগ করুন">+ আরেকটি লেন</button>
 
@@ -144,9 +174,9 @@
         </label>
         <label for="confirmPolicy" class="field-label">কাজে অনুমতি নীতি</label>
         <select id="confirmPolicy" aria-label="কাজে অনুমতি নীতি">
-          <option value="delete_payment" selected>শুধু ডিলিট ও পেমেন্টে অনুমতি (বাকি সব অটো — প্রস্তাবিত)</option>
+          <option value="delete_payment">শুধু ডিলিট ও পেমেন্টে অনুমতি (বাকি সব অটো)</option>
           <option value="delete_only">শুধু ডিলিটে অনুমতি (বাকি সব অটো)</option>
-          <option value="standard">সব ঝুঁকিপূর্ণ কাজে অনুমতি (সাধারণ)</option>
+          <option value="standard" selected>সব ঝুঁকিপূর্ণ কাজে অনুমতি (সাধারণ — প্রস্তাবিত)</option>
         </select>
         <p class="hint">প্রতি ধাপ শেষে প্রগতি ব্রাউজারে সেভ থাকে (গোপন তথ্য ছাড়া), যাতে প্যানেল রিলোড হলেও আগের ধাপ থেকে চালিয়ে যাওয়া যায়। বহু-ঘণ্টার আন-অ্যাটেন্ডেড কাজের জন্য রেপোর <code>scripts/long-run-worker.mjs</code> ব্যবহার করুন।</p>
       </div>
@@ -192,6 +222,7 @@
 </div>
 
 <script src="logic.js"></script>
+<script src="nexus-client.js"></script>
 <script src="panel.js"></script>
 </body>
 </html>

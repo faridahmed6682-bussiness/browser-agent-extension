@@ -25,3 +25,5 @@ values) helps most. No response-time guarantee is made.
   heuristic; reports of bypasses (with a minimal page shape) are
   especially welcome.
 - The CI secret-pattern gate never prints matched lines.
+
+> **Optional server login:** entering a pairing code in Settings connects only to `https://website-builder-agent-1vp3.onrender.com` (free lane + coding/website modes); instructions/page snapshots then go to that server. Without pairing, data goes only to your chosen provider as before. Your own API keys are never sent to that server. Default confirmation policy is now **standard**.
