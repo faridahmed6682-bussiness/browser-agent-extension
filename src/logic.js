@@ -3100,13 +3100,24 @@ var Logic = (function () {
      * করে দাও, এখনই বন্ধ করো, stop it now — the bondho-object
      * guard above keeps ভিডিও বন্ধ করে দাও / এখনই ভিডিও বন্ধ
      * করো / stop the video as new tasks. */
+    var stopSuffix = 'করো|করুন|দাও|দিন|তো|এবার|এখন|এখনই|একটু|প্লিজ|দয়া করে|ভাই|আপু|রে|now|please|right now';
+    var stopCoreRe = new RegExp(
+      '^(থামো|থাম|থামাও|থামিয়ে দাও|থামিয়ে দিন|বন্ধ|বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|বন্ধ করে দিন|বাতিল|বাতিল করো|স্টপ|স্টপ করো|স্টপ করুন|stop|cancel|abort|halt)(\\s+(' + stopSuffix + '))*$'
+    );
+    var stopTrailRe = new RegExp(
+      '(^|\\s|,|，)(থামো|থামাও|থামিয়ে দাও|থামিয়ে দিন|বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|বন্ধ করে দিন|স্টপ|স্টপ করো|স্টপ করুন|stop|abort|halt)(\\s+(' + stopSuffix + '))*$'
+    );
+    var stopRunVerb = /^(কাজ|কাজটা|কাজটি|এটা|এইটা|এটি|সব|সবকিছু|এজেন্ট|রান)\s+(থামাও|থামান|থামিয়ে দাও|থামিয়ে দিন|স্টপ করো|স্টপ করুন)(\s+(তো|এবার|এখন|এখনই|একটু|প্লিজ|দয়া করে))?$/.test(core);
+    var stopEnRun = /^(please\s+)?(stop|cancel|abort|halt)(\s+(it|this|working|running|everything|all|agent|the agent))?(\s+(right now|now|please))?$/.test(low);
     if (!stopQuestion && !bondhoObjectTask &&
         (leadingStopProgress ||
-         /^(থামো|থাম|বন্ধ|বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|বন্ধ করে দিন|বাতিল|বাতিল করো|stop|cancel)(\s+(করো|করুন|দাও|তো|এবার|এখন|এখনই|একটু|প্লিজ|now|please))*$/.test(low) ||
-         /^(থামো|বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|stop)[,，]/.test(core) ||
+         stopCoreRe.test(low) ||
+         stopRunVerb ||
+         stopEnRun ||
+         /^(থামো|থামাও|থামিয়ে দাও|থামিয়ে দিন|বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|বন্ধ করে দিন|স্টপ|stop|abort|halt)[,，]/.test(core) ||
          /^((সব|সবকিছু|সব কাজ|এখনই|এখন)\s+)?(বন্ধ করে দাও|বন্ধ করে দিন|বন্ধ করো|বন্ধ করুন)[,，]/.test(core) ||
          /^stop (it|this) now[,，]/.test(low) ||
-         /(^|\s|,|，)(থামো|বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|বন্ধ করে দিন|stop)(\s+(তো|এবার|এখন|এখনই|একটু|প্লিজ|now|please))*$/.test(low) ||
+         stopTrailRe.test(low) ||
          /^please stop( it| this)?( now)?$/.test(low) ||
          /^stop (it|this)( now| please)?$/.test(low))) {
       return out('stop');
@@ -3816,22 +3827,38 @@ var Logic = (function () {
       });
       if (!pastCurrent) pairs = [];
     }
-    function cursorFor(keyIndex) {
+    var prevMi = mi;
+    var primaryModelIndex = state.primaryModelIndex != null
+      ? state.primaryModelIndex
+      : (pairs.length ? pairs[0].modelIndex : mi);
+    var prevCursorHash = state.cursorHash || '';
+    function cursorFor(keyIndex, nextMi) {
+      /* Once the session leaves its primary model (e.g. reserve
+       * split: m1 tried k0..k7, m2 starts at k0), keep the
+       * primary model's advanced cursorHash instead of regressing
+       * back to k1/k2 so keys 13+ stay reachable across sessions. */
+      if (prevCursorHash && nextMi != null && nextMi > primaryModelIndex) {
+        return prevCursorHash;
+      }
       var pos = keyIndexes.indexOf(keyIndex);
-      return pos === -1 ? (state.cursorHash || '')
+      return pos === -1 ? prevCursorHash
         : liveCursorAfter(keyHashes, pos);
     }
     function result(action, reason, opts) {
       opts = opts || {};
       var retry = action === 'retry';
+      var nextCursor = action === 'fallback'
+        ? (prevMi > primaryModelIndex && prevCursorHash ? prevCursorHash : cursorFor(ki, mi))
+        : (opts.reconnect ? (prevCursorHash || cursorFor(ki, mi)) : cursorFor(ki, mi));
       return {
         action: action, reason: reason, errorKind: kind,
         keyIndex: ki, modelIndex: mi, model: models[mi] || '',
+        primaryModelIndex: primaryModelIndex,
         keyCount: keyCount, models: models,
         pairs: retry ? pairs.slice() : [],
         keyHashes: keyHashes.slice(),
         keyIndexes: keyIndexes.slice(),
-        cursorHash: cursorFor(ki),
+        cursorHash: nextCursor,
         deadKeys: dead.slice(), triedKeys: tried.slice(),
         /* Reconnects do not burn the rotation budget. */
         attempts: retry && !opts.reconnect ? made + 1 : made,

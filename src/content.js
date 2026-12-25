@@ -629,7 +629,7 @@
        * থামুন pauses, সংশোধন replans, নতুন কাজ asks — everything
        * else goes to the panel as a voice-command for classifying. */
       if ((/থামো|থামুন/.test(text) ||
-           /(বন্ধ করে দাও|বন্ধ করো|বন্ধ করুন|\bstop\b)/i.test(text)) &&
+           /(বন্ধ করে দাও|বন্ধ করো|বন্ধ করুন|\bstop\b|বন্ধ করে দিন|থামাও|থামিয়ে দাও|থামিয়ে দিন|স্টপ|বাতিল করো|\babort\b|\bhalt\b)/i.test(text)) &&
           Logic.classifyInterrupt(text, { status: 'running' }).intent === 'stop') {
         setMiniStepText('থামানো হচ্ছে…');
         sendMini('mini-stop');

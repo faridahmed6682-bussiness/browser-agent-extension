@@ -1398,6 +1398,7 @@ if (typeof globalThis !== 'undefined') {
     dirtyLaneIds: {},
     dirtyFields: {},
     pendingBulk: {},
+    pendingBulkOrigins: {},
     explicitKeys: {},
     remoteDeletedLaneIds: {},
     locallyDeletedLaneIds: {},
@@ -1608,6 +1609,7 @@ if (typeof globalThis !== 'undefined') {
       state.pendingBulk, laneIds, true);
     (laneIds || []).forEach(function (id) {
       delete state.explicitKeys[id];
+      delete state.pendingBulkOrigins[id];
       try {
         var box = document.querySelector(
           '.lane[data-lane-id="' + id + '"] [data-key="bulkKeys"]');
@@ -2493,6 +2495,16 @@ if (typeof globalThis !== 'undefined') {
        * limit is warned about before Save, not silently dropped. */
       bulk.addEventListener('input', function () {
         var current = state.lanes.find(function (l) { return l.id === lane.id; });
+        var urlInput = box.querySelector('[data-key="baseUrl"]');
+        var curOrigin = Logic.originOf((urlInput ? urlInput.value : '') ||
+          (current && current.baseUrl) || lane.baseUrl || '');
+        if (bulk.value.trim()) {
+          if (curOrigin && !state.pendingBulkOrigins[lane.id]) {
+            state.pendingBulkOrigins[lane.id] = curOrigin;
+          }
+        } else {
+          delete state.pendingBulkOrigins[lane.id];
+        }
         var report = Fix.analyzeBulkKeys(bulk.value,
           Logic.laneKeys(current || lane), Logic.MAX_KEYS_PER_LANE);
         keyStatus.textContent = report.summary
@@ -2541,6 +2553,11 @@ if (typeof globalThis !== 'undefined') {
            * without Save cannot resurrect the old keys from storage.
            * The persist re-reads + merges (tombstones included), so
            * a stale panel cannot wipe another panel's newer keys. */
+          var prevLanesPreset = JSON.parse(JSON.stringify(state.lanes));
+          var prevCooldownsPreset = JSON.parse(JSON.stringify(state.cooldowns));
+          var prevPendingPreset = Object.assign({}, state.pendingBulk);
+          var prevPendingOriginsPreset = Object.assign({}, state.pendingBulkOrigins);
+          var prevExplicitPreset = JSON.parse(JSON.stringify(state.explicitKeys));
           var next = Logic.applyPresetToLane(current, p);
           state.lanes[idx2] = next;
           var keysCleared = !!(current.keys && current.keys.length &&
@@ -2558,19 +2575,26 @@ if (typeof globalThis !== 'undefined') {
           var bulkAfterPreset = Fix.pendingBulkAfterOriginChange({
             pending: state.pendingBulk,
             explicitKeys: state.explicitKeys, laneId: lane.id,
-            oldOrigin: Logic.originOf(current.baseUrl),
+            oldOrigin: state.pendingBulkOrigins[lane.id] ||
+              Logic.originOf(current.baseUrl),
             newOrigin: Logic.originOf(p.baseUrl),
             keysCleared: keysCleared
           });
           state.pendingBulk = bulkAfterPreset.pending;
           state.explicitKeys = bulkAfterPreset.explicitKeys;
           if (bulkAfterPreset.droppedPaste) {
+            delete state.pendingBulkOrigins[lane.id];
             log('ঘরে বসানো চাবিগুলো আগের প্রোভাইডারের ছিল বলে ' +
               'সরিয়ে দেওয়া হয়েছে — নতুন প্রোভাইডারের চাবি আবার বসান।', 'err');
           }
           warnMidRunSettingsChange('প্রিসেট বদল');
           var mergedPreset = await mergeWithFreshSettings();
           if (!mergedPreset) {
+            state.lanes = prevLanesPreset;
+            state.cooldowns = prevCooldownsPreset;
+            state.pendingBulk = prevPendingPreset;
+            state.pendingBulkOrigins = prevPendingOriginsPreset;
+            state.explicitKeys = prevExplicitPreset;
             log('প্রিসেট বদল সেভ করা হলো না — স্টোরেজ আবার পড়া যায়নি।', 'err');
             renderLanes();
             return { ok: false, partial: false, droppedExplicitLaneIds: [] };
@@ -2620,6 +2644,11 @@ if (typeof globalThis !== 'undefined') {
           var otherLease = await leaseHeldByOther();
           if (otherLease) { log(Fix.leaseBusyMessage(otherLease), 'err'); return { ok: false, partial: false, droppedExplicitLaneIds: [] }; }
           readLanesFromDom();
+          var prevLanesClear = JSON.parse(JSON.stringify(state.lanes));
+          var prevCooldownsClear = JSON.parse(JSON.stringify(state.cooldowns));
+          var prevPendingClear = Object.assign({}, state.pendingBulk);
+          var prevPendingOriginsClear = Object.assign({}, state.pendingBulkOrigins);
+          var prevExplicitClear = JSON.parse(JSON.stringify(state.explicitKeys));
           var target = state.lanes.find(function (l) { return l.id === lane.id; });
           if (target) { target.keys = []; target.key = ''; target.keyOrigin = ''; }
           Object.keys(state.cooldowns).forEach(function (k) {
@@ -2628,6 +2657,7 @@ if (typeof globalThis !== 'undefined') {
           /* Intentional clear also drops this lane's unpersisted
            * paste, so it cannot merge back in. */
           delete state.pendingBulk[lane.id];
+          delete state.pendingBulkOrigins[lane.id];
           delete state.explicitKeys[lane.id];
           warnMidRunSettingsChange('চাবি মোছা');
           /* Persist the deletion itself, re-read + merged with
@@ -2636,6 +2666,11 @@ if (typeof globalThis !== 'undefined') {
            * this panel loaded are not wiped by this stale clear. */
           var mergedClear = await mergeWithFreshSettings();
           if (!mergedClear) {
+            state.lanes = prevLanesClear;
+            state.cooldowns = prevCooldownsClear;
+            state.pendingBulk = prevPendingClear;
+            state.pendingBulkOrigins = prevPendingOriginsClear;
+            state.explicitKeys = prevExplicitClear;
             log('চাবি মোছা সেভ করা হলো না — স্টোরেজ আবার পড়া যায়নি, আবার চেষ্টা করুন।', 'err');
             renderLanes();
             return { ok: false, partial: false, droppedExplicitLaneIds: [] };
@@ -2682,12 +2717,19 @@ if (typeof globalThis !== 'undefined') {
           var otherLease = await leaseHeldByOther();
           if (otherLease) { log(Fix.leaseBusyMessage(otherLease), 'err'); return { ok: false, partial: false, droppedExplicitLaneIds: [] }; }
           readLanesFromDom();
+          var prevLanesDel = JSON.parse(JSON.stringify(state.lanes));
+          var prevCooldownsDel = JSON.parse(JSON.stringify(state.cooldowns));
+          var prevPendingDel = Object.assign({}, state.pendingBulk);
+          var prevPendingOriginsDel = Object.assign({}, state.pendingBulkOrigins);
+          var prevExplicitDel = JSON.parse(JSON.stringify(state.explicitKeys));
+          var prevLocallyDeleted = Object.assign({}, state.locallyDeletedLaneIds);
           state.locallyDeletedLaneIds[lane.id] = true;
           state.lanes = state.lanes.filter(function (l) { return l.id !== lane.id; });
           Object.keys(state.cooldowns).forEach(function (k) {
             if (k.indexOf(lane.id + '|') === 0) delete state.cooldowns[k];
           });
           delete state.pendingBulk[lane.id];
+          delete state.pendingBulkOrigins[lane.id];
           delete state.explicitKeys[lane.id];
           warnMidRunSettingsChange('লেন মোছা');
           /* Re-read + merge + tombstone the lane's keys: a stale
@@ -2695,6 +2737,12 @@ if (typeof globalThis !== 'undefined') {
            * lane another panel changed meanwhile is not wiped. */
           var mergedDel = await mergeWithFreshSettings();
           if (!mergedDel) {
+            state.lanes = prevLanesDel;
+            state.cooldowns = prevCooldownsDel;
+            state.pendingBulk = prevPendingDel;
+            state.pendingBulkOrigins = prevPendingOriginsDel;
+            state.explicitKeys = prevExplicitDel;
+            state.locallyDeletedLaneIds = prevLocallyDeleted;
             log('লেন মোছা সেভ করা হলো না — স্টোরেজ আবার পড়া যায়নি, আবার চেষ্টা করুন।', 'err');
             renderLanes();
             return { ok: false, partial: false, droppedExplicitLaneIds: [] };
@@ -2757,21 +2805,30 @@ if (typeof globalThis !== 'undefined') {
         });
       }
       var pasted = Logic.parseBulkKeys(bulkEl ? bulkEl.value : '');
-      /* The paste box is NOT cleared here: it clears only after
-       * the keys actually persist (clearPendingBulk), so a
-       * failed save / lease refusal / validation error cannot
-       * lose pasted keys. pendingBulk restores the box across
-       * re-renders; explicitKeys marks intentional re-adds for
-       * the tombstone merge. */
       var laneIdForBulk = prev.id || box.dataset.laneId;
-      if (laneIdForBulk) {
-        if (bulkEl && bulkEl.value.trim()) {
+      var domOrigin = Logic.originOf(get('baseUrl'));
+      /* Origin-bound paste guard: if keys were pasted while this
+       * lane pointed at another provider origin, drop them here
+       * so editing baseUrl directly cannot rebind them across
+       * providers or resurrect old keys. */
+      if (laneIdForBulk && bulkEl && bulkEl.value.trim()) {
+        var pastedOrigin = state.pendingBulkOrigins[laneIdForBulk] || '';
+        if (pastedOrigin && domOrigin && pastedOrigin !== domOrigin) {
+          pasted = [];
+          clearPendingBulk([laneIdForBulk]);
+          log('লেনের ঠিকানা বদলে যাওয়ায় আগের প্রোভাইডারের বসানো চাবি ' +
+            'সরিয়ে দেওয়া হয়েছে — নতুন প্রোভাইডারের চাবি আবার বসান।', 'err');
+        } else {
           state.pendingBulk[laneIdForBulk] = bulkEl.value;
           state.explicitKeys[laneIdForBulk] = pasted.slice();
-        } else {
-          delete state.pendingBulk[laneIdForBulk];
-          delete state.explicitKeys[laneIdForBulk];
+          if (domOrigin && !pastedOrigin) {
+            state.pendingBulkOrigins[laneIdForBulk] = domOrigin;
+          }
         }
+      } else if (laneIdForBulk) {
+        delete state.pendingBulk[laneIdForBulk];
+        delete state.pendingBulkOrigins[laneIdForBulk];
+        delete state.explicitKeys[laneIdForBulk];
       }
       var merged = Logic.laneKeys({ keys: Logic.laneKeys(prev).concat(pasted) });
       var bound = Logic.bindLaneKey(prev, {
@@ -3205,6 +3262,9 @@ if (typeof globalThis !== 'undefined') {
         if (answeredByUser && plan.returnToWork) {
           activateWorkTab(state.pinnedTabId != null
             ? state.pinnedTabId : state.lastTabId);
+          if (state.miniVisible && !state.miniUserHidden) {
+            miniSend('mini-show', state.miniText, state.miniCollapsed);
+          }
         }
       };
       state.cardResolve = done;
@@ -3773,7 +3833,16 @@ if (typeof globalThis !== 'undefined') {
   async function activateWorkTab(tabId) {
     if (tabId == null || !api.tabs || !api.tabs.update) return;
     try {
-      await tabOp(api.tabs.update(tabId, { active: true }), 'tabs.update');
+      var tab = await tabOp(api.tabs.update(tabId, { active: true }), 'tabs.update');
+      if (!tab && api.tabs.get) {
+        tab = await tabOp(api.tabs.get(tabId), 'tabs.get').catch(function () { return null; });
+      }
+      var wid = tab && tab.windowId != null ? tab.windowId : null;
+      if (wid != null && api.windows && api.windows.update) {
+        await Promise.resolve(
+          api.windows.update(wid, { focused: true }))
+          .catch(function () {});
+      }
     } catch (e) { /* loop reports a dead tab in Bengali */ }
   }
 
@@ -5244,6 +5313,7 @@ if (typeof globalThis !== 'undefined') {
     }
     var local = Logic.parseLocalCommand(text);
     if ((local && local.a === 'stop') ||
+        Logic.classifyInterrupt(text, { status: 'running' }).intent === 'stop' ||
         /^(থামো|থামুন|বন্ধ করো|বন্ধ করুন)[.!।]?$/.test(text)) {
       stopRun();
       return;
@@ -5431,13 +5501,15 @@ if (typeof globalThis !== 'undefined') {
       if (!state.settingsLoaded) return;
       state.dirtyFields.voiceAutoStart = true;
       var wanted = !!voiceAutoStartEl.checked;
-      storageSet({ voiceAutoStart: !!voiceAutoStartEl.checked }).then(function (ok) {
+      persistSettings('voice-auto-start', async function () {
+        var ok = await storageSet({ voiceAutoStart: !!voiceAutoStartEl.checked });
         if (ok && !!voiceAutoStartEl.checked === wanted) {
           delete state.dirtyFields.voiceAutoStart;
           if (state.baseSettings) {
             state.baseSettings.voiceAutoStart = wanted;
           }
         }
+        return { ok: !!ok, partial: false, droppedExplicitLaneIds: [] };
       });
     });
   }
@@ -5492,19 +5564,20 @@ if (typeof globalThis !== 'undefined') {
     var s = liveModelSelection();
     state.dirtyFields.liveModel = true;
     state.dirtyFields.liveModelCustom = true;
-    storageSet({ liveModel: s.selected, liveModelCustom: s.custom })
-      .then(function (ok) {
-        var now = liveModelSelection();
-        if (ok && now.selected === s.selected &&
-            now.custom === s.custom) {
-          delete state.dirtyFields.liveModel;
-          delete state.dirtyFields.liveModelCustom;
-          if (state.baseSettings) {
-            state.baseSettings.liveModel = s.selected;
-            state.baseSettings.liveModelCustom = s.custom;
-          }
+    persistSettings('live-model', async function () {
+      var ok = await storageSet({ liveModel: s.selected, liveModelCustom: s.custom });
+      var now = liveModelSelection();
+      if (ok && now.selected === s.selected &&
+          now.custom === s.custom) {
+        delete state.dirtyFields.liveModel;
+        delete state.dirtyFields.liveModelCustom;
+        if (state.baseSettings) {
+          state.baseSettings.liveModel = s.selected;
+          state.baseSettings.liveModelCustom = s.custom;
         }
-      });
+      }
+      return { ok: !!ok, partial: false, droppedExplicitLaneIds: [] };
+    });
   }
   var liveModelEl = $('liveModel');
   if (liveModelEl) {
@@ -6280,45 +6353,34 @@ if (typeof globalThis !== 'undefined') {
   });
   document.querySelectorAll('[data-mode]').forEach(function (btn) {
     btn.addEventListener('click', async function () {
-      /* Before load, siteModes is empty: writing it would wipe the
-       * saved per-site modes. */
       var modeGate = Fix.settingsGate(state.settingsLoaded);
       if (!modeGate.ok) { log(modeGate.message, 'err'); return; }
-      await refreshSiteMode(); /* mode applies to the pinned tab's origin */
+      await refreshSiteMode();
       if (!state.currentOrigin) return;
-      /* Lease check before mutating/writing siteModes: a stale
-       * panel must not overwrite the running panel's per-site
-       * modes (fail-closed when the lease is unknown). */
-      var otherLease = await leaseHeldByOther();
-      if (otherLease) {
-        log(Fix.leaseBusyMessage(otherLease) +
-          ' সাইটের অনুমতি বদলানো হলো না।', 'err');
-        refreshSiteMode(); /* restore the saved mode's highlight */
-        return;
-      }
-      /* Re-read fresh modes first: a stale panel must not wipe
-       * modes another panel set for other origins. */
-      try {
-        var freshModeData = await storageGet(['siteModes']);
-        if (freshModeData && freshModeData.siteModes &&
-            typeof freshModeData.siteModes === 'object') {
-          state.siteModes = freshModeData.siteModes;
+      var targetMode = btn.dataset.mode;
+      await persistSettings('site-mode', async function () {
+        var otherLease = await leaseHeldByOther();
+        if (otherLease) {
+          log(Fix.leaseBusyMessage(otherLease) + ' সাইটের অনুমতি বদলানো হলো না।', 'err');
+          refreshSiteMode();
+          return { ok: false, partial: false, reason: 'lease-busy', droppedExplicitLaneIds: [] };
         }
-      } catch (e) { /* keep ours; lease already checked */ }
-      state.siteModes[state.currentOrigin] = btn.dataset.mode;
-      state.dirtyFields.siteModes = true;
-      var modeSaved = await storageSet({ siteModes: state.siteModes });
-      if (modeSaved) {
-        delete state.dirtyFields.siteModes;
-        if (state.baseSettings) {
-          state.baseSettings.siteModes =
-            JSON.parse(JSON.stringify(state.siteModes));
+        try {
+          var fd = await storageGet(['siteModes']);
+          if (fd && fd.siteModes && typeof fd.siteModes === 'object') state.siteModes = fd.siteModes;
+        } catch (e) {}
+        if (!state.currentOrigin) return { ok: false, partial: false, droppedExplicitLaneIds: [] };
+        state.siteModes[state.currentOrigin] = targetMode;
+        state.dirtyFields.siteModes = true;
+        var modeSaved = await storageSet({ siteModes: state.siteModes });
+        if (modeSaved) {
+          delete state.dirtyFields.siteModes;
+          if (state.baseSettings) state.baseSettings.siteModes = JSON.parse(JSON.stringify(state.siteModes));
         }
-      }
-      if (state.runActive) {
-        log('কাজ চলছে — সাইটের অনুমতি বদল পরের কাজ থেকে কার্যকর হবে।', 'step');
-      }
-      refreshSiteMode();
+        if (state.runActive) log('কাজ চলছে — সাইটের অনুমতি বদল পরের কাজ থেকে কার্যকর হবে।', 'step');
+        refreshSiteMode();
+        return { ok: !!modeSaved, partial: false, droppedExplicitLaneIds: [] };
+      });
     });
   });
 
