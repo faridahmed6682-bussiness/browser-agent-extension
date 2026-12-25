@@ -70,22 +70,19 @@
 
   /* Panel-as-tab (Firefox Android + Lemur/Quetta Android, where
    * there is no sidePanel/sidebar and a popup would close on the
-   * secret step): focus the existing panel tab and
-   * its window, close duplicates, never spawn a second panel. */
+   * secret step): focus an existing panel tab and its window.
+   * Duplicate panel tabs are NEVER closed here: one of them may
+   * be mid-run (agent loop / pause card lives in the panel page),
+   * and closing it would kill the run. The user can close extras
+   * by hand. */
   function openAsTab() {
     var url = api.runtime.getURL('panel.html');
     return api.tabs.query({ url: url }).then(function (tabs) {
       tabs = tabs || [];
       if (!tabs.length) return api.tabs.create({ url: url });
       var first = tabs[0];
-      var extras = tabs.slice(1).map(function (t) { return t.id; });
-      var done = Promise.resolve();
-      if (extras.length && api.tabs.remove) {
-        done = Promise.resolve(api.tabs.remove(extras)).catch(function () {});
-      }
-      return done.then(function () {
-        return api.tabs.update(first.id, { active: true });
-      }).then(function (tab) {
+      return Promise.resolve(api.tabs.update(first.id, { active: true }))
+      .then(function (tab) {
         var wid = (tab && tab.windowId != null) ? tab.windowId : first.windowId;
         if (wid != null && api.windows && api.windows.update) {
           return Promise.resolve(api.windows.update(wid, { focused: true }))

@@ -247,7 +247,8 @@ test('validateVersion, select options in snapshot, panel tab dedupe', () => {
   });
   assert.match(text, /options=\["M"\*, "L"\]/);
   assert.match(content, /info\.options/);
-  assert.match(background, /tabs\.remove\(extras\)/, 'duplicate panel tabs closed');
+  assert.ok(!background.includes('tabs.remove'),
+    'duplicate panel tabs never closed (one may be mid-run)');
   assert.match(background, /windows\.update\(wid, \{ focused: true \}\)/);
 });
 

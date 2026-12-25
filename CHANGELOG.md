@@ -32,6 +32,20 @@ asset names always agree).
   per-step timing receipt with p50/p95.
 
 ### Fixed
+- Destination gates judge the actual destination: click uses the
+  control's own `formaction` || form action (label[for] uses its
+  labelled submit's), type+Enter uses the default submitter's
+  `formaction` || form action via `requestSubmit(defaultSubmitter)`.
+  Bare Token/api_token/Verification-number fields are secret;
+  password/PIN stated in words and split codes (48_39, 48:39,
+  [4][8][3][9], zero-width, fullwidth/Devanagari digits) are
+  redacted. "I'm not a robot" checkboxes, challenges.cloudflare.com
+  iframes and truncated iframe/CAPTCHA scans pause. Hyphenated
+  sensitive paths (/order-confirm, /pay-now, /transfer-money,
+  /delete-account) confirm on click and navigate. Route cache
+  refuses private-IP and short-token URLs; lane ids are unique;
+  storage failures surface; opening the panel as a tab never
+  closes a possibly-running panel.
 - Stop no longer bricks the next run (reset on start); test-all
   keys checks the key-origin binding, refuses concurrent runs, and
   Stop aborts it. Bulk-key origin change drops old keys — only

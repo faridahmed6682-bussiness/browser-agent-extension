@@ -35,8 +35,43 @@
   function storageGet(keys) {
     return Promise.resolve(api.storage.local.get(keys));
   }
+  /* A failed save must surface, never vanish into a .catch(()=>{}):
+   * the user is told in the log + save note, and callers get false
+   * so they do not claim success. Covers promise rejection and
+   * callback-style runtime.lastError alike. */
   function storageSet(obj) {
-    return Promise.resolve(api.storage.local.set(obj));
+    return new Promise(function (resolve) {
+      var settled = false;
+      var done = function (ok, err) {
+        if (settled) return;
+        settled = true;
+        if (!ok) {
+          var msg = 'সেভ করা যায়নি — ব্রাউজারের স্টোরেজে লেখা ব্যর্থ হয়েছে' +
+            (err ? ' (' + String(err && err.message || err) + ')' : '') +
+            '। আবার সেভ চাপুন; না হলে ব্রাউজার রিস্টার্ট করে দেখুন।';
+          try { log(msg, 'err'); } catch (e) {}
+          var note = $('save-note');
+          if (note) note.textContent = msg;
+        }
+        resolve(ok);
+      };
+      try {
+        if (globalThis.browser) {
+          /* Firefox promise API: no callback argument. */
+          Promise.resolve(api.storage.local.set(obj)).then(
+            function () { done(true); }, function (e) { done(false, e); });
+        } else {
+          /* Chromium callback API: lastError reports failure. */
+          var p = api.storage.local.set(obj, function () {
+            var err = api.runtime && api.runtime.lastError;
+            done(!err, err);
+          });
+          if (p && typeof p.then === 'function') {
+            p.then(function () { done(true); }, function (e) { done(false, e); });
+          }
+        }
+      } catch (e) { done(false, e); }
+    });
   }
 
   function defaultLanes() {
@@ -50,7 +85,7 @@
     state.lanes = Array.isArray(data.lanes) && data.lanes.length ? data.lanes : defaultLanes();
     /* Legacy lanes: bind only a known preset at its preset origin;
      * never silently rebind an old key to a changed baseUrl. */
-    state.lanes = state.lanes.map(Logic.migrateLegacyLane);
+    state.lanes = Logic.dedupeLaneIds(state.lanes.map(Logic.migrateLegacyLane));
     state.routeCache = Logic.pruneRouteCache(
       data.routeCache && typeof data.routeCache === 'object' ? data.routeCache : {});
     state.cooldowns = data.cooldowns && typeof data.cooldowns === 'object' ? data.cooldowns : {};
@@ -61,22 +96,28 @@
   }
 
   async function saveSettings() {
+    if (state.testAllRunning) {
+      log('চাবি পরীক্ষা চলছে — শেষ হলে সেভ করুন।', 'err');
+      return false;
+    }
     readLanesFromDom();
     state.maxSteps = Logic.clampMaxSteps($('max-steps').value);
     $('max-steps').value = state.maxSteps;
     var bad = state.lanes.filter(function (l) {
       return l.baseUrl && !Logic.validateBaseUrl(l.baseUrl).ok;
     });
-    await storageSet({
+    var saved = await storageSet({
       lanes: state.lanes, maxSteps: state.maxSteps,
       siteModes: state.siteModes, cooldowns: state.cooldowns,
       routeCache: state.routeCache
     });
+    if (!saved) { renderLanes(); return false; }
     $('save-note').textContent = bad.length
       ? 'সতর্কতা: "' + bad[0].name + '" লেনের Base URL ঠিক নয় — https:// লাগবে ' +
         '(শুধু নিজের কম্পিউটারের localhost-এ http চলবে)। এই লেন চলবে না।'
       : 'সেভ হয়েছে। চাবি এই ব্রাউজারে সেভ থাকে, শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছেই যায়।';
     renderLanes();
+    return true;
   }
 
   /* ---------- lanes UI ---------- */
@@ -192,7 +233,7 @@
       clearBtn.type = 'button';
       clearBtn.textContent = 'চাবি মুছুন';
       clearBtn.setAttribute('aria-label', lane.name + ' লেনের সব চাবি মুছুন');
-      clearBtn.addEventListener('click', function () {
+      clearBtn.addEventListener('click', async function () {
         if (state.testAllRunning) { log('চাবি পরীক্ষা চলছে — শেষ হলে চাবি মুছুন।', 'err'); return; }
         readLanesFromDom();
         var target = state.lanes.find(function (l) { return l.id === lane.id; });
@@ -203,8 +244,8 @@
         /* Persist the deletion itself (not via a Save re-read that
          * could merge pasted keys back), then re-render masked. */
         renderLanes();
-        storageSet({ lanes: state.lanes, cooldowns: state.cooldowns }).catch(function () {});
-        log(lane.name + ' লেনের সব চাবি মুছে দেওয়া হয়েছে।', 'step');
+        var cleared = await storageSet({ lanes: state.lanes, cooldowns: state.cooldowns });
+        if (cleared) log(lane.name + ' লেনের সব চাবি মুছে দেওয়া হয়েছে।', 'step');
       });
       row.appendChild(clearBtn);
       var del = document.createElement('button');
@@ -239,7 +280,8 @@
       if (bulkEl && bulkEl.value) bulkEl.value = ''; /* do not leave keys on screen */
       var merged = Logic.laneKeys({ keys: Logic.laneKeys(prev).concat(pasted) });
       var bound = Logic.bindLaneKey(prev, {
-        id: prev.id || box.dataset.laneId || ('lane-' + Date.now() + '-' + idx),
+        id: prev.id || box.dataset.laneId ||
+          Logic.uniqueLaneId(state.lanes.concat(lanes)),
         name: get('name') || ('লেন ' + (idx + 1)),
         baseUrl: get('baseUrl'),
         model: get('model'),
@@ -938,9 +980,11 @@
           continue;
         }
         if (decision.confirm) {
-          var destRaw = action.a === 'navigate' ? action.url
-            : (target && target.href) ||
-              (target ? Logic.effectiveFormAction(target) : '') || '';
+          /* Show the destination this action will actually use
+           * (click: own formaction || form action / labelled
+           * submit; type+Enter: default submitter's formaction
+           * || form action). */
+          var destRaw = Logic.actualDestination(action, target);
           var approved = await confirmCard({
             origin: action.a === 'navigate' ? Logic.originOf(action.url) : origin,
             label: action.a === 'navigate'
@@ -1157,8 +1201,12 @@
   });
   $('save').addEventListener('click', function () { saveSettings(); });
   $('add-lane').addEventListener('click', function () {
+    if (state.testAllRunning) {
+      log('চাবি পরীক্ষা চলছে — শেষ হলে নতুন লেন যোগ করুন।', 'err');
+      return;
+    }
     readLanesFromDom();
-    state.lanes.push({ id: 'lane-' + Date.now(), name: 'Custom', baseUrl: '', model: '', key: '', enabled: true, cooldownUntil: 0 });
+    state.lanes.push({ id: Logic.uniqueLaneId(state.lanes), name: 'Custom', baseUrl: '', model: '', key: '', enabled: true, cooldownUntil: 0 });
     renderLanes();
   });
   document.querySelectorAll('[data-mode]').forEach(function (btn) {
@@ -1178,6 +1226,10 @@
   var openTabBtn = $('open-tab');
   if (openTabBtn) {
     openTabBtn.addEventListener('click', async function () {
+      if (state.running || state.testAllRunning) {
+        log('কাজ চলছে — শেষ হলে ট্যাবে খুলুন, নাহলে চলমান প্যানেল বন্ধ হয়ে যাবে।', 'err');
+        return;
+      }
       try {
         var url = api.runtime.getURL('panel.html');
         var own = api.tabs.getCurrent ? await api.tabs.getCurrent() : null;

@@ -469,9 +469,15 @@
       label: Logic.cleanText(label, 120),
       action: form.getAttribute ? (form.getAttribute('action') || '') : '',
       /* Implicit (Enter) submission uses the default button's
-       * formaction, so capture it for the destination gate. */
+       * formaction, so capture it (and its presence/disabled
+       * state) for the destination gate: type+submit is gated on
+       * exactly the destination requestSubmit(defaultSubmitter)
+       * will use. */
       defaultSubmitAction: defaultSubmit && defaultSubmit.getAttribute
         ? (defaultSubmit.getAttribute('formaction') || '') : '',
+      defaultSubmitHasFormAction: !!(defaultSubmit && defaultSubmit.hasAttribute &&
+        defaultSubmit.hasAttribute('formaction')),
+      defaultSubmitDisabled: !!(defaultSubmit && defaultSubmit.disabled),
       target: form.getAttribute ? (form.getAttribute('target') || '') : '',
       method: (form.getAttribute ? (form.getAttribute('method') || '') : '').toLowerCase()
     };
@@ -507,6 +513,7 @@
       formContext: formContext,
       formAction: formContext ? formContext.action : '',
       formActionAttr: el.getAttribute ? (el.getAttribute('formaction') || '') : '',
+      hasFormActionAttr: !!(el.hasAttribute && el.hasAttribute('formaction')),
       formTargetAttr: el.getAttribute ? (el.getAttribute('formtarget') || '') : '',
       formMethodAttr: el.getAttribute ? (el.getAttribute('formmethod') || '') : '',
       disabled: !!(el.disabled || el.getAttribute && el.getAttribute('aria-disabled') === 'true'),
@@ -519,11 +526,39 @@
       fold: fold,
       rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
     };
+    /* label[for] (or a wrapping label) activates its labelled
+     * control: capture that control's type/formaction/form action
+     * so a label for a non-default submit is gated on the submit's
+     * actual destination, and a label for a secret field is gated
+     * as secret. No values are captured. */
+    if (tag === 'label') {
+      var control = el.control ||
+        (el.htmlFor ? document.getElementById(el.htmlFor) : null) ||
+        (el.querySelector ? el.querySelector('input, button, select, textarea') : null);
+      if (control && control !== el) {
+        info.labelledControl = {
+          tag: control.tagName.toLowerCase(),
+          type: (control.type || '').toLowerCase(),
+          id: control.id || '',
+          name: control.name || '',
+          label: Logic.cleanText(labelOf(control), 120),
+          placeholder: control.placeholder || '',
+          autocomplete: control.getAttribute ? (control.getAttribute('autocomplete') || '') : '',
+          formActionAttr: control.getAttribute ? (control.getAttribute('formaction') || '') : '',
+          hasFormActionAttr: !!(control.hasAttribute && control.hasAttribute('formaction')),
+          formAction: control.form && control.form.getAttribute
+            ? (control.form.getAttribute('action') || '') : ''
+        };
+      }
+    }
     info.secret = Logic.isSecretElement(info);
     info.sensitiveValue = Logic.isSensitiveValueElement(info);
     if (!light && tag === 'select' && el.options) {
       info.options = Array.prototype.slice.call(el.options, 0, 20).map(function (o) {
-        return { label: Logic.cleanText(o.text || o.value || '', 60), selected: !!o.selected };
+        /* valueHash (never the value) so an option-value change
+         * with identical text still changes the fingerprint. */
+        return { label: Logic.cleanText(o.text || o.value || '', 60),
+          selected: !!o.selected, valueHash: Logic.hashString(o.value || '') };
       });
     }
     if (info.secret || info.sensitiveValue || info.type === 'file') info.value = null;
@@ -590,7 +625,9 @@
       state.refs.set(ref, { el: item.el, info: info });
     });
 
-    var iframes = Array.prototype.slice.call(document.querySelectorAll('iframe')).slice(0, 10).map(function (f) {
+    var allIframes = document.querySelectorAll('iframe');
+    var iframesTruncated = allIframes.length > 10;
+    var iframes = Array.prototype.slice.call(allIframes).slice(0, 10).map(function (f) {
       var cross = false;
       try { void f.contentDocument; if (!f.contentDocument) cross = true; }
       catch (e) { cross = true; }
@@ -607,7 +644,7 @@
     var safetyElements = [];
     var safetyTruncated = false;
     var fields = document.querySelectorAll(
-      'input, textarea, select, [role="textbox"], [role="searchbox"],' +
+      'input, textarea, select, [role="textbox"], [role="searchbox"], [role="checkbox"],' +
       '[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]');
     var scanStart = Date.now();
     for (var f = 0; f < fields.length; f++) {
@@ -625,10 +662,12 @@
       safetyElements.push(finfo);
     }
     /* Div-based CAPTCHA widgets. */
-    var captchaElements = Array.prototype.slice.call(document.querySelectorAll(
+    var allCaptcha = document.querySelectorAll(
       '.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey],' +
-      'div[class*="recaptcha"], div[class*="turnstile"], div[class*="hcaptcha"]'
-    )).slice(0, 10).filter(function (n) { return !isOverlayNode(n); }).map(function (n) {
+      'div[class*="recaptcha"], div[class*="turnstile"], div[class*="hcaptcha"]');
+    var captchaTruncated = allCaptcha.length > 10;
+    var captchaElements = Array.prototype.slice.call(allCaptcha)
+    .slice(0, 10).filter(function (n) { return !isOverlayNode(n); }).map(function (n) {
       return {
         tag: n.tagName.toLowerCase(), className: String(n.className || ''),
         id: n.id || '', title: n.title || '',
@@ -649,6 +688,8 @@
       safetyElements: safetyElements,
       safetyTruncated: safetyTruncated,
       captchaElements: captchaElements,
+      captchaTruncated: captchaTruncated,
+      iframesTruncated: iframesTruncated,
       domHash: ps.domHash,
       textHash: ps.textHash,
       snapshotTruncated: snapshotTruncated,
@@ -709,15 +750,22 @@
     return true;
   }
 
-  function revalidate(action, snapshotId) {
+  function revalidate(action, snapshotId, opts) {
     var entry = state.refs.get(action.ref);
     if (!entry) return { decision: 'stale', reason: 'unknown-ref' };
     var el = entry.el;
+    var rect = el.isConnected ? el.getBoundingClientRect() : null;
     var current = {
       snapshotId: state.snapshotId,
       connected: !!el.isConnected,
       fingerprint: el.isConnected ? describe(el, action.ref).fingerprint : '',
       visible: isVisible(el),
+      /* Only judged when the caller has already scrolled the
+       * target into view (post-scroll viewport check). */
+      inViewport: opts && opts.requireViewport
+        ? !!(rect && rect.bottom > 0 && rect.top < window.innerHeight &&
+             rect.right > 0 && rect.left < window.innerWidth)
+        : undefined,
       disabled: !!(el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')),
       /* Occlusion is judged at the element's current position; the
        * caller revalidates again after scrolling/gliding, so a banner
@@ -774,11 +822,27 @@
     }
     if (submit) {
       /* Enter XOR requestSubmit, never both (double submit): a real
-       * form is submitted via requestSubmit; a form-less JS chat box
-       * gets the Enter key events its handler listens for. */
+       * form is submitted via requestSubmit(defaultSubmitter) —
+       * the exact destination the panel gated (default submitter's
+       * formaction || form action). A disabled/absent default
+       * submitter means plain requestSubmit() to the form action,
+       * which is what submitDestination gated. Never fall back
+       * from one to the other after a throw: that would submit
+       * to an ungated destination. A form-less JS chat box gets
+       * the Enter key events its handler listens for. */
       var form = el.form || (el.closest && el.closest('form'));
       if (form && typeof form.requestSubmit === 'function') {
-        try { form.requestSubmit(); } catch (e) {}
+        var defaultSubmitter = form.querySelector
+          ? form.querySelector('input[type="submit"], input[type="image"],' +
+              'button[type="submit"], button:not([type])')
+          : null;
+        try {
+          if (defaultSubmitter && !defaultSubmitter.disabled) {
+            form.requestSubmit(defaultSubmitter);
+          } else {
+            form.requestSubmit();
+          }
+        } catch (e) { return false; }
       } else {
         ['keydown', 'keypress', 'keyup'].forEach(function (name) {
           el.dispatchEvent(new KeyboardEvent(name, {
@@ -809,8 +873,9 @@
           var sc = elementCenter(rv.el);
           showRing(rv.el);
           await glideTo(sc.x, sc.y);
-          /* Revalidate the scroll target after the glide. */
-          var rv2 = revalidate(action, snapshotId);
+          /* Revalidate the scroll target after the glide, incl.
+           * post-scroll viewport check: still off-screen is stale. */
+          var rv2 = revalidate(action, snapshotId, { requireViewport: true });
           if (rv2.decision === 'stale') return { ok: false, stale: true, reason: rv2.reason };
           setCursorState('wait');
         } else {
@@ -860,7 +925,8 @@
         var center = elementCenter(el);
         await glideTo(center.x, center.y);
         if (stopped()) { hideCursorNow(); return { ok: false, stopped: true, change: 'error' }; }
-        var again = revalidate(action, snapshotId);
+        /* Post-scroll viewport check before any click/type. */
+        var again = revalidate(action, snapshotId, { requireViewport: true });
         if (again.decision === 'stale') {
           hideCursorNow();
           return { ok: false, stale: true, reason: again.reason };
@@ -879,7 +945,7 @@
           /* Final gates after the press effect: stop/deadline and a
            * fresh revalidation. If either fails, do NOT click. */
           if (stopped()) { hideCursorNow(); return { ok: false, stopped: true, change: 'error' }; }
-          var finalCheck = revalidate(action, snapshotId);
+          var finalCheck = revalidate(action, snapshotId, { requireViewport: true });
           if (finalCheck.decision === 'stale') {
             hideCursorNow();
             return { ok: false, stale: true, reason: finalCheck.reason };
@@ -898,7 +964,7 @@
         /* Focus, then revalidate: focus handlers can swap the field. */
         try { el.focus(); } catch (e) {}
         if (stopped()) { hideCursorNow(); return { ok: false, stopped: true, change: 'error' }; }
-        var focusCheck = revalidate(action, snapshotId);
+        var focusCheck = revalidate(action, snapshotId, { requireViewport: true });
         if (focusCheck.decision === 'stale') {
           hideCursorNow();
           return { ok: false, stale: true, reason: focusCheck.reason };
