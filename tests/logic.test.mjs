@@ -131,23 +131,26 @@ test('loop detection needs 3 identical in a row', () => {
   assert.equal(Logic.detectLoop(['a', 'a']), false);
 });
 
-test('revalidation: ok / remap unique / stale ambiguous / disconnected', () => {
+test('revalidation: ok only on exact match; any mismatch is stale, never remap', () => {
   const expected = { ref: 5, fingerprint: 'abc', snapshotId: 7 };
   assert.equal(Logic.decideRevalidation(expected,
-    { snapshotId: 7, connected: true, fingerprint: 'abc', visible: true }, []).decision, 'ok');
+    { snapshotId: 7, connected: true, fingerprint: 'abc', visible: true }).decision, 'ok');
   assert.equal(Logic.decideRevalidation(expected,
-    { snapshotId: 7, connected: true, fingerprint: 'abc', visible: false }, []).decision, 'stale');
+    { snapshotId: 7, connected: true, fingerprint: 'abc', visible: false }).decision, 'stale');
   assert.equal(Logic.decideRevalidation(expected,
-    { snapshotId: 7, connected: true, fingerprint: 'abc', visible: true, disabled: true }, []).decision, 'stale');
-  const remap = Logic.decideRevalidation(expected,
-    { snapshotId: 8, connected: false, fingerprint: '' },
-    [{ ref: 9, fingerprint: 'abc', visible: true }]);
-  assert.deepEqual(remap, { decision: 'remap', ref: 9 });
+    { snapshotId: 7, connected: true, fingerprint: 'abc', visible: true, disabled: true }).decision, 'stale');
+  /* snapshot mismatch = stale even if a unique lookalike exists */
+  assert.deepEqual(Logic.decideRevalidation(expected,
+    { snapshotId: 8, connected: true, fingerprint: 'abc', visible: true }),
+    { decision: 'stale', reason: 'snapshot-mismatch' });
+  assert.deepEqual(Logic.decideRevalidation(expected,
+    { snapshotId: 7, connected: true, fingerprint: 'xyz', visible: true }),
+    { decision: 'stale', reason: 'fingerprint-mismatch' });
   assert.equal(Logic.decideRevalidation(expected,
-    { snapshotId: 8, connected: false, fingerprint: '' },
-    [{ ref: 9, fingerprint: 'abc' }, { ref: 10, fingerprint: 'abc' }]).decision, 'stale');
-  assert.equal(Logic.decideRevalidation(expected,
-    { snapshotId: 8, connected: false, fingerprint: '' }, []).decision, 'stale');
+    { snapshotId: 7, connected: false, fingerprint: '' }).decision, 'stale');
+  assert.deepEqual(Logic.decideRevalidation(expected,
+    { snapshotId: 7, connected: true, fingerprint: 'abc', visible: true, occluded: true }),
+    { decision: 'stale', reason: 'occluded' });
 });
 
 test('history trimming keeps last 6, collapses older', () => {
@@ -177,7 +180,9 @@ test('failover statuses and cooldowns', () => {
   assert.equal(Logic.shouldFailover(429), true);
   assert.equal(Logic.shouldFailover(500), true);
   assert.equal(Logic.shouldFailover(401), true);
-  assert.equal(Logic.shouldFailover(400), false);
+  assert.equal(Logic.shouldFailover(400), true);
+  assert.equal(Logic.shouldFailover(404), true);
+  assert.equal(Logic.shouldFailover(422), true);
   assert.ok(Logic.cooldownForStatus(401) > Logic.cooldownForStatus(429));
 });
 

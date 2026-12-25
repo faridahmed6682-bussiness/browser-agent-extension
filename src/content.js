@@ -69,11 +69,14 @@
       '.ripple{position:fixed;left:0;top:0;width:44px;height:44px;margin:-22px 0 0 -22px;' +
       'border:3px solid rgba(217,48,37,.8);border-radius:50%;opacity:0}' +
       '.ripple.go{animation:ba-ripple .45s ease-out}' +
+      '.badge{position:fixed;left:0;top:0;background:#f9ab00;color:#202124;' +
+      'font:700 10px/1.5 system-ui,sans-serif;padding:0 4px;border-radius:3px;' +
+      'box-shadow:0 1px 2px rgba(0,0,0,.4)}' +
       '@keyframes ba-ripple{from{transform:scale(.25);opacity:.85}to{transform:scale(1);opacity:0}}' +
       '@media (prefers-reduced-motion: reduce){.wrap,.ring,.cur svg{transition:none}' +
       '.ripple.go{animation-duration:.01s}}' +
       '</style>' +
-      '<div class="wrap"><div class="ring"></div><div class="ripple"></div>' +
+      '<div class="wrap"><div class="badges"></div><div class="ring"></div><div class="ripple"></div>' +
       '<div class="cur" data-state="hidden">' +
       '<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">' +
       '<path d="M4 2 L20 12 L12.5 13.5 L9 21 Z" fill="#1a73e8" stroke="#fff" stroke-width="1.6"/></svg>' +
@@ -117,9 +120,43 @@
   }
 
   function hideCursorNow() {
+    hideBadges();
     clearTimeout(cursor.hideTimer);
     cursor.animToken += 1; /* cancel any in-flight glide */
     if (cursor.host) setCursorState('stop');
+  }
+
+  var badgeTimer = null;
+  function hideBadges() {
+    clearTimeout(badgeTimer);
+    if (cursor.root) {
+      var layer = cursor.root.querySelector('.badges');
+      if (layer) layer.textContent = '';
+    }
+  }
+  /* Numbered badges on the snapshot elements (same numbers the model
+   * sees), inside the closed shadow overlay: pointer-events none, so
+   * they never block a click, never enter the snapshot/excerpt, and
+   * page CSS cannot restyle them. Hidden on scroll, on execute, on
+   * stop, and after 30s. */
+  function showBadges(elements) {
+    ensureOverlay();
+    hideBadges();
+    var layer = cursor.root.querySelector('.badges');
+    var positions = Logic.badgePositions(elements,
+      { width: window.innerWidth, height: window.innerHeight });
+    positions.forEach(function (b) {
+      var d = document.createElement('div');
+      d.className = 'badge';
+      d.textContent = String(b.ref);
+      d.style.transform = 'translate3d(' + b.x + 'px,' + b.y + 'px,0)';
+      layer.appendChild(d);
+    });
+    if (positions.length) {
+      cursor.root.querySelector('.wrap').classList.add('on');
+      badgeTimer = setTimeout(hideBadges, 30000);
+      window.addEventListener('scroll', hideBadges, { passive: true, once: true });
+    }
   }
 
   function showRing(el) {
@@ -276,31 +313,67 @@
     return tag;
   }
 
+  function formContextOf(el) {
+    var form = el.form || (el.closest && el.closest('form'));
+    if (!form) return null;
+    var label = '';
+    var aria = form.getAttribute && form.getAttribute('aria-label');
+    if (aria) label = aria;
+    else {
+      var legend = form.querySelector && form.querySelector('legend');
+      if (legend) label = legend.innerText || '';
+    }
+    return {
+      id: form.id || '',
+      name: form.getAttribute ? (form.getAttribute('name') || '') : '',
+      label: Logic.cleanText(label, 120),
+      action: form.getAttribute ? (form.getAttribute('action') || '') : '',
+      method: (form.getAttribute ? (form.getAttribute('method') || '') : '').toLowerCase()
+    };
+  }
+
   function describe(el, ref) {
     var tag = el.tagName.toLowerCase();
     var rect = el.getBoundingClientRect();
     var fold = rect.bottom < 0 ? 'above' : (rect.top > window.innerHeight ? 'below' : 'in');
-    var label = Logic.cleanText(labelOf(el), Logic.MAX_LABEL);
+    /* label is display-truncated; labelFull/ariaLabel/placeholder/name/id
+     * stay untruncated for secret + consequential classification. */
+    var fullLabel = labelOf(el);
+    var formContext = formContextOf(el);
     var info = {
       ref: ref,
       tag: tag,
       type: (el.type || '').toLowerCase(),
       role: roleOf(el),
-      label: label,
+      label: Logic.cleanText(fullLabel, Logic.MAX_LABEL),
+      labelFull: Logic.cleanText(fullLabel, 500),
+      ariaLabel: el.getAttribute ? (el.getAttribute('aria-label') || '') : '',
+      placeholder: el.placeholder || '',
+      id: el.id || '',
       name: el.name || '',
+      maxLength: typeof el.maxLength === 'number' && el.maxLength > 0 ? el.maxLength : undefined,
       autocomplete: el.getAttribute ? (el.getAttribute('autocomplete') || '') : '',
       inputMode: el.getAttribute ? (el.getAttribute('inputmode') || '') : '',
       href: tag === 'a' ? (el.getAttribute('href') || '') : '',
+      formContext: formContext,
+      formAction: formContext ? formContext.action : '',
       disabled: !!(el.disabled || el.getAttribute && el.getAttribute('aria-disabled') === 'true'),
       checked: !!(el.checked || (el.getAttribute && el.getAttribute('aria-checked') === 'true')),
       selected: !!(el.selected || (el.getAttribute && el.getAttribute('aria-selected') === 'true')),
       expanded: el.getAttribute && el.hasAttribute('aria-expanded')
         ? el.getAttribute('aria-expanded') === 'true' : undefined,
       focused: document.activeElement === el,
-      fold: fold
+      fold: fold,
+      rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
     };
     info.secret = Logic.isSecretElement(info);
-    if (info.secret) info.value = null;
+    info.sensitiveValue = Logic.isSensitiveValueElement(info);
+    if (tag === 'select' && el.options) {
+      info.options = Array.prototype.slice.call(el.options, 0, 20).map(function (o) {
+        return { label: Logic.cleanText(o.text || o.value || '', 60), selected: !!o.selected };
+      });
+    }
+    if (info.secret || info.sensitiveValue) info.value = null;
     else if (tag === 'input' || tag === 'textarea' || tag === 'select') info.value = el.value || '';
     else if (el.isContentEditable) info.value = Logic.cleanText(el.innerText || '', 40);
     info.fingerprint = Logic.fingerprint(info);
@@ -351,12 +424,30 @@
     var excerptRoot = dialog || document.querySelector('main') || document.body;
     var excerpt = excerptRoot ? Logic.cleanText(excerptRoot.innerText || '', Logic.MAX_EXCERPT) : '';
 
+    /* Safety scan: every input-like field in the WHOLE document,
+     * ignoring the 100-ref cap and dialog scoping, so a password/OTP/
+     * card field at position 150 or outside an open dialog still
+     * pauses the run. Descriptors carry no values. */
+    var safetyElements = [];
+    var fields = document.querySelectorAll(
+      'input, textarea, select, [role="textbox"], [role="searchbox"], [contenteditable="true"]');
+    for (var f = 0; f < fields.length; f++) {
+      var fel = fields[f];
+      if (isOverlayNode(fel) || fel.type === 'hidden') continue;
+      if (!isVisible(fel)) continue;
+      var finfo = describe(fel, 0);
+      finfo.value = null;
+      safetyElements.push(finfo);
+    }
+
+    showBadges(elements);
     return {
       snapshotId: snapshotId,
       url: location.href,
       title: document.title || '',
       dialog: !!dialog,
       elements: elements,
+      safetyElements: safetyElements,
       iframes: iframes,
       excerpt: excerpt,
       omitted: omitted
@@ -399,7 +490,9 @@
     var r = el.getBoundingClientRect();
     var x = Math.min(Math.max(r.left + r.width / 2, 0), window.innerWidth - 1);
     var y = Math.min(Math.max(r.top + r.height / 2, 0), window.innerHeight - 1);
-    if (r.bottom < 0 || r.top > window.innerHeight) return false;
+    if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) return false;
+    var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (cx < 0 || cy < 0 || cx >= window.innerWidth || cy >= window.innerHeight) return false;
     var top = document.elementFromPoint(x, y);
     if (!top || isOverlayNode(top) || top === el || el.contains(top) || top.contains(el)) return false;
     return true;
@@ -407,46 +500,25 @@
 
   function revalidate(action, snapshotId) {
     var entry = state.refs.get(action.ref);
-    var expected = entry
-      ? { ref: action.ref, fingerprint: entry.info.fingerprint, snapshotId: snapshotId }
-      : null;
-    if (!expected) return { decision: 'stale', reason: 'unknown-ref' };
+    if (!entry) return { decision: 'stale', reason: 'unknown-ref' };
     var el = entry.el;
     var current = {
       snapshotId: state.snapshotId,
       connected: !!el.isConnected,
       fingerprint: el.isConnected ? describe(el, action.ref).fingerprint : '',
       visible: isVisible(el),
-      disabled: !!(el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true'))
+      disabled: !!(el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')),
+      /* Occlusion is judged at the element's current position; the
+       * caller revalidates again after scrolling/gliding, so a banner
+       * covering the target post-scroll is caught before the click. */
+      occluded: el.isConnected && isVisible(el) ? occluded(el) : false
     };
-    var candidates = [];
-    if (current.fingerprint !== expected.fingerprint || !current.connected) {
-      var nodes = document.querySelectorAll(SELECTOR);
-      for (var i = 0; i < nodes.length && candidates.length < 5; i++) {
-        if (isOverlayNode(nodes[i]) || !isVisible(nodes[i])) continue;
-        var info = describe(nodes[i], 0);
-        if (info.fingerprint === expected.fingerprint) {
-          candidates.push({ ref: 0, fingerprint: info.fingerprint, visible: true, disabled: info.disabled, el: nodes[i] });
-        }
-      }
-    }
     var decision = Logic.decideRevalidation(
-      { ref: action.ref, fingerprint: expected.fingerprint, snapshotId: state.snapshotId },
-      current,
-      candidates.map(function (c) { return { ref: c.ref, fingerprint: c.fingerprint, visible: c.visible, disabled: c.disabled }; })
+      { ref: action.ref, fingerprint: entry.info.fingerprint, snapshotId: snapshotId },
+      current
     );
-    /* snapshotId must match the one the model saw, else refs are stale. */
-    if (snapshotId !== state.snapshotId && decision.decision === 'ok') {
-      return { decision: 'stale', reason: 'snapshot-mismatch' };
-    }
-    if (decision.decision === 'remap' && candidates.length === 1) {
-      return { decision: 'remap', el: candidates[0].el };
-    }
-    if (decision.decision === 'ok') {
-      if (occluded(el)) return { decision: 'stale', reason: 'occluded' };
-      return { decision: 'ok', el: el };
-    }
-    return decision;
+    if (decision.decision === 'ok') return { decision: 'ok', el: el };
+    return decision; /* stale: never remap to a lookalike */
   }
 
   function nativeClick(el) {
@@ -504,6 +576,7 @@
   }
 
   async function execute(action, snapshotId) {
+    hideBadges();
     var before = pageState();
     try {
       if (action.a === 'scroll') {
@@ -549,25 +622,22 @@
         }
         /* Visible approach: smooth-scroll if needed, ring the target,
          * glide the cursor to its centre — then re-validate, because
-         * the page may have changed during the glide. One remap retry
-         * glides to the replacement element instead of acting blind. */
-        for (var attempt = 0; attempt < 2; attempt++) {
-          await ensureVisible(el);
-          if (!el.isConnected) return { ok: false, stale: true, reason: 'disconnected' };
-          showRing(el);
-          var center = elementCenter(el);
-          await glideTo(center.x, center.y);
-          var again = revalidate(action, snapshotId);
-          if (again.decision === 'stale') {
-            hideCursorNow();
-            return { ok: false, stale: true, reason: again.reason };
-          }
-          if (again.el === el) break;
-          el = again.el;
-          if (Logic.isSecretElement(describe(el, action.ref))) {
-            hideCursorNow();
-            return { ok: false, blocked: 'secret-field', change: 'error' };
-          }
+         * the page may have changed during the glide. Any mismatch is
+         * stale (re-snapshot); we never act on a lookalike element. */
+        await ensureVisible(el);
+        if (!el.isConnected) return { ok: false, stale: true, reason: 'disconnected' };
+        showRing(el);
+        var center = elementCenter(el);
+        await glideTo(center.x, center.y);
+        var again = revalidate(action, snapshotId);
+        if (again.decision === 'stale') {
+          hideCursorNow();
+          return { ok: false, stale: true, reason: again.reason };
+        }
+        el = again.el;
+        if (Logic.isSecretElement(describe(el, action.ref))) {
+          hideCursorNow();
+          return { ok: false, blocked: 'secret-field', change: 'error' };
         }
         showRing(el);
         var point = elementCenter(el);
@@ -595,8 +665,17 @@
     }
   }
 
+  function trustedSender(sender) {
+    /* Only our own extension pages (panel/background) may drive the
+     * page. A web page or another extension cannot. */
+    if (!sender || sender.id !== api.runtime.id) return false;
+    var url = String(sender.url || '');
+    return url.indexOf(api.runtime.getURL('')) === 0;
+  }
+
   api.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     if (!msg || typeof msg !== 'object') return;
+    if (!trustedSender(sender)) return;
     if (msg.type === 'ping') { sendResponse({ ok: true }); return; }
     if (msg.type === 'cursor-hide' || msg.type === 'stop') {
       hideCursorNow();
@@ -609,7 +688,14 @@
       return;
     }
     if (msg.type === 'execute') {
-      execute(msg.action, msg.snapshotId).then(sendResponse);
+      var validated = Logic.validateAction(msg.action);
+      var snapshotId = parseInt(msg.snapshotId, 10);
+      if (!validated.ok || !isFinite(snapshotId) || snapshotId < 0 ||
+          (validated.action.ref != null && validated.action.ref > Logic.MAX_REFS)) {
+        sendResponse({ ok: false, error: 'bad-action', change: 'error' });
+        return;
+      }
+      execute(validated.action, snapshotId).then(sendResponse);
       return true;
     }
   });

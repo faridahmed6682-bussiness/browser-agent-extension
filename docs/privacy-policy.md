@@ -1,4 +1,6 @@
-# গোপনীয়তা নীতি (Privacy Policy) — Browser Agent Extension
+# গোপনীয়তা নীতি (Privacy Policy) — Browser Agent
+
+> এই নীতির স্থায়ী ঠিকানা: https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
 
 > সর্বশেষ হালনাগাদ: ২৫ ডিসেম্বর ২০২৬
 > ডেভেলপার: faridahmed6682-bussiness · যোগাযোগ: https://github.com/faridahmed6682-bussiness/browser-agent-extension/issues
@@ -8,7 +10,7 @@
 এই এক্সটেনশনটি আপনার নির্দেশে ওয়েবপেজ পড়ে এবং আপনার বেছে নেওয়া AI মডেল প্রোভাইডারের কাছে সেই পেজের লেখা পাঠিয়ে উত্তর/কাজের পরিকল্পনা তৈরি করে।
 
 - **আমাদের নিজস্ব কোনো সার্ভার নেই।** ডেভেলপার আপনার ডেটা সংগ্রহ, সংরক্ষণ বা দেখতে পান না।
-- **API key শুধু আপনার ডিভাইসেই থাকে** — ব্রাউজারের লোকাল স্টোরেজে (`browser.storage.local` / `chrome.storage.local`)। key ডেভেলপারের কাছে পাঠানো হয় না।
+- **API key আপনার ডিভাইসে সেভ থাকে** — ব্রাউজারের লোকাল স্টোরেজে (`browser.storage.local` / `chrome.storage.local`)। কাজ চালানোর সময় key পাঠানো হয় **শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছে** (Authorization header-এ, HTTPS-এ)। key ডেভেলপারের কোনো সার্ভারে কখনো পাঠানো হয় না — ডেভেলপারের সার্ভারই নেই।
 - ডেটা যায় শুধু **আপনি নিজে যে মডেল প্রোভাইডার বেছে নিয়েছেন** তার কাছেই, এবং শুধু যখন আপনি নিজে একটি কাজ (task) চালান।
 - আমরা বিজ্ঞাপন, ট্র্যাকিং বা ডেটা বিক্রির জন্য কোনো তথ্য সংগ্রহ করি না।
 
@@ -18,13 +20,17 @@
 
 | ডেটা | কেন পাঠানো হয় |
 |---|---|
-| বর্তমান পেজের দৃশ্যমান লেখা (page text) | পেজে কী আছে তা মডেলকে বোঝাতে |
+| বর্তমান পেজের দৃশ্যমান লেখা (page text, সীমিত পরিমাণ) | পেজে কী আছে তা মডেলকে বোঝাতে |
 | বাটন, লিংক, ইনপুট ঘরের লেবেল/নাম (element labels) | কোন উপাদানে ক্লিক/টাইপ করতে হবে তা চিনতে |
-| পেজের ঠিকানা (URL) ও শিরোনাম (title) | প্রসঙ্গ (context) বোঝাতে |
+| গোপন নয় এমন ঘরের বর্তমান মান (non-secret field values) | ঘরে আগে থেকে কী লেখা আছে তা বুঝতে |
+| লিংকের ঠিকানা (href) — query/fragment বাদ দিয়ে | লিংকটা কোথায় যাবে তা বুঝতে |
+| পেজের ঠিকানা (URL, query/fragment বাদে) ও শিরোনাম (title) | প্রসঙ্গ (context) বোঝাতে |
 | আপনার লেখা নির্দেশ (prompt/task) | আপনি কী করতে চান তা জানাতে |
-| আগের ধাপগুলোর সংক্ষিপ্ত ইতিহাস | একই কাজের পরের ধাপ ঠিকমতো করতে |
+| আগের ধাপগুলোর ইতিহাস — কোন বোতামে ক্লিক, **কী লেখা টাইপ করা হয়েছে**সহ | একই কাজের পরের ধাপ ঠিকমতো করতে |
 
-এই ডেটা পাঠানো হয় সরাসরি আপনার ব্রাউজার থেকে প্রোভাইডারের সার্ভারে (HTTPS)। মাঝখানে ডেভেলপারের কোনো সার্ভার থাকে না।
+এই ডেটা পাঠানো হয় সরাসরি আপনার ব্রাউজার থেকে প্রোভাইডারের সার্ভারে। Base URL **https:// হতে বাধ্য** করা হয় (শুধু নিজের কম্পিউটারের localhost পরীক্ষায় http চলতে পারে) — http ঠিকানায় key বা পেজের ডেটা পাঠানো হয় না। মাঝখানে ডেভেলপারের কোনো সার্ভার থাকে না।
+
+**ট্যাবের তথ্য (লোকাল):** কোন ট্যাবে কাজ হবে তা ঠিক করতে এক্সটেনশন ব্রাউজারের কাছে খোলা ট্যাবগুলোর তালিকা চায় (`tabs.query`) এবং আপনি কোন ট্যাব থেকে প্যানেল খুলেছেন তা মনে রাখে। এই তালিকা **ডিভাইসের বাইরে যায় না** — মডেলের কাছে যায় শুধু নির্দিষ্ট (pinned) ট্যাবের পেজের তথ্য, উপরের তালিকা অনুযায়ী।
 
 **গুরুত্বপূর্ণ:** ডেটা প্রোভাইডারের কাছে পৌঁছানোর পর সেটি কীভাবে সংরক্ষণ/ব্যবহার হবে, তা সেই প্রোভাইডারের নিজস্ব গোপনীয়তা নীতির অধীন। কোন প্রোভাইডার ব্যবহার করবেন, তা সম্পূর্ণ আপনার সিদ্ধান্ত। সংবেদনশীল পেজে কাজ চালানোর আগে সেই প্রোভাইডারের নীতি পড়ে নিন।
 
@@ -32,8 +38,11 @@
 
 Mozilla Add-ons (AMO)-এর ঘোষণা অনুযায়ী এই এক্সটেনশন নিচের ধরনের ডেটা সংগ্রহ/প্রেরণ করে, শুধুমাত্র উপরে বর্ণিত উদ্দেশ্যে এবং শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছে:
 
-- **`websiteContent`** — পেজের লেখা ও উপাদানের লেবেল, যাতে মডেল পেজটি বুঝে কাজ করতে পারে।
-- **`browsingActivity`** — বর্তমান পেজের URL/শিরোনাম, কাজের প্রসঙ্গ হিসেবে।
+- **`websiteContent`** — পেজের লেখা, উপাদানের লেবেল ও গোপন নয় এমন ঘরের মান।
+- **`browsingActivity`** — বর্তমান পেজের URL (query/fragment বাদে)/শিরোনাম ও লিংকের ঠিকানা।
+- **`websiteActivity`** — পেজে করা কাজের ইতিহাস (কোন বোতামে ক্লিক/কী টাইপ করা হয়েছে)।
+- **`searchTerms`** — আপনার নির্দেশ ও টাইপ করা খোঁজার শব্দ, যা মডেলের কাছে যায়।
+- **`authenticationInfo`** — লগইন-প্রসঙ্গের তথ্য মডেলের কাছে যেতে পারে এবং আপনার API key আপনার বেছে নেওয়া প্রোভাইডারের কাছে পাঠানো হয়।
 
 এছাড়া অন্য কোনো ক্যাটাগরির ডেটা (যেমন অবস্থান, স্বাস্থ্য, আর্থিক তথ্য, ব্যক্তিগত যোগাযোগ) এই এক্সটেনশন সংগ্রহ করে না। ডেটা বিক্রি করা হয় না এবং বিজ্ঞাপনের জন্য ব্যবহার করা হয় না।
 
@@ -54,13 +63,15 @@ Mozilla Add-ons (AMO)-এর ঘোষণা অনুযায়ী এই এ
 4. **অনুমতির গেট (confirmation gate):** পেমেন্ট, কেনাকাটা সম্পন্ন করা, অ্যাকাউন্ট মুছে ফেলা বা অন্য কোনো অপরিবর্তনীয় (irreversible) কাজের আগে এক্সটেনশন আপনার স্পষ্ট অনুমতি চাইবে। আপনার অনুমতি ছাড়া এসব কাজ করা হবে না।
 5. **লগইন নিজে করুন:** লগইন, OTP দেওয়া ও পেমেন্টের ধাপগুলো আপনি নিজে হাতে সম্পন্ন করবেন — এক্সটেনশনকে পাসওয়ার্ড/OTP/কার্ড নম্বর দেবেন না, চ্যাট/নির্দেশের মধ্যেও লিখবেন না।
 
-> সীমাবদ্ধতা (সৎভাবে বলা হচ্ছে): এই সুরক্ষা ঘরের ধরন/নাম শনাক্ত করার ওপর নির্ভর করে। কোনো ওয়েবসাইট অস্বাভাবিকভাবে ঘর তৈরি করলে শনাক্তকরণ ব্যর্থ হতে পারে। তাই ব্যাংকিং/পেমেন্ট পেজে এক্সটেনশন চালানোর আগে নিজে যাচাই করুন, এবং সন্দেহ হলে সেই পেজে কাজ চালাবেন না।
+> সীমাবদ্ধতা (সৎভাবে বলা হচ্ছে): এই সুরক্ষা heuristic — ঘরের type/autocomplete/name/id/placeholder/লেবেল/ফর্ম শনাক্ত করার ওপর নির্ভর করে। কোনো ওয়েবসাইট অস্বাভাবিকভাবে ঘর তৈরি করলে শনাক্তকরণ ব্যর্থ হতে পারে। নিশ্চিতকরণ কার্ডও চেনা বোতাম/ফর্মের তালিকার ওপর নির্ভর করে। তাই ব্যাংকিং/পেমেন্ট পেজে এক্সটেনশন চালানোর আগে নিজে যাচাই করুন, এবং সন্দেহ হলে সেই পেজে কাজ চালাবেন না। কোনো iframe-এর ভেতরের লেখা পড়া হয় না (`all_frames: false`)।
+>
+> পাসওয়ার্ড/OTP/কার্ডের ধাপে এজেন্ট থামে; আপনি নিজে শেষ করে "আবার শুরু" চাপলে বাকি কাজ এগোয়, কিন্তু গোপন ঘরে এজেন্ট তবু লেখে না।
 
 ## ৬. আমরা যা করি না
 
 - ডেভেলপারের সার্ভারে কোনো ডেটা পাঠানো বা জমা রাখা হয় না।
 - ট্র্যাকিং, অ্যানালিটিক্স বা বিজ্ঞাপনের SDK ব্যবহার করা হয় না।
-- আপনার ব্রাউজিং ইতিহাস (history), বুকমার্ক, কুকি বা সংরক্ষিত পাসওয়ার্ড পড়া/পাঠানো হয় না। (কাজের জন্য শুধু বর্তমান পেজের দৃশ্যমান অংশ ব্যবহার হয়।)
+- আপনার ব্রাউজিং ইতিহাস (history), বুকমার্ক, কুকি বা সংরক্ষিত পাসওয়ার্ড পড়া/পাঠানো হয় না। (কাজের জন্য শুধু নির্দিষ্ট ট্যাবের বর্তমান পেজের দৃশ্যমান অংশ ব্যবহার হয়; খোলা ট্যাবের তালিকা শুধু লোকালে ট্যাব বাছতে ব্যবহৃত হয়।)
 - ডেটা কারো কাছে বিক্রি বা ভাড়া দেওয়া হয় না।
 
 ## ৭. আপনার নিয়ন্ত্রণ
@@ -86,4 +97,4 @@ Mozilla Add-ons (AMO)-এর ঘোষণা অনুযায়ী এই এ
 
 ### English summary (for AMO listing)
 
-This extension sends the visible text and element labels of the current page, plus the page URL/title and your instruction, **only to the AI model provider you choose**, and only when you run a task. Your API key and settings stay in your browser's local storage on your device. The developer operates **no server** and collects, stores, or sells no data. No tracking or ads. Password, OTP, and payment-card field values are redacted/excluded, and payment or irreversible actions require your explicit confirmation. Declared data collection (AMO): `websiteContent` and `browsingActivity`, transmitted solely to your chosen provider to perform the task you requested.
+This extension sends the visible text and element labels of the pinned tab's page, non-secret field values, link hrefs (query/fragment stripped), the page URL (query/fragment stripped)/title, your instruction, and the step history including typed text, **only to the AI model provider you choose**, and only when you run a task. Your API key is stored in your browser's local storage and is sent only to that chosen provider (Authorization header, HTTPS enforced); it is never sent to a developer server — the developer operates **no server** and collects, stores, or sells no data. The open-tab list (`tabs.query`) is read locally only to pick the pinned tab and never leaves the device. No tracking or ads. Password, OTP, and payment-card field values are redacted/excluded by heuristic detection, and recognised payment or irreversible actions require your explicit confirmation. Declared data collection (AMO): `websiteContent`, `browsingActivity`, `websiteActivity`, `searchTerms`, `authenticationInfo`, transmitted solely to your chosen provider to perform the task you requested.

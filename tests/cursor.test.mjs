@@ -96,7 +96,7 @@ test('content overlay: closed shadow root, pointer-events none, outside body', (
 
 test('snapshot and occlusion exclude the overlay', () => {
   assert.match(content, /if \(isOverlayNode\(el\)\) continue;/);
-  assert.match(content, /isOverlayNode\(nodes\[i\]\)/);
+  assert.match(content, /isOverlayNode\(fel\)/); /* safety scan also excludes overlay */
   assert.match(content, /!top \|\| isOverlayNode\(top\)/);
 });
 

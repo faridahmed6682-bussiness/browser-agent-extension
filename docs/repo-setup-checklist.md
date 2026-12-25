@@ -1,6 +1,6 @@
-# GitHub repo setup checklist — browser-agent-extension
+# GitHub repo setup checklist — Browser Agent (browser-agent-extension)
 
-Non-code checklist only. No repo was created or edited while preparing this file.
+Non-code checklist only. Listing copy (description, topics, AMO text) has ONE source: `docs/listing-text.md` — copy from there, do not maintain a second version here.
 
 ## 0. Existence check (2026-12-25, read-only)
 
@@ -25,29 +25,22 @@ Interpretation: the repo is **not reachable as a public repo yet**. GitHub gives
 
 ## 2. About box (repo home page → ⚙ next to "About")
 
-Description (copy-paste, 178 chars, within GitHub's 350-char limit):
-
-```text
-AI browser agent extension for Chrome and Firefox — read, summarise and act on web pages from your toolbar. Free model lanes first; your API keys stay in the extension's local storage on your device, never on a developer server.
-```
+Description: copy the English one-liner from `docs/listing-text.md` §1 verbatim (single source).
 
 - [ ] Website field: leave blank until there is a real landing/install page. Do not point it at a release asset URL.
-- [ ] Topics (copy-paste one by one; lowercase, hyphens only, max 20 — this set uses 10):
+- [ ] Topics (copy-paste one by one; same list as `docs/listing-text.md` §2 — set these at repo creation):
 
 ```text
+browser-automation
 browser-extension
-chrome-extension
+ai-agent
 firefox-extension
+chrome-extension
 webextension
 manifest-v3
-ai-agent
 browser-agent
-ai-assistant
 web-automation
-open-source
 ```
-
-Drop `manifest-v3` / `open-source` if they turn out not to be true (e.g. no license chosen, or Firefox build is MV2). Topics that misdescribe the repo hurt more than missing topics.
 
 ## 3. Settings → General
 
@@ -89,11 +82,11 @@ One GitHub Release per version, assets named with browser + version, no spaces, 
 
 ```text
 browser-agent-extension-chrome-v1.0.<run_number>.zip
-browser-agent-extension-firefox-v1.0.<run_number>.zip
+browser-agent-extension-firefox-unsigned-v1.0.<run_number>.zip
 ```
 
 - [ ] Chrome asset: `.zip` whose **root** contains `manifest.json` (not a zip of a folder containing the files) — required both for "Load unpacked" after extracting and for Chrome Web Store upload later.
-- [ ] Firefox asset: same zip-root rule. This zip is the **AMO-upload / xpi-ready** package: it is what gets submitted to addons.mozilla.org for signing (§9). It is *not* directly installable permanently in release Firefox (unsigned add-ons are refused; temporary load via `about:debugging` works for testing only). Say exactly that in the release notes so users don't report "Firefox won't install it".
+- [ ] Firefox asset: same zip-root rule, named `-firefox-unsigned-` so nobody mistakes it for an installable XPI. This zip is the **AMO submission package** for signing (§9). It is *not* directly installable permanently in release Firefox (unsigned add-ons are refused; temporary load via `about:debugging` works for testing only). The release notes say exactly that.
 - [ ] After AMO signing (§9), the signed file is attached to the **same** release as an additional asset, never replacing the unsigned zip:
 
   ```text
@@ -122,7 +115,7 @@ browser-agent-extension-firefox-v1.0.<run_number>.zip
 
 Signing is a **manual, after-release** step; the GitHub release does not wait for it, and the Chrome zip is usable immediately.
 
-1. [ ] Wait for the GitHub Release `v1.0.<run_number>` to publish; download `browser-agent-extension-firefox-v1.0.<run_number>.zip` from it (sign the exact published artifact, not a local rebuild).
+1. [ ] Wait for the GitHub Release `v1.0.<run_number>` to publish; download `browser-agent-extension-firefox-unsigned-v1.0.<run_number>.zip` from it (sign the exact published artifact, not a local rebuild).
 2. [ ] Go to addons.mozilla.org → Developer Hub → Submit a New Add-on (first time) or the add-on's page → Upload New Version (later releases). Sign in with the owner's Mozilla account — this login is the owner's, done in the browser, credentials never in chat.
 3. [ ] Choose distribution:
    - **Listed** (public on AMO): discoverable, Mozilla review queue applies, updates delivered by AMO.
@@ -139,4 +132,45 @@ Signing is a **manual, after-release** step; the GitHub release does not wait fo
 - [ ] Repo home shows description + topics; Issues tab present; Wiki/Projects tabs absent.
 - [ ] First workflow run publishes release `v1.0.<run_number>` with both zips attached; manifest version inside each zip matches the tag.
 - [ ] Chrome zip loads unpacked; Firefox zip loads temporarily via `about:debugging`; signed `.xpi` (after §9) installs permanently in release Firefox.
-- [ ] Green release ≠ proven on the owner's phone/desktop browsers — install test by the owner still owed after first release.
+- [ ] Green release ≠ proven on the owner's phone/desktop browsers — install test by the owner still owed after first release. Firefox Android panel is not phone-proven; Edge is unproven.
+- [ ] Privacy policy URL set wherever asked (AMO listing, repo About if wanted): https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
+
+## 11. Build + audit verification checklist (every release)
+
+Verify each item against the actual build before signing/publishing —
+these are the v1 systems (see README "v1 vs later" table):
+
+- [ ] (1) Text-DOM numbered elements: snapshot shows `[ref]` numbered
+      elements; numbered badges on the page match the model's numbers.
+- [ ] (2) Indexed elements + small typed action vocab + history:
+      only click/type/scroll/navigate/back/wait/done/ask; history sent.
+- [ ] (3) Observe → confirm: snapshot before every action;
+      confirmation card on recognised consequential actions.
+      (Route cache/replay is later — do not claim it.)
+- [ ] (4) Ask / per-site Allow-Ask-Block, ref expiry, pre-action
+      visible+enabled check; payment/delete confirm even in Allow.
+- [ ] (5) Role/name/ref snapshot, stale-ref error (mismatch = stale,
+      no remap), post-action change verification.
+- [ ] (6) Numbered badge overlay + visible smooth cursor; badges and
+      cursor never block clicks and never enter the snapshot.
+- [ ] (7) Redaction: phone/OTP/card digit runs, short codes in secret
+      contexts, URL query/fragment stripped from page URL and hrefs.
+- [ ] (8) Loop detection (3 identical), step cap 5–40, DOM truncation
+      (100 refs, capped excerpt), 5-minute wall clock, Stop works
+      during model calls and cards.
+- [ ] (9) Multi-lane failover incl. 400/404/422 lane errors and
+      bad-JSON cooldown; key bound to its provider origin, HTTPS-only
+      base URLs.
+- [ ] Pinned tab: panel shows origin+title before start; guessed tab
+      asks first; per-site mode follows the pinned tab's origin.
+- [ ] Secret steps pause, resume proceeds, secret typing stays
+      forbidden; safety scan covers fields beyond the 100-ref cap and
+      outside dialogs.
+- [ ] Manifest: no unused permissions (no `alarms`); data-collection
+      declaration matches the privacy policy; reviewer notes
+      (`docs/reviewer-notes.md`) current for `<all_urls>`.
+- [ ] CI: read-only default, release job alone has `contents: write`,
+      existing release is never overwritten, secret gate covers
+      `dist/` and Groq-shaped keys, asset names carry `-unsigned-`.
+- [ ] Not claimed anywhere: Cypress/Lightpanda, stealth evasion,
+      paid cloud, Edge support, Firefox Android phone proof.

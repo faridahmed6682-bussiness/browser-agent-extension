@@ -1,4 +1,4 @@
-# ব্রাউজার এজেন্ট (Browser Agent Extension)
+# Browser Agent — ব্রাউজার এজেন্ট
 
 বাংলায় নির্দেশ দিন, এজেন্ট আপনার খোলা পেজে ক্লিক / লেখা / স্ক্রল করে কাজটা করবে।
 একই কোড থেকে দুটি বিল্ড হয়: **Chrome** (side panel) আর **Firefox** (desktop-এ
@@ -12,7 +12,8 @@ vanilla JavaScript।
 - পেজের বোতাম, লিংক, ঘর চিনে নম্বর দিয়ে মডেলকে দেখাতে, তারপর ক্লিক/লেখা/স্ক্রল/
   অন্য পেজে যাওয়া/পেছনে যাওয়া করতে।
 - Gemini, Groq, OpenRouter বা নিজের OpenAI-compatible লেন ব্যবহার করতে; এক লেন
-  ব্যর্থ হলে (429/5xx/401) নিজে থেকে পরের লেনে যেতে।
+  ব্যর্থ হলে (429/5xx/401/403, এমনকি 400/404/422 লেন-ত্রুটিতেও) নিজে থেকে পরের
+  লেনে যেতে। ভুল JSON দিলেও সেই লেন কিছুক্ষণ বন্ধ রেখে পরের লেন চেষ্টা হয়।
 - প্রতি ধাপে লগ দেখাতে, যেকোনো সময় **থামুন** বোতামে থামতে।
 - **দেখা যায় এমন মাউস কার্সর**: ক্লিক/লেখার আগে কার্সর মসৃণভাবে (৩০০–৫০০ms)
   লক্ষ্য বোতাম/ঘরের মাঝখানে গিয়ে থামে, চারপাশে রিং দেখায়, ক্লিকে ঢেউ
@@ -27,14 +28,25 @@ vanilla JavaScript।
 পারে না / করবে না:
 
 - **পাসওয়ার্ড, OTP, কার্ড নম্বর, CAPTCHA** — এই ধাপ এলে এজেন্ট থেমে বলবে
-  "এই ধাপটা আপনি নিজে করুন"। গোপন ঘরে এজেন্ট কখনো লিখবে না, গোপন মান
-  মডেলের কাছে পাঠানোও হয় না। ফোন/OTP/কার্ডের মতো লম্বা সংখ্যাও পেজের
-  লেখা থেকে মুছে পাঠানো হয়।
-- পাঠানো / পোস্ট / মোছা / কেনা / অর্ডার / পেমেন্ট জাতীয় বোতামে চাপ দেওয়ার
-  আগে নিশ্চিতকরণ কার্ড দেখাবে (কোন সাইট, ঠিক কোন বোতাম, কী লেখা যাবে) —
-  ৬০ সেকেন্ডে উত্তর না দিলে "না" ধরা হবে। বাতিল করলে একই কাজ আবার
-  প্রস্তাব করবে না।
-- অন্য সাইটের (cross-origin) iframe-এর ভেতরে ঢুকতে পারে না।
+  "এই ধাপটা আপনি নিজে করুন"। আপনি নিজে শেষ করে **আবার শুরু** চাপলে এজেন্ট
+  বাকি কাজ এগিয়ে নেবে (একই পেজে আবার থামবে না), কিন্তু গোপন ঘরে এজেন্ট
+  তবু কখনো লিখবে না। গোপন মান মডেলের কাছে পাঠানোও হয় না। ফোন/OTP/কার্ডের
+  মতো লম্বা সংখ্যা, আর গোপন প্রসঙ্গে ৪–৫ অঙ্কের কোডও, পেজের লেখা থেকে মুছে
+  পাঠানো হয়। URL-এর query/fragment (টোকেনসহ) মডেলের কাছে যায় না।
+  **সতর্কতা:** এই শনাক্তকরণ heuristic — ঘরের type/autocomplete/name/id/
+  placeholder/লেবেল/ফর্ম দেখে চেনে। অস্বাভাবিকভাবে বানানো ঘর চিনতে না-ও
+  পারে, তাই ব্যাংকিং/পেমেন্ট পেজে নিজে যাচাই করে চালান।
+- পাঠানো / পোস্ট / মোছা / কেনা / অর্ডার / পেমেন্ট / Submit / Confirm /
+  Checkout / Purchase / Unsubscribe / Yes / Proceed / নিশ্চিত করুন /
+  মুছে ফেলুন / অর্ডার দিন / সাবমিট করুন জাতীয় চেনা বোতামে, submit বোতামে,
+  আর ফর্ম Enter দিয়ে সাবমিট হলে — চাপ দেওয়ার আগে নিশ্চিতকরণ কার্ড দেখাবে
+  (কোন সাইট, ঠিক কোন বোতাম, কী লেখা যাবে)। ৬০ সেকেন্ডে উত্তর না দিলে
+  "না" ধরা হবে। বাতিল করলে একই কাজ আবার প্রস্তাব করবে না। অন্য সাইটে
+  (cross-origin), নিজের নেটওয়ার্কের (private/LAN) ঠিকানায়, বা URL-এ
+  পাসওয়ার্ডসহ ঠিকানায় যেতেও আগে জিজ্ঞেস করবে; Block করা সাইটে যাবেই না।
+  চেনা তালিকার বাইরের বোতামে কার্ড নাও আসতে পারে — heuristic সীমা।
+- কোনো iframe-এর ভেতরে ঢুকতে পারে না (`all_frames: false`) — একই সাইটের
+  iframe হলেও নয়। iframe শুধু তালিকায় দেখানো হয়, ভেতরের লেখা/বোতাম নয়।
 - Firefox-এ Chrome-এর debugger/CDP বা sidePanel নেই; Firefox Android-এ
   sidebar নেই — তাই সেখানে প্যানেল পুরো ট্যাব হিসেবে খোলে। এটাই সঠিক পথ।
 
@@ -43,8 +55,15 @@ vanilla JavaScript।
 পারে — তখন পরের লেন চেষ্টা হবে, সব লেন বন্ধ থাকলে থেমে জানাবে।
 
 প্রতি-সাইট অনুমতি (সেটিংসে): **Ask** (সাধারণ — ঝুঁকির কাজে জিজ্ঞেস করবে),
-**Allow** (জিজ্ঞেস না করে করবে, তবে গোপন ধাপে তবু থামবে),
-**Block** (ওই সাইটে এজেন্ট চলবেই না)।
+**Allow** (জিজ্ঞেস না করে করবে, তবে **পেমেন্ট/মোছার কাজে তবু জিজ্ঞেস করবে**
+আর গোপন ধাপে থামবে),
+**Block** (ওই সাইটে এজেন্ট চলবেই না, ওই সাইটে navigate করেও যাবে না)।
+
+কোন ট্যাবে কাজ হবে তা শুরুতেই প্যানেলে দেখানো হয় (সাইট + পেজের শিরোনাম):
+যে পেজে থাকা অবস্থায় এক্সটেনশনের আইকনে চাপ দিয়েছেন সেই ট্যাবটাই পুরো
+কাজের জন্য নির্দিষ্ট (pinned) থাকে। নিশ্চিত না হলে শুরুতে জিজ্ঞেস করা হবে।
+Snapshot-এর উপাদানগুলোর গায়ে ছোট নম্বর-ব্যাজও দেখা যায় (মডেল যে নম্বর
+দেখে, আপনিও সেই নম্বর দেখেন); স্ক্রল/কাজ শুরু হলে ব্যাজ লুকিয়ে যায়।
 
 ## চাবি (API key) বসানো
 
@@ -53,17 +72,44 @@ vanilla JavaScript।
    পারবেন; Custom লেনে নিজের Base URL + মডেল বসান)।
 3. **API চাবি** ঘরে চাবি বসান → **সেভ করুন**।
 
-চাবি শুধু এই ব্রাউজারের `storage.local`-এ থাকে, লগে কখনো দেখানো হয় না।
-**চ্যাটে বা অন্য কোথাও চাবি পাঠাবেন না।** মডেল কল শুধু প্যানেল পেজ থেকে হয়,
-content script থেকে কখনো নয়।
+চাবি এই ব্রাউজারের `storage.local`-এ সেভ থাকে; পাঠানো হয় শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছে (Authorization header-এ), ডেভেলপারের কোনো সার্ভারে কখনো নয়।
+লগে কখনো দেখানো হয় না। **চ্যাটে বা অন্য কোথাও চাবি পাঠাবেন না।** মডেল কল
+শুধু প্যানেল পেজ থেকে হয়, content script থেকে কখনো নয়। প্রিসেট বা Base URL
+বদলে অন্য প্রোভাইডারে গেলে আগের চাবি নিজে থেকে মুছে যায়, যাতে এক
+প্রোভাইডারের চাবি ভুলে অন্যের কাছে না যায়।
+
+### চাবি কোথায় পাবেন (ফ্রি অ্যাকাউন্ট)
+
+| প্রিসেট | চাবি পাওয়ার জায়গা | Base URL (API-র মূল ঠিকানা) |
+|---|---|---|
+| Gemini | Google AI Studio (aistudio.google.com) → Get API key | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| Groq | console.groq.com → API Keys | `https://api.groq.com/openai/v1` |
+| OpenRouter | openrouter.ai → Keys | `https://openrouter.ai/api/v1` |
+| Custom | নিজের OpenAI-compatible সার্ভার | নিজে বসান |
+
+ফ্রি সীমা (rate limit / কোটা) প্রোভাইডারভেদে বদলায় এবং সময়ে সময়ে
+পরিবর্তন হয় — নিজের অ্যাকাউন্টের ড্যাশবোর্ডে দেখে নিন; সীমা শেষ হলে
+এজেন্ট পরের লেন চেষ্টা করবে। Base URL হলো **API-র মূল ঠিকানা** — শেষে
+`/chat/completions` এজেন্ট নিজে যোগ করে, আপনি যোগ করবেন না। Base URL
+**https:// হতেই হবে** (শুধু নিজের কম্পিউটারের `localhost`-এ পরীক্ষার জন্য
+http চলবে); http ঠিকানায় চাবি পাঠানো হবে না।
 
 ## Desktop Chrome-এ ইনস্টল (load unpacked)
 
-1. `node build.mjs` চালান (অথবা Release থেকে zip নামিয়ে খুলুন)।
-2. Chrome-এ `chrome://extensions` খুলুন।
-3. উপরে ডানে **Developer mode** চালু করুন।
-4. **Load unpacked** → `dist/chrome` ফোল্ডার বেছে নিন।
-5. টুলবারে এক্সটেনশনের আইকনে চাপ দিলে side panel খুলবে।
+দুটি পথ — যেকোনো একটি:
+
+- **Release zip থেকে:** Release থেকে
+  `browser-agent-extension-chrome-v1.0.<run>.zip` নামান, unzip করুন
+  (ভেতরে `manifest.json` থাকবে), তারপর সেই খোলা ফোল্ডারটি Load unpacked
+  করুন। zip ফাইলটা সরাসরি Load unpacked করা যায় না।
+- **সোর্স থেকে:** `node build.mjs` চালান, তারপর `dist/chrome` ফোল্ডারটি
+  Load unpacked করুন।
+
+তারপর: Chrome-এ `chrome://extensions` খুলুন → উপরে ডানে **Developer
+mode** চালু করুন → **Load unpacked** → ফোল্ডার বেছে নিন → টুলবারে
+এক্সটেনশনের আইকনে চাপ দিলে side panel খুলবে। **Chrome 121 বা তার বেশি**
+লাগবে (`minimum_chrome_version: 121`)। Microsoft Edge-এ একই পদ্ধতি চলার
+কথা, কিন্তু **Edge-এ এখনো পরীক্ষা করা হয়নি (unproven)**।
 
 মনে রাখুন: load unpacked শুধু নিজের পরীক্ষার জন্য; Chrome Web Store-এ না
 দিলে অন্যের Chrome-এ স্থায়ীভাবে বসানো যাবে না।
@@ -77,16 +123,22 @@ signed XPI** লাগবেই। unsigned ফাইল স্থায়ী�
    হিসেবে জমা দিন — দোকানে তালিকাভুক্ত হবে না, শুধু সাইন হয়ে ফিরবে।
 2. প্রতিটি signed বিল্ডে **version বাড়াতে হবে** (একই version আবার সাইন
    হবে না)। manifest-এ `gecko_android` আর data collection
-   (`websiteContent`, `browsingActivity`) ঘোষণা করা আছে — এজেন্ট পেজের
-   লেখা মডেলের কাছে পাঠায় বলেই এটা "none" নয়।
+   (`websiteContent`, `browsingActivity`, `websiteActivity`,
+   `searchTerms`, `authenticationInfo`) ঘোষণা করা আছে — এজেন্ট পেজের
+   লেখা, আপনার নির্দেশ/খোঁজা শব্দ আর ধাপের ইতিহাস মডেলের কাছে পাঠায়
+   বলেই এটা "none" নয়। Release-এর
+   `browser-agent-extension-firefox-unsigned-v1.0.<run>.zip` হলো
+   **unsigned** AMO-জমার প্যাকেজ — সরাসরি ইনস্টল হবে না।
 3. signed `.xpi` GitHub Release-এ রাখুন, ফোনে সেটা ডাউনলোড করুন।
 4. ফোনে Firefox খুলুন → **⋮ → Settings → About Firefox** → Firefox লোগোতে
    **৫ বার** চাপ দিন (debug মেনু চালু হবে)।
 5. **Settings → Install Extension from File** → ডাউনলোড করা `.xpi` বেছে নিন
    → **Add**।
-6. ব্যবহার: **⋮ → Add-ons → ব্রাউজার এজেন্ট** — প্যানেল পুরো ট্যাব হিসেবে
-   খুলবে (Android-এ sidebar নেই)। যে পেজে কাজ করাবেন সেটা অন্য ট্যাবে খোলা
-   রাখুন; এজেন্ট সবচেয়ে সাম্প্রতিক ওয়েব ট্যাবে কাজ করবে।
+6. ব্যবহার: আগে যে পেজে কাজ করাবেন সেই পেজটা খুলুন, তারপর **⋮ →
+   Add-ons → Browser Agent** — প্যানেল পুরো ট্যাব হিসেবে খুলবে (Android-এ
+   sidebar নেই)। প্যানেলের উপরে কাজের ট্যাবের সাইট ও শিরোনাম দেখানো হবে,
+   সেই ট্যাবেই পুরো কাজ হবে। **Firefox Android-এ এই প্যানেল এখনো ফোনে
+   পরীক্ষা করা হয়নি (not phone-proven)** — Galaxy A07-তে প্রমাণ বাকি।
 
 Desktop Firefox-এ পরীক্ষার জন্য `about:debugging` → **Load Temporary
 Add-on** → `dist/firefox/manifest.json` — তবে এটা temporary, ব্রাউজার বন্ধ
@@ -99,8 +151,14 @@ node --test 'tests/*.test.mjs'   # unit test (node:test, কোনো dependency
 node build.mjs       # dist/chrome + dist/firefox
 ```
 
-CI (`.github/workflows/ci.yml`): test + build + secret-pattern gate + zip,
-`main`-এ push হলে `v1.0.<run_number>` Release-এ Chrome zip ও Firefox XPI।
+CI (`.github/workflows/ci.yml`): test + build + secret-pattern gate
+(source ও `dist/` দুটোতেই) + zip; `main`-এ push হলে আলাদা release job
+`v1.0.<run_number>` Release তৈরি করে। একটাই version গল্প: tag
+`v1.0.<run>`, manifest version `1.0.<run>`, asset
+`browser-agent-extension-chrome-v1.0.<run>.zip` ও
+`browser-agent-extension-firefox-unsigned-v1.0.<run>.zip` (unsigned,
+AMO-তে সাইন করাতে হবে)। একই Release আবার তৈরি/overwrite করা হয় না —
+থাকলে CI জোরে fail করে।
 
 গঠন: `src/logic.js` (খাঁটি লজিক — snapshot সাজানো, action parse, নিরাপত্তা,
 stale-ref যাচাই, লেন failover), `src/content.js` (DOM snapshot + action),
@@ -108,7 +166,29 @@ stale-ref যাচাই, লেন failover), `src/content.js` (DOM snapshot +
 
 ## অনুপ্রেরণা ও লাইসেন্স
 
-ধারণার দিক থেকে nanobrowser-জাতীয় ওপেন-সোর্স ব্রাউজার এজেন্টদের
-(per-site অনুমতি, ধাপের আগে যাচাই) থেকে অনুপ্রেরণা নেওয়া হয়েছে; সেগুলোর
-কোড (GPL/AGPL) এখানে কপি করা হয়নি — সব কোড নতুন করে লেখা।
+ধারণার দিক থেকে nanobrowser (Apache-2.0 লাইসেন্সের ওপেন-সোর্স ব্রাউজার
+এজেন্ট; per-site অনুমতি, ধাপের আগে যাচাই) ও অনুরূপ প্রকল্প থেকে
+অনুপ্রেরণা নেওয়া হয়েছে; কোনো প্রকল্পের কোড এখানে কপি করা হয়নি — সব
+কোড নতুন করে লেখা, তাই তাদের লাইসেন্সের শর্ত এই কোডে প্রযোজ্য নয়।
 এই প্রজেক্টের লাইসেন্স MIT (`LICENSE` দেখুন)।
+
+গোপনীয়তা নীতি: https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
+
+## কোন ধারণা v1-এ আছে, কোনটা পরে
+
+| ধারণা (উৎস) | অবস্থা |
+|---|---|
+| Text-DOM, নম্বর দেওয়া উপাদান (Page Agent ধাঁচ) | **v1** — snapshot-এ `[ref]` নম্বরসহ উপাদান |
+| Indexed elements + ছোট typed action vocab + history (browser-use ধাঁচ) | **v1** — click/type/scroll/navigate/back/wait/done/ask, ধাপের ইতিহাস |
+| Observe → confirm → cache → self-heal route replay (Stagehand ধাঁচ) | observe/confirm **v1**; route cache/replay **পরে** — মডেল ছাড়া replay চালু করার আগে cache বাতিলের নিয়ম ও ফোনে প্রমাণ দরকার; v1-এ self-heal হলো stale হলে আবার snapshot |
+| Ask / per-site Allow-Ask-Block / ref expiry / pre-action visible-enabled যাচাই (Nanobrowser ধাঁচ) | **v1** |
+| Role/name/ref snapshot + stale-ref error + post-action verify (Playwright ধাঁচ) | **v1** — mismatch হলে stale, কাজের পর change যাচাই |
+| Numbered badge overlay + visible smooth cursor (Vimium ধাঁচ) | **v1** — নম্বর-ব্যাজ ও কার্সর দুটোই (ফোনে প্রমাণ বাকি) |
+| Phone/OTP/card redaction (Stelee ধাঁচ) | **v1** |
+| Loop detection + step cap + DOM truncation | **v1** — ৩ বার একই কাজে থামে, ধাপ ৫–৪০, ১০০ উপাদান/সীমিত লেখা |
+| Multi-lane failover | **v1** |
+
+যা **নয়**: Cypress/Lightpanda-ধাঁচের test runner বা headless engine নয়,
+stealth/বট-শনাক্তকরণ এড়ানোর কোনো ব্যবস্থা নেই, আর কোনো paid cloud
+সার্ভিসের ওপর নির্ভর করে না — আপনার নিজের চাবি, আপনার বেছে নেওয়া
+প্রোভাইডার।

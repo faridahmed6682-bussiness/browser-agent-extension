@@ -11,7 +11,8 @@ test('chrome manifest: MV3 service worker + side panel', () => {
   assert.ok(m.permissions.includes('sidePanel'));
   assert.equal(m.minimum_chrome_version, '121');
   assert.deepEqual(m.host_permissions, ['<all_urls>']);
-  for (const p of ['tabs', 'scripting', 'storage', 'alarms']) assert.ok(m.permissions.includes(p), p);
+  for (const p of ['tabs', 'scripting', 'storage']) assert.ok(m.permissions.includes(p), p);
+  assert.ok(!m.permissions.includes('alarms'), 'unused alarms permission removed');
   assert.deepEqual(m.content_scripts[0].js, ['logic.js', 'content.js']);
   assert.deepEqual(m.content_scripts[0].matches, ['<all_urls>']);
 });
@@ -25,7 +26,8 @@ test('firefox manifest: event page, sidebar, gecko + android, data collection', 
   assert.equal(m.browser_specific_settings.gecko.strict_min_version, '140.0');
   assert.deepEqual(
     m.browser_specific_settings.gecko.data_collection_permissions.required,
-    ['websiteContent', 'browsingActivity']);
+    ['websiteContent', 'browsingActivity', 'websiteActivity', 'searchTerms', 'authenticationInfo']);
+  assert.ok(!m.permissions.includes('alarms'));
   assert.equal(m.browser_specific_settings.gecko_android.strict_min_version, '142.0');
   assert.ok(!m.permissions.includes('sidePanel'));
 });

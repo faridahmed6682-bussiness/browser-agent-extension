@@ -49,14 +49,15 @@ Firefox-এর নতুন নিয়মে ডেটা সংগ্রহ�
 "browser_specific_settings": {
   "gecko": {
     "id": "agent@farid.browseragent",
-    "data_collection_permissions": {
-      "required": ["websiteContent", "browsingActivity"]
-    }
+      "data_collection_permissions": {
+        "required": ["websiteContent", "browsingActivity", "websiteActivity",
+                     "searchTerms", "authenticationInfo"]
+      }
   }
 }
 ```
 
-- আমাদের ক্ষেত্রে: পেজের লেখা/লেবেল = `websiteContent`, পেজের URL/শিরোনাম = `browsingActivity` (বিস্তারিত `privacy-policy.md`-তে)।
+- আমাদের ক্ষেত্রে: পেজের লেখা/লেবেল/গোপন নয় এমন ঘরের মান = `websiteContent`, URL/শিরোনাম/লিংক = `browsingActivity`, ক্লিক/টাইপের ইতিহাস = `websiteActivity`, নির্দেশ/খোঁজা শব্দ = `searchTerms`, লগইন-প্রসঙ্গ ও প্রোভাইডারের কাছে পাঠানো API key = `authenticationInfo` (বিস্তারিত `privacy-policy.md`-তে)।
 - এই ঘোষণা গোপনীয়তা নীতির সঙ্গে **হুবহু মিলতে হবে** — নীতিতে যা লেখা, manifest-এও তাই; বাড়তি বা কম ঘোষণা review-তে আটকাতে পারে।
 - কোনো ডেটাই সংগ্রহ না হলে `required: ["none"]` দিতে হয় — আমাদের ক্ষেত্রে প্রযোজ্য নয়, কারণ পেজের লেখা প্রোভাইডারের কাছে যায়।
 - সঠিক সিনট্যাক্স/ক্যাটাগরির তালিকা জমা দেওয়ার সময় AMO-র ডকুমেন্টেশন থেকে যাচাই করে নিন — নিয়ম হালনাগাদ হতে পারে।
@@ -81,15 +82,15 @@ Firefox-এর নতুন নিয়মে ডেটা সংগ্রহ�
 3. "How will you distribute this add-on?" — **On your own (self-distributed / unlisted)** বেছে নিন। (AMO-র পাবলিক তালিকায় প্রকাশের অপশনটি বেছে নেবেন না।)
 4. ZIP ফাইল আপলোড করুন। AMO স্বয়ংক্রিয় যাচাই (validation) চালাবে — error থাকলে ঠিক করে আবার আপলোড করুন।
 5. **Source code জমা** চাইলে: আমরা plain JS শিপ করি (bundler/minify ছাড়া), তাই আপলোড করা ফাইলই source — আলাদা source ZIP সাধারণত লাগে না। তবে যদি কখনো bundling/minification যোগ হয়, তখন মূল source + build নির্দেশনা জমা দিতে হবে (নিচে ৫ নম্বর অংশ দেখুন)।
-6. Reviewer-এর জন্য নোট (notes for reviewer) লিখুন — সংক্ষেপে:
-   - এক্সটেনশনটি কী করে, কেন পেজের লেখা প্রোভাইডারের কাছে যায়,
-   - API key শুধু লোকাল স্টোরেজে থাকে, ডেভেলপারের সার্ভার নেই,
-   - পরীক্ষার জন্য নিজের key বসাতে হবে (reviewer-এর কাছে আপনার key দেবেন না)।
+6. Reviewer-এর জন্য নোট: `docs/reviewer-notes.md`-এর লেখাটা হুবহু বসান
+   (কেন `<all_urls>`, ডেটা কোথায় যায়, কীভাবে পরীক্ষা করবেন)। নিজের
+   key reviewer-কে দেবেন না — reviewer নিজের key বসিয়ে পরীক্ষা করবেন।
+   Privacy policy URL হিসেবে দিন: https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
 7. জমা সম্পন্ন হলে validation/review শেষে **signed `.xpi`** ডাউনলোডের লিংক পাবেন (Developer Hub → আপনার add-on → Versions)। সেটিই ফোনে ইনস্টল করার ফাইল।
 
 ## ৫. Source submission — আমাদের অবস্থান
 
-- বর্তমান পরিকল্পনা: **plain JavaScript**, কোনো bundler (webpack/vite/esbuild) বা minification নয়। ফলে আপলোড করা কোডই পাঠযোগ্য source — AMO-র source-code শর্ত সাধারণত এতে পূরণ হয়।
+- **আগে থেকেই প্রস্তুত থাকুন:** AMO source চাইলে এই repo-র tagged tree-টাই source ZIP হিসেবে জমা দিন, সঙ্গে build নির্দেশনা: Node 20+, কোনো dependency নেই, `node build.mjs --version 1.0.<run>` চালালে `dist/firefox/` তৈরি হয়, আর জমা দেওয়া zip হলো সেই `dist/firefox/`-এর ভেতরের ফাইলগুলো (root-এ `manifest.json`)। **plain JavaScript**, কোনো bundler (webpack/vite/esbuild) বা minification নয় — আপলোড করা কোডই পাঠযোগ্য source, `src/` থেকে `dist/`-তে ফাইল হুবহু কপি হয় (শুধু manifest তৈরি হয় build-এ)।
 - ভবিষ্যতে bundling যোগ হলে: মূল source ZIP + README-তে build-এর ধাপ (কোন কমান্ডে, কোন tool/version দিয়ে build হয়) জমা দিতে হবে, এবং build করে যেন হুবহু একই ফাইল পাওয়া যায়।
 - তৃতীয় পক্ষের লাইব্রেরি ব্যবহার হলে সেগুলোর নাম/সংস্করণ/লাইসেন্স নোটে উল্লেখ করুন; minified লাইব্রেরি থাকলে তার source/লিংক দিতে হতে পারে।
 
@@ -106,7 +107,9 @@ Firefox-এর নতুন নিয়মে ডেটা সংগ্রহ�
 - [ ] `version` আগের signed সংস্করণের চেয়ে বেশি
 - [ ] `gecko.id` অপরিবর্তিত (`agent@farid.browseragent`)
 - [ ] `gecko_android` ঘোষণা আছে (desktop `140.0` / Android `142.0`)
-- [ ] `data_collection_permissions` = `websiteContent` + `browsingActivity`, privacy policy-র সঙ্গে মিলিয়ে
+- [ ] `data_collection_permissions` = `websiteContent` + `browsingActivity` + `websiteActivity` + `searchTerms` + `authenticationInfo`, privacy policy-র সঙ্গে মিলিয়ে
+- [ ] Privacy policy URL: https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
+- [ ] Reviewer নোট `docs/reviewer-notes.md` থেকে হুবহু; source ZIP + build নির্দেশনা হাতের কাছে
 - [ ] ZIP-এর root-এ `manifest.json`; কোনো key/.env/গোপন ফাইল নেই
 - [ ] Firefox desktop-এ temporary add-on হিসেবে পরীক্ষা করা হয়েছে
 - [ ] Reviewer নোট হালনাগাদ
