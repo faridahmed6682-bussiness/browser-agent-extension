@@ -14,6 +14,6 @@ test('chat-style UI: avatar, status pill, bubbles, pill composer, plus', () => {
 });
 test('mini overlay chat style', () => {
   const c = read('src/content.js');
-  assert.match(c, /#7c5cff/);
+  assert.match(c, /#6847e8/);
   assert.match(c, /border-radius:24px/);
 });

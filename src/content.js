@@ -852,7 +852,7 @@
       'box-shadow:0 4px 18px rgba(0,0,0,.28);padding:10px}' +
       '.mini.collapsed .panel{display:none}' +
       '.bubble{display:none;pointer-events:auto;width:52px;height:52px;' +
-      'border-radius:50%;border:1px solid #7c5cff;background:#7c5cff;' +
+      'border-radius:50%;border:1px solid #6847e8;background:#6847e8;' +
       'color:#fff;font-size:22px;cursor:grab;touch-action:none;' +
       'box-shadow:0 4px 14px rgba(0,0,0,.3);position:relative}' +
       '.bubble.alert{background:#188038;border-color:#fff;box-shadow:0 0 0 4px rgba(24,128,56,.35),0 4px 14px rgba(0,0,0,.3)}' +

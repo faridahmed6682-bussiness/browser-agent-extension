@@ -128,7 +128,7 @@ body {
   background: var(--bg-surface);
 }
 
-/* Header — minimal AI Studio / ChatGPT top strip */
+/* Header — minimal chat top strip */
 .app-header {
   position: sticky;
   top: 0;
@@ -446,7 +446,7 @@ h2 {
   border-color: var(--accent-hover);
 }
 
-/* Unified ChatGPT / Google AI Studio Command Composer */
+/* Unified chat Command Composer */
 .composer-section {
   position: sticky;
   bottom: 0;
@@ -1200,7 +1200,7 @@ select:focus {
   }
 }
 
-/* Wide Desktop Google AI Studio Split Workspace */
+/* Wide Desktop chat Split Workspace */
 @media (min-width: 1040px) {
   .app-main {
     max-width: 1280px;
@@ -1354,7 +1354,7 @@ html[data-theme="dark"] {
 
 /* Chat-style UI (own design): avatar top bar, status pill, rounded
    bubbles, pill composer with + and mic, icon mode tabs. */
-:root{--chat-accent:#7c5cff;--chat-accent-text:#fff}
+:root{--chat-accent:#6847e8;--chat-accent-text:#fff}
 .app-header{border-bottom:0;padding:10px 14px 4px}
 .brand-mark{width:44px;height:44px;border-radius:50%;background:var(--bg-subtle);border:1px solid var(--border-strong)}
 .brand-text{flex-direction:column;align-items:flex-start;gap:2px}
@@ -1377,3 +1377,5 @@ html[data-theme="dark"] {
 .settings-card{border-radius:22px}
 @media (max-width:420px){.header-actions #open-tab{display:none}h1{font-size:16px}}
 .composer-plus{width:44px;height:44px;min-height:44px;border-radius:50%;font-size:22px;padding:0;flex:0 0 auto}
+
+[hidden]{display:none!important}
