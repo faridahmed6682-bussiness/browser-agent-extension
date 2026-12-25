@@ -8031,7 +8031,8 @@ if (typeof globalThis !== 'undefined') {
     });
   }
 
-  var settingsJumpBtn = $('settings-jump');
+  ['settings-jump', 'composer-plus'].forEach(function (jumpId) {
+  var settingsJumpBtn = $(jumpId);
   if (settingsJumpBtn) {
     settingsJumpBtn.addEventListener('click', function () {
       var details = $('settings');
@@ -8041,6 +8042,7 @@ if (typeof globalThis !== 'undefined') {
       catch (e) { details.scrollIntoView(); }
     });
   }
+  });
 
   function autoResizeGoal() {
     var g = $('goal');
