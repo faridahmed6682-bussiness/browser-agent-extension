@@ -66,6 +66,95 @@
         </div>
         <ol id="step-timeline" class="step-timeline" aria-label="ধাপের তালিকা"></ol>
       </section>
+      <section id="coding-workspace" class="coding-workspace" hidden aria-label="কোডিং ও GitHub ওয়ার্কস্পেস">
+        <div class="cw-card" id="gh-auth-card">
+          <div class="live-head">
+            <h2 class="cw-title">GitHub সরাসরি</h2>
+            <span class="live-spacer"></span>
+            <span id="gh-status" class="hint" role="status">সংযুক্ত নেই</span>
+            <button id="gh-logout-btn" type="button" class="btn-ghost btn-compact" hidden>লগআউট</button>
+          </div>
+          <div id="gh-login-box" class="cw-login">
+            <label for="gh-client-id" class="field-label">GitHub OAuth Client ID (Device Flow, secret নয়)</label>
+            <input id="gh-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="যেমন: Ov23li…" aria-label="GitHub OAuth Client ID">
+            <div class="row cw-row">
+              <button id="gh-device-btn" type="button" class="btn-secondary">Device লগইন</button>
+              <button id="gh-pat-toggle" type="button" class="btn-ghost btn-compact">অথবা টোকেন</button>
+            </div>
+            <div id="gh-pat-box" hidden>
+              <label for="gh-pat-input" class="field-label">Fine-grained token (শুধু storage-এ mask হয়ে থাকে)</label>
+              <input id="gh-pat-input" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…" aria-label="GitHub token">
+              <button id="gh-pat-save" type="button" class="btn-secondary">টোকেন দিয়ে যুক্ত করুন</button>
+            </div>
+            <div id="gh-device-banner" class="cw-device" hidden role="status" aria-live="polite">
+              <p class="hint">ব্রাউজারে <b>github.com/login/device</b> খুলে এই কোড বসান:</p>
+              <div class="row cw-row">
+                <code id="gh-user-code" class="cw-code">----</code>
+                <button id="gh-copy-code" type="button" class="btn-ghost btn-compact">কপি</button>
+                <a id="gh-verify-link" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-compact cw-link">খুলুন</a>
+              </div>
+              <p id="gh-device-msg" class="hint">অনুমোদনের অপেক্ষায়…</p>
+            </div>
+          </div>
+          <div id="gh-repo-box" class="cw-repo" hidden>
+            <div class="cw-grid">
+              <select id="gh-repo" aria-label="GitHub রেপোজিটরি"><option value="">রেপো বেছে নিন…</option></select>
+              <button id="gh-refresh-repos" type="button" class="btn-ghost btn-compact">রিফ্রেশ</button>
+            </div>
+            <div class="cw-grid">
+              <select id="gh-branch" aria-label="ব্রাঞ্চ"><option value="main">main</option></select>
+              <input id="gh-new-branch" type="text" autocomplete="off" spellcheck="false" placeholder="নতুন ব্রাঞ্চ (ঐচ্ছিক)" aria-label="নতুন ব্রাঞ্চের নাম">
+            </div>
+            <div class="row cw-row">
+              <button id="gh-create-branch" type="button" class="btn-ghost btn-compact">নতুন ব্রাঞ্চ</button>
+              <button id="gh-pr-btn" type="button" class="btn-secondary btn-compact">PR বানান</button>
+              <button id="gh-ci-fix-btn" type="button" class="btn-secondary btn-compact">Actions দেখুন ও ঠিক করুন</button>
+            </div>
+            <p id="gh-ci-status" class="hint" role="status" hidden></p>
+          </div>
+        </div>
+
+        <div class="cw-card cw-workbench">
+          <div class="cw-tree-pane">
+            <input id="file-tree-filter" type="search" placeholder="ফাইল খুঁজুন…" aria-label="ফাইল খুঁজুন">
+            <ul id="file-tree" class="file-tree" aria-label="ফাইল ট্রি"></ul>
+            <p id="file-tree-empty" class="hint">রেপো বেছে নিলে ফাইল দেখা যাবে।</p>
+          </div>
+          <div class="cw-editor-pane">
+            <div class="live-head cw-editor-head">
+              <span id="editor-file-label" class="cw-file-label">কোনো ফাইল খোলা নেই</span>
+              <span class="live-spacer"></span>
+              <button id="editor-undo-btn" type="button" class="btn-ghost btn-compact" disabled>Undo</button>
+              <button id="editor-redo-btn" type="button" class="btn-ghost btn-compact" disabled>Redo</button>
+              <button id="editor-checkpoint-btn" type="button" class="btn-ghost btn-compact">চেকপয়েন্ট</button>
+              <button id="editor-diff-btn" type="button" class="btn-secondary btn-compact">Diff ও কমিট</button>
+            </div>
+            <div id="cm-editor-host" class="cm-host"></div>
+            <div id="diff-approval-card" class="diff-card diff-approval" hidden role="region" aria-label="Diff অনুমোদন কার্ড">
+              <div class="live-head">
+                <strong id="diff-approval-title">পরিবর্তন দেখে অনুমতি দিন</strong>
+                <span class="live-spacer"></span>
+                <span id="diff-approval-stats" class="hint"></span>
+              </div>
+              <pre id="diff-approval-body"></pre>
+              <label for="gh-commit-msg" class="field-label">কমিট বার্তা</label>
+              <input id="gh-commit-msg" type="text" placeholder="যেমন: বাগ ঠিক করা হলো" aria-label="কমিট বার্তা">
+              <div class="row cw-row">
+                <button id="diff-approve-btn" type="button" class="btn-primary">✓ অনুমতি দিন (কমিট/প্রয়োগ)</button>
+                <button id="diff-reject-btn" type="button" class="btn-ghost">✕ বাতিল করুন</button>
+              </div>
+            </div>
+            <div class="cw-checkpoints">
+              <div class="live-head">
+                <span class="hint">চেকপয়েন্ট (Undo ইতিহাস)</span>
+                <span class="live-spacer"></span>
+                <button id="checkpoint-undo-btn" type="button" class="btn-ghost btn-compact" disabled>↩ আগের অবস্থায় ফিরুন</button>
+              </div>
+              <ul id="checkpoint-list" class="checkpoint-list" aria-label="চেকপয়েন্ট তালিকা"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
       <div id="log" aria-live="polite"></div>
       <section id="task-history-section" class="task-history" aria-label="আগের কাজের ইতিহাস">
         <div class="live-head">
@@ -149,10 +238,10 @@
       <p class="hint">চাবি এই ব্রাউজারের storage-এ সেভ থাকে; শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছেই পাঠানো হয়, ডেভেলপারের কোনো সার্ভারে নয়। লগে কখনো দেখানো হয় না। চ্যাটে চাবি পাঠাবেন না। Base URL হলো API-র মূল ঠিকানা (শেষে /chat/completions এজেন্ট নিজে যোগ করে), https:// হতে হবে।</p>
       <div class="settings-group" id="pairing-group">
         <h2>সার্ভার লগইন (পেয়ারিং কোড)</h2>
-        <p class="hint">ওয়েবসাইট-বিল্ডার সার্ভারের পেয়ারিং কোড একবার বসালে ফ্রি লেন আগে চলবে; সার্ভার ব্যস্ত/বন্ধ থাকলে নিচের নিজের চাবির লেনে নিজে নিজে যাবে। কোড শুধু ওই সার্ভারেই পাঠানো হয়, লগে দেখানো হয় না।</p>
+        <p class="hint">ওয়েবসাইট-বিল্ডার সার্ভারের ৬ অঙ্কের পেয়ারিং কোড বসালে pairingId নিয়ে x-nexus-pairing হেডারে ফ্রি লেন চলবে; সার্ভার ব্যস্ত/বন্ধ থাকলে নিচের নিজের চাবির লেনে যাবে।</p>
         <p id="pair-status" class="hint" role="status">লগইন করা নেই — ফ্রি লেনের জন্য পেয়ারিং কোড বসান।</p>
-        <label for="pair-code" class="field-label">পেয়ারিং কোড</label>
-        <input id="pair-code" type="password" autocomplete="off" spellcheck="false" placeholder="পেয়ারিং কোড বসান" aria-label="পেয়ারিং কোড">
+        <label for="pair-code" class="field-label">পেয়ারিং কোড (৬ অঙ্ক বা টোকেন)</label>
+        <input id="pair-code" type="password" autocomplete="off" spellcheck="false" placeholder="৬ অঙ্কের পেয়ারিং কোড বসান" aria-label="পেয়ারিং কোড">
         <div class="row">
           <button id="pair-btn" type="button" class="btn-secondary">লগইন করুন</button>
           <button id="unpair-btn" type="button" class="btn-ghost" hidden>লগআউট</button>
@@ -251,6 +340,8 @@
 
 <script src="logic.js"></script>
 <script src="nexus-client.js"></script>
+<script src="github-client.js"></script>
+<script src="editor.js"></script>
 <script src="panel.js"></script>
 </body>
 </html>

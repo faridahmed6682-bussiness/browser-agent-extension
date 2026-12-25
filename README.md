@@ -11,7 +11,7 @@
 sidebar, Android-এ পুরো ট্যাব) আর **Android Lemur/Quetta** (প্যানেল পুরো ট্যাবে খোলে — popup নয়,
 যাতে গোপন ধাপে পেজে ট্যাপ করলেও প্যানেল বন্ধ না হয়)।
 কোনো বিল্ড টুল বা npm প্যাকেজ লাগে না — শুধু vanilla JavaScript।
-**কোনো telemetry/analytics নেই**, ডেভেলপারের সার্ভার নেই।
+**কোনো telemetry/analytics নেই**; ডিফল্ট অবস্থায় ডেভেলপারের সার্ভারে কিছু যায় না (ঐচ্ছিক ৬ অঙ্কের পেয়ারিং কোডে `x-nexus-pairing` এবং ঐচ্ছিক GitHub Device Flow সরাসরি যুক্ত করা যায়)।
 
 ## Features / বৈশিষ্ট্য
 

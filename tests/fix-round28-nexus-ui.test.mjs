@@ -7,20 +7,27 @@ const Logic = require('../src/logic.js');
 const Nexus = require('../src/nexus-client.js');
 const read = (f) => readFileSync(new URL('../' + f, import.meta.url), 'utf8');
 
-test('pairing: fixed origin, code normalized, verified before ok', async () => {
+test('pairing: fixed origin, code redeemed for pairingId, sent via x-nexus-pairing', async () => {
   assert.equal(Nexus.SERVER_ORIGIN, 'https://website-builder-agent-1vp3.onrender.com');
   const calls = [];
   const fetchFn = async (url, opts) => {
     calls.push({ url, opts });
-    return { ok: true, status: 200, json: async () => ({ success: true }) };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, pairingId: 'pair_1234567890abcd' })
+    };
   };
-  const res = await Nexus.pairWithServer(fetchFn, ' abcd-efgh ijkl-mnop ');
+  const res = await Nexus.pairWithServer(fetchFn, ' 123-456 ');
   assert.equal(res.ok, true);
+  assert.equal(res.pairingId, 'pair_1234567890abcd');
+  assert.equal(res.masked, '••••abcd');
   assert.equal(calls[0].url, Nexus.SERVER_ORIGIN + '/api/auth/pair');
-  assert.equal(JSON.parse(calls[0].opts.body).token, 'abcdefghijklmnop');
+  assert.equal(JSON.parse(calls[0].opts.body).code, '123456');
   assert.equal(calls[1].url, Nexus.SERVER_ORIGIN + '/api/models/chain');
-  assert.match(calls[1].opts.headers.Authorization, /^Bearer /);
-  const bad = await Nexus.pairWithServer(fetchFn, 'short');
+  assert.equal(calls[1].opts.headers['x-nexus-pairing'], 'pair_1234567890abcd');
+  assert.equal(calls[1].opts.headers.Authorization, undefined);
+  const bad = await Nexus.pairWithServer(fetchFn, '12');
   assert.equal(bad.ok, false);
 });
 

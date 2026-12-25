@@ -1,8 +1,11 @@
-/* Nexus server client: pairing-code login + free-lane / coding SSE.
+/* Nexus server client: pairing-code redemption (x-nexus-pairing) +
+ * free-lane / coding SSE.
  * Fixed origin only (no user-editable base URL => no SSRF via a
- * pasted server address). The pairing code is the server's
- * per-install token; it is sent ONLY to this origin, stored by the
- * panel in storage.local after a successful pair, never logged. */
+ * pasted server address). The 6-digit pairing code is redeemed at
+ * POST /api/auth/pair for a server-issued pairingId. Every
+ * authenticated request sends `x-nexus-pairing: <pairingId>` (NOT
+ * Authorization: Bearer). Stored only in storage.local, masked in
+ * UI, never logged. */
 (function () {
   'use strict';
   var SERVER_ORIGIN = 'https://website-builder-agent-1vp3.onrender.com';
@@ -10,55 +13,76 @@
   function normalizePairingCode(raw) {
     return String(raw == null ? '' : raw).replace(/[\s-]+/g, '').trim();
   }
+  /* Accepts 6-digit pairing codes (e.g. 123456 or 123-456) and
+   * longer alphanumeric pairing tokens (6..256 chars). */
   function isPlausiblePairingCode(raw) {
     var c = normalizePairingCode(raw);
-    /* Site shows a 6-digit pairing code; the long form is the
-     * per-install server token. Both redeem at /api/auth/pair. */
-    if (/^\d{6}$/.test(c)) return true;
-    return c.length >= 16 && c.length <= 256 && /^[A-Za-z0-9._~+/=]+$/.test(c);
+    return c.length >= 6 && c.length <= 256 && /^[A-Za-z0-9._~+/=]+$/.test(c);
   }
-  function authHeaders(token) {
-    return { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token };
+  function isValidPairingId(raw) {
+    var id = String(raw == null ? '' : raw).trim();
+    return id.length >= 6 && id.length <= 256 && /^[A-Za-z0-9._:-]+$/.test(id);
   }
-  /* POST /api/auth/pair {token} -> {success:true}; then verify the
-   * bearer works on an auth-gated route before the panel stores it. */
+  function maskPairingId(raw) {
+    var id = String(raw == null ? '' : raw).trim();
+    if (!id) return '';
+    if (id.length <= 4) return '••••';
+    return '••••' + id.slice(-4);
+  }
+  function authHeaders(pairingId) {
+    return {
+      'Content-Type': 'application/json',
+      'x-nexus-pairing': String(pairingId || '').trim()
+    };
+  }
+  function extractPairingId(data) {
+    if (!data || typeof data !== 'object') return '';
+    var cand = data.pairingId || data.pairing_id ||
+      (data.data && (data.data.pairingId || data.data.pairing_id)) || '';
+    cand = String(cand || '').trim();
+    return isValidPairingId(cand) ? cand : '';
+  }
+
+  /* Redeem pairing code via POST /api/auth/pair -> {success, pairingId}.
+   * Verifies the issued pairingId with `x-nexus-pairing` on an
+   * auth-gated route before the panel stores it. Fails closed if the
+   * server does not return a valid pairingId (never reuses the raw code). */
   async function pairWithServer(fetchFn, rawCode, signal) {
     var code = normalizePairingCode(rawCode);
     if (!isPlausiblePairingCode(code)) return { ok: false, error: 'bad-code' };
     var res;
     try {
       res = await fetchFn(SERVER_ORIGIN + '/api/auth/pair', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(/^\d{6}$/.test(code) ? { code: code } : { token: code }),
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code }),
         credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
         signal: signal
       });
     } catch (e) { return { ok: false, error: 'network' }; }
-    if (res.status === 401) return { ok: false, error: 'wrong-code' };
+    if (res.status === 401 || res.status === 403) return { ok: false, error: 'wrong-code' };
     if (!res.ok) return { ok: false, error: 'http-' + res.status };
     var data = await res.json().catch(function () { return null; });
-    if (!data || data.success !== true) return { ok: false, error: 'bad-response' };
-    /* Server issues ext_<pairingId> for extensions: presenting the
-     * raw code/id as Bearer would collide with Firebase ID-token
-     * parsing on free-lane/coding routes. Store only ext_ form. */
-    var extToken = typeof data.extensionToken === 'string'
-      && /^ext_[0-9a-f]{32}$/.test(data.extensionToken) ? data.extensionToken : '';
-    var token = extToken || (/^\d{6}$/.test(code) ? '' : code);
-    if (!token) return { ok: false, error: 'bad-response' };
+    if (!data || data.success === false) return { ok: false, error: 'bad-response' };
+    var pairingId = extractPairingId(data);
+    if (!pairingId) return { ok: false, error: 'missing-pairing-id' };
     var check;
     try {
-      check = await fetchFn(SERVER_ORIGIN + (extToken ? '/api/auth/me' : '/api/models/chain'), {
-        method: 'GET', headers: authHeaders(token),
+      check = await fetchFn(SERVER_ORIGIN + '/api/models/chain', {
+        method: 'GET',
+        headers: authHeaders(pairingId),
         credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
         signal: signal
       });
     } catch (e) { return { ok: false, error: 'network' }; }
+    if (check.status === 401 || check.status === 403) return { ok: false, error: 'verify-' + check.status };
     if (!check.ok) return { ok: false, error: 'verify-' + check.status };
-    if (extToken) {
-      var me = await check.json().catch(function () { return null; });
-      if (!me || !me.pairingId || !me.registered || me.revoked) return { ok: false, error: 'verify-me' };
-    }
-    return { ok: true, token: token };
+    return {
+      ok: true,
+      pairingId: pairingId,
+      label: typeof data.label === 'string' ? data.label.slice(0, 60) : '',
+      masked: maskPairingId(pairingId)
+    };
   }
 
   /* Incremental SSE parser: feed text chunks, get parsed events.
@@ -94,16 +118,18 @@
     };
   }
 
-  /* One /api/gemini/chat turn, streamed. opts: {token, messages,
+  /* One /api/gemini/chat turn, streamed. opts: {pairingId, messages,
    * mode, sessionId, customSystemInstruction, signal, onEvent}.
-   * Returns {ok, text, status} — text is the last full text/done. */
+   * Sends `x-nexus-pairing` header (never Bearer). */
   async function streamChat(fetchFn, opts) {
     opts = opts || {};
-    if (!opts.token) return { ok: false, error: 'not-paired', text: '' };
+    var pairingId = String(opts.pairingId || opts.token || '').trim();
+    if (!isValidPairingId(pairingId)) return { ok: false, error: 'not-paired', text: '' };
     var res;
     try {
       res = await fetchFn(SERVER_ORIGIN + '/api/gemini/chat', {
-        method: 'POST', headers: authHeaders(opts.token),
+        method: 'POST',
+        headers: authHeaders(pairingId),
         body: JSON.stringify({
           messages: Array.isArray(opts.messages) ? opts.messages.slice(-24) : [],
           mode: opts.mode || 'coding',
@@ -151,25 +177,38 @@
     return { ok: true, text: text };
   }
 
-  async function postJson(fetchFn, path, token, body, signal) {
+  async function postJson(fetchFn, path, pairingId, body, signal) {
+    var id = String(pairingId || '').trim();
+    if (!isValidPairingId(id)) return { ok: false, status: 0, error: 'not-paired' };
     try {
       var res = await fetchFn(SERVER_ORIGIN + path, {
-        method: 'POST', headers: authHeaders(token),
+        method: 'POST',
+        headers: authHeaders(id),
         body: JSON.stringify(body || {}),
         credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
         signal: signal
       });
-      return { ok: res.ok, status: res.status };
-    } catch (e) { return { ok: false, status: 0 }; }
+      var data = await res.json().catch(function () { return null; });
+      return { ok: res.ok, status: res.status, data: data };
+    } catch (e) { return { ok: false, status: 0, error: 'network' }; }
   }
-  function cancelTurn(fetchFn, token, sessionId) {
-    return postJson(fetchFn, '/api/gemini/cancel', token, { sessionId: sessionId });
+  function cancelTurn(fetchFn, pairingId, sessionId) {
+    return postJson(fetchFn, '/api/gemini/cancel', pairingId, { sessionId: sessionId });
   }
-  function answerQuestion(fetchFn, token, questionId, answers, skipped, notes) {
-    return postJson(fetchFn, '/api/gemini/answer-question', token, {
+  function answerQuestion(fetchFn, pairingId, questionId, answers, skipped, notes) {
+    return postJson(fetchFn, '/api/gemini/answer-question', pairingId, {
       questionId: questionId, answers: answers || {},
       skipped: !!skipped, notes: notes || undefined
     });
+  }
+  function verifyBuild(fetchFn, pairingId, payload, signal) {
+    return postJson(fetchFn, '/api/verify/build', pairingId, payload, signal);
+  }
+  function githubSync(fetchFn, pairingId, payload, signal) {
+    return postJson(fetchFn, '/api/github/sync', pairingId, payload, signal);
+  }
+  function deployProject(fetchFn, pairingId, payload, signal) {
+    return postJson(fetchFn, '/api/deploy', pairingId, payload, signal);
   }
   function newSessionId() {
     return 'ext-' + Date.now().toString(36) + '-' +
@@ -185,8 +224,10 @@
       if (/^```diff/.test(l)) { inDiff = true; continue; }
       if (inDiff && /^```/.test(l)) break;
       if (inDiff || /^(\+\+\+|---|@@|\+[^+]|-[^-])/.test(l)) {
-        out.push({ kind: /^\+/.test(l) ? 'add' : (/^-/.test(l) ? 'del' : 'ctx'),
-          text: l.slice(0, 220) });
+        out.push({
+          kind: /^\+/.test(l) ? 'add' : (/^-/.test(l) ? 'del' : 'ctx'),
+          text: l.slice(0, 220)
+        });
       }
     }
     return out;
@@ -196,11 +237,17 @@
     SERVER_ORIGIN: SERVER_ORIGIN,
     normalizePairingCode: normalizePairingCode,
     isPlausiblePairingCode: isPlausiblePairingCode,
+    isValidPairingId: isValidPairingId,
+    maskPairingId: maskPairingId,
+    authHeaders: authHeaders,
     pairWithServer: pairWithServer,
     createSseParser: createSseParser,
     streamChat: streamChat,
     cancelTurn: cancelTurn,
     answerQuestion: answerQuestion,
+    verifyBuild: verifyBuild,
+    githubSync: githubSync,
+    deployProject: deployProject,
     newSessionId: newSessionId,
     diffLines: diffLines
   };

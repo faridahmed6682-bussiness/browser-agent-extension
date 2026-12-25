@@ -9,12 +9,24 @@ asset names always agree).
 ## [Unreleased]
 
 ### Added
-- Pairing-code login to the website-builder server (fixed origin),
-  server free lane first with bulk-key fallback, coding/website tabs
-  streaming `/api/gemini/chat` SSE with live step ticks, question
-  cards, diff card, session + stop/cancel, Bengali Muse-style UI
-  with dark/light toggle, big mic, always-visible sticky Stop and a
-  first-run guide.
+- Pairing-code redemption to the website-builder server (fixed origin):
+  6-digit code redeemed via `/api/auth/pair` for a `pairingId`, sent in
+  `x-nexus-pairing` header (never `Bearer`), masked in UI; server free lane
+  first with bulk-key fallback; coding/website tabs streaming
+  `/api/gemini/chat` SSE with live step ticks, question cards, diff card,
+  session + stop/cancel, Bengali Muse-style UI with dark/light toggle,
+  big mic, always-visible sticky Stop and a first-run guide.
+- Direct GitHub integration (`src/github-client.js` + panel-only
+  allowlisted handlers in `src/background.js`): OAuth Device Flow login
+  (public `client_id`, no `client_secret`) or fine-grained token, repo &
+  branch picker, new branch creation, file reader, PR creator, and bounded
+  Actions CI failure-log reader/fix loop (secrets redacted, redirect strips
+  `Authorization`, commits always gated by diff approval).
+- Lightweight local CodeMirror-style editor (`src/editor.js`, zero deps,
+  zero `eval`, zero CDN, lazy-loaded on Coding/Website tabs): line numbers,
+  safe `textContent`-based syntax highlighting, Tab/undo/redo, collapsible
+  file tree with search, LCS unified diff approval card, and local
+  checkpoint/undo stack (capped at 15).
 - Live browsing UI (browser mode): preview card (capture image +
   redacted URL/title/favicon of the work tab, shown locally only),
   Working pulse, step timeline ticks, "ব্রাউজার খুলুন" takeover
@@ -22,6 +34,17 @@ asset names always agree).
   button in the panel and the mini overlay, and a persisted
   Bengali task-history list (capped, sensitive goals never stored).
 ### Fixed
+- Pairing client now redeems `pairingId` and sends `x-nexus-pairing`
+  (clearing legacy raw `baServerToken` values).
+- Unbound bulk paste: keys pasted while `baseUrl` is empty/invalid are
+  tracked with an explicit `__UNBOUND__` marker and are never silently
+  bound when a URL is typed later.
+- Local key rollback: failed clean writes (non-partial) in preset, clear,
+  and delete actions now restore previous in-memory lane/cooldown/pending
+  state instead of displaying unsaved mutations.
+- False "থামো" detection: tightened `Logic.classifyInterrupt` for polite
+  negations ("প্লিজ থামো না", "থামো বলিনি"), UI/text mentions
+  ("থামো বাটন খুঁজো", "থামো লেখা আছে"), and questions ("কখন থামো").
 - Default confirmation policy is now `standard`; red/unknown tiers
   are never session-approvable and yellow session approval is scoped
   to origin+action+reason+destination; untrusted-data delimiter

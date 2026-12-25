@@ -19,11 +19,12 @@ values) helps most. No response-time guarantee is made.
   the provider origin they were entered for, sent only to that
   provider (HTTPS; sole http exception is a user-configured
   localhost dev endpoint), never logged, never in a model prompt.
-- No developer server, no telemetry/analytics/ads SDKs, no remote
-  code, no eval.
+- No telemetry/analytics/ads SDKs, no remote code, no eval, no CDN.
 - Secret-field detection and consequential confirmation are
   heuristic; reports of bypasses (with a minimal page shape) are
   especially welcome.
 - The CI secret-pattern gate never prints matched lines.
 
-> **Optional server login:** entering a pairing code in Settings connects only to `https://website-builder-agent-1vp3.onrender.com` (free lane + coding/website modes); instructions/page snapshots then go to that server. Without pairing, data goes only to your chosen provider as before. Your own API keys are never sent to that server. Default confirmation policy is now **standard**.
+> **Optional server login (`x-nexus-pairing`):** entering a 6-digit pairing code in Settings redeems a `pairingId` via `/api/auth/pair` and connects only to `https://website-builder-agent-1vp3.onrender.com` with the `x-nexus-pairing` header (not `Bearer`). Without pairing, nothing goes to that server. Your own API keys are never sent to that server.
+>
+> **Optional GitHub integration:** runs only in the panel-only background worker against `https://github.com` and allowlisted `https://api.github.com` paths; Actions log redirects allow only GitHub/Azure blob hosts with the `Authorization` header stripped; tokens stay masked in `storage.local` and are never logged. Default confirmation policy is **standard**.

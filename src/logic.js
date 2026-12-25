@@ -3650,9 +3650,9 @@ var Logic = (function () {
       return out('correction', { correction: corrPrefix[1].trim() });
     }
     /* Negated stop is continue, never a stop: "থামো না",
-     * "কাজ শেষ হয়েছে, থামো না চালাও". */
-    if (/^(থামো না|বন্ধ করো না|বন্ধ করুন না|বন্ধ করে দিও না|থামবে না|এখনই থামো না|থামো না এখনই)([,，]?\s*(চালাও|চালিয়ে যাও|এগিয়ে যাও))?$/.test(core) ||
-        /(থামো না|বন্ধ করো না|বন্ধ করুন না)[,，]?\s*(চালাও|চালিয়ে যাও|এগিয়ে যাও)$/.test(core)) {
+     * "প্লিজ থামো না", "কাজ শেষ হয়েছে, থামো না চালাও". */
+    if (/^(?:(?:প্লিজ|দয়া করে|আরে|এখন|এখনই|একটু|বলছি|তো)\s+)*(থামো না|থামুন না|থামবে না|বন্ধ করো না|বন্ধ করুন না|বন্ধ করে দিও না|বন্ধ করে দেবেন না|স্টপ করো না)(?:\s+(প্লিজ|দয়া করে|এখন|এখনই|একটু|তো|ভাই|আপু))*([,，]?\s*(চালাও|চালিয়ে যাও|এগিয়ে যাও))?$/.test(core) ||
+        /(থামো না|থামুন না|বন্ধ করো না|বন্ধ করুন না|স্টপ করো না)[,，]?\s*(চালাও|চালিয়ে যাও|এগিয়ে যাও)$/.test(core)) {
       return out('resume');
     }
     /* Negated English stop is continue, never a stop: "don't
@@ -3667,15 +3667,17 @@ var Logic = (function () {
     /* Stop command BEFORE progress: "কাজ শেষ হয়েছে থামো" /
      * "শেষ হয়েছে কি, থামো" is a stop, not a status question —
      * the trailing imperative decides. Guards: a question about
-     * stopping ("কীভাবে থামো", "থামো বললে কী হবে") and reported
-     * speech ("সে বলল থামো", "আমি থামো বলিনি" — the latter does
-     * not even end in থামো) are not commands; a task merely
+     * stopping ("কীভাবে থামো", "কখন থামো", "থামো বললে কী হবে"),
+     * reported/negated speech ("সে বলল থামো", "আমি থামো বলিনি"),
+     * and UI/text mentions ("থামো বাটন খুঁজো", "থামো লেখা আছে",
+     * "থামো শব্দের অর্থ") are not stop commands; a task merely
      * containing বাতিল ("অর্ডার বাতিল করো") stays a task. */
     /* No \b here: Bengali letters are non-word characters to
      * JavaScript, so \b never fires beside them. */
-    var stopQuestion = /^(কীভাবে|কেমনে|কী করে|কেন|how|why)(\s|$)/i.test(core) ||
-      /(বলল|বলেছে|বলেছিল|লিখল|লেখা আছে)\s+(থামো|বন্ধ|stop)(\s|$)/i.test(core) ||
-      /^(থামো|বন্ধ করো|বন্ধ করুন|stop)\s+(বললে|বললে কী|কী হবে|কি হবে)/i.test(core);
+    var stopQuestion = /^(কীভাবে|কেমনে|কী করে|কেন|কখন|কোথায়|কোন|how|why|when|where)(\s|$)/i.test(core) ||
+      /(বলল|বলেছে|বলেছিল|লিখল|লেখা আছে|লেখা|বলিনি|বলি নাই|বলোনি|বলো না|বলার দরকার নেই|বলার মানে)\s*(থামো|থামুন|বন্ধ|stop)?(\s|$)/i.test(core) && /(থামো|থামুন|বন্ধ|stop)/i.test(core) ||
+      /(থামো|থামুন|বন্ধ করো|বন্ধ করুন|stop)\s+(বললে|বললে কী|কী হবে|কি হবে|বলিনি|বলি নাই|বলোনি|বলো না|বলার দরকার নেই|শব্দের|শব্দ|অর্থ|মানে|লেখা|বাটন|বোতাম|সার্চ|খুঁজো|লিখো|লেখো)/i.test(core) ||
+      /^(থামো|থামুন|বন্ধ করো|বন্ধ করুন|stop)\s+(বললে|বললে কী|কী হবে|কি হবে)/i.test(core);
     /* বন্ধ করো is transitive: with a concrete object it is a
      * NEW TASK ("ভিডিও বন্ধ করো", "গানটা বন্ধ করো", "এই ট্যাব
      * বন্ধ করো"), not a stop of this run. It is a stop only

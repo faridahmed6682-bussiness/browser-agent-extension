@@ -95,6 +95,7 @@ if (typeof globalThis !== 'undefined') {
   if (!api) return;
   if (typeof importScripts === 'function') {
     try { importScripts('logic.js'); } catch (e) { /* logic not needed here */ }
+    try { importScripts('github-client.js'); } catch (e) { /* github helper optional */ }
   }
 
   var captured = null;      /* {id, url, title, windowId, at} from action click */
@@ -310,6 +311,117 @@ if (typeof globalThis !== 'undefined') {
           sendResponse({ ok: false, error: 'capture-failed' });
         }
         return true;
+      }
+      if (msg.type === 'github-device-start' || msg.type === 'github-device-poll' || msg.type === 'github-api') {
+        /* Reject content-script callers: GitHub auth & API run only for the panel. */
+        if (sender.tab && sender.url && !/^((chrome|moz|chrome-extension|moz-extension):|extension:)/.test(sender.url)) {
+          sendResponse({ ok: false, error: 'panel-only' });
+          return;
+        }
+        var GH = globalThis.BrowserAgentGitHub;
+        if (!GH) { sendResponse({ ok: false, error: 'missing-helper' }); return; }
+        if (msg.type === 'github-device-start') {
+          var cid = String(msg.clientId || '').trim();
+          if (!GH.isValidClientId(cid)) { sendResponse({ ok: false, error: 'bad-client-id' }); return; }
+          fetch(GH.GITHUB_ORIGIN + '/login/device/code', {
+            method: 'POST',
+            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: 'client_id=' + encodeURIComponent(cid) + '&scope=' + encodeURIComponent('repo workflow read:user'),
+            credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer'
+          }).then(function (r) {
+            return r.json().catch(function () { return null; }).then(function (data) {
+              var parsed = GH.parseDeviceCodeResponse(data);
+              sendResponse(parsed);
+            });
+          }).catch(function () { sendResponse({ ok: false, error: 'network' }); });
+          return true;
+        }
+        if (msg.type === 'github-device-poll') {
+          var pollCid = String(msg.clientId || '').trim();
+          var devCode = String(msg.deviceCode || '').trim();
+          if (!GH.isValidClientId(pollCid) || !devCode || devCode.length > 256) {
+            sendResponse({ status: 'error', error: 'bad-request' });
+            return;
+          }
+          fetch(GH.GITHUB_ORIGIN + '/login/oauth/access_token', {
+            method: 'POST',
+            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: 'client_id=' + encodeURIComponent(pollCid) +
+              '&device_code=' + encodeURIComponent(devCode) +
+              '&grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:device_code'),
+            credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer'
+          }).then(function (r) {
+            return r.json().catch(function () { return null; }).then(function (data) {
+              sendResponse(GH.parseAccessTokenResponse(data));
+            });
+          }).catch(function () { sendResponse({ status: 'error', error: 'network' }); });
+          return true;
+        }
+        if (msg.type === 'github-api') {
+          var method = String(msg.method || 'GET').toUpperCase();
+          var path = String(msg.path || '');
+          if (!GH.isAllowedApiPath(method, path)) {
+            sendResponse({ ok: false, status: 400, error: 'blocked-path' });
+            return;
+          }
+          var ghStore = (api.storage && api.storage.local) || null;
+          var getTok = ghStore
+            ? Promise.resolve(ghStore.get(['baGithubToken'])).then(function (d) { return (d && d.baGithubToken) || ''; })
+            : Promise.resolve('');
+          getTok.then(function (tok) {
+            if (!tok) { sendResponse({ ok: false, status: 401, error: 'not-connected' }); return; }
+            var isLogs = /\/actions\/jobs\/\d+\/logs$/.test(path);
+            var headers = {
+              'Accept': 'application/vnd.github+json',
+              'Authorization': 'Bearer ' + tok,
+              'X-GitHub-Api-Version': '2022-11-28'
+            };
+            var fetchOpts = {
+              method: method,
+              headers: headers,
+              credentials: 'omit',
+              redirect: isLogs ? 'manual' : 'error',
+              referrerPolicy: 'no-referrer'
+            };
+            if (method === 'POST' || method === 'PUT') {
+              headers['Content-Type'] = 'application/json';
+              fetchOpts.body = JSON.stringify(msg.body || {});
+            }
+            return fetch(GH.API_ORIGIN + path, fetchOpts).then(function (r) {
+              if (isLogs && (r.status === 301 || r.status === 302 || r.status === 303 || r.status === 307)) {
+                var loc = r.headers && r.headers.get ? (r.headers.get('location') || '') : '';
+                var safeLogHost = false;
+                try {
+                  var lu = new URL(loc);
+                  safeLogHost = lu.protocol === 'https:' &&
+                    /(^|\.)(actions\.githubusercontent\.com|blob\.core\.windows\.net)$/i.test(lu.hostname);
+                } catch (e) { safeLogHost = false; }
+                if (!safeLogHost) { sendResponse({ ok: false, status: r.status, error: 'blocked-log-redirect' }); return; }
+                /* Never forward GitHub Authorization header to blob storage redirect. */
+                return fetch(loc, { method: 'GET', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' })
+                  .then(function (lr) {
+                    return lr.text().then(function (txt) {
+                      sendResponse({ ok: lr.ok, status: lr.status, text: GH.extractFailedLogSummary(txt, 50) });
+                    });
+                  });
+              }
+              if (isLogs) {
+                return r.text().then(function (txt) {
+                  sendResponse({ ok: r.ok, status: r.status, text: GH.extractFailedLogSummary(txt, 50) });
+                });
+              }
+              return r.json().catch(function () { return null; }).then(function (data) {
+                sendResponse({
+                  ok: r.ok,
+                  status: r.status,
+                  data: data,
+                  error: r.ok ? '' : ('http-' + r.status)
+                });
+              });
+            });
+          }).catch(function () { sendResponse({ ok: false, status: 0, error: 'network' }); });
+          return true;
+        }
       }
       var action = LEASE_ACTIONS[msg.type];
       if (!action) return;

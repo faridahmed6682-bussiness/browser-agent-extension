@@ -8,8 +8,11 @@ the add-on reads the pinned tab's page (visible text, element labels,
 non-secret field values, link hrefs with query/fragment stripped),
 sends it to the AI model provider **the user chose** with **the user's
 own API key**, and performs the model's step-by-step actions
-(click/type/scroll/navigate) in that tab. There is no developer
-server; the developer collects nothing.
+(click/type/scroll/navigate) in that tab. By default no developer
+server is contacted; optional pairing connects to the fixed origin
+`https://website-builder-agent-1vp3.onrender.com` via `x-nexus-pairing`,
+and optional GitHub integration connects strictly to `github.com` /
+allowlisted `api.github.com` paths from the background worker.
 
 Voice is optional and tap-to-start only. The panel mic and the
 floating mini overlay's mic button use the browser's Web Speech
@@ -68,8 +71,25 @@ agents request broad host access. Mitigations:
 - If host access is missing/revoked, the panel explains in Bengali
   and requests it from the Start click; without it the agent does
   not run.
-- No remote code, no eval, no telemetry/tracking/analytics/ads SDKs. All JS is
-  in the package, unminified plain JavaScript.
+- No remote code, no eval, no CDN, no telemetry/tracking/analytics/ads SDKs.
+  All JS is in the package, unminified plain JavaScript — including the
+  lightweight local CodeMirror-style editor (`src/editor.js`), file tree,
+  LCS diff approval card, and checkpoint/undo stack.
+- Optional Nexus pairing (`src/nexus-client.js`): redeems a 6-digit pairing
+  code at `POST /api/auth/pair` for a server-issued `pairingId`, stored in
+  `storage.local` (`baServerPairingId`), masked in UI, and sent ONLY in the
+  `x-nexus-pairing` header (not `Authorization: Bearer`) to the fixed origin
+  `https://website-builder-agent-1vp3.onrender.com`. Legacy raw `baServerToken`
+  values are cleared and never reused.
+- Optional direct GitHub integration (`src/github-client.js` + `src/background.js`):
+  runs OAuth Device Flow (user-supplied public `client_id`, never a
+  `client_secret`) or user-pasted fine-grained token inside the background
+  worker (sender-checked, panel-only). Only strictly allowlisted
+  `api.github.com` paths are accepted; tokens stay in `storage.local`
+  (`baGithubToken`), masked in UI, never logged. Actions job-log redirects
+  only allow `*.actions.githubusercontent.com` / `*.blob.core.windows.net`
+  and strip the `Authorization` header. Commits require explicit user
+  approval in the diff card and save a local undo checkpoint first.
 - Microphone: there is no microphone permission in the manifest.
   The mic is requested only from an explicit user tap (panel mic,
   **🔴 Live বলুন**, or the mini overlay mic) via

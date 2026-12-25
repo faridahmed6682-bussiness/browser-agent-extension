@@ -1425,7 +1425,7 @@ if (typeof globalThis !== 'undefined') {
     fastResearch: true,
     compactA11y: true,
     confirmPolicy: 'standard',
-    modeTab: 'browser', serverToken: '', codingSessionId: '',
+    modeTab: 'browser', serverPairingId: '', codingSessionId: '',
     codingMessages: [], theme: 'auto',
     wakeLock: null,
     activeCheckpoint: null,
@@ -2805,8 +2805,10 @@ if (typeof globalThis !== 'undefined') {
         var curOrigin = Logic.originOf((urlInput ? urlInput.value : '') ||
           (current && current.baseUrl) || lane.baseUrl || '');
         if (bulk.value.trim()) {
-          if (curOrigin && !state.pendingBulkOrigins[lane.id]) {
-            state.pendingBulkOrigins[lane.id] = curOrigin;
+          if (!state.pendingBulkOrigins[lane.id]) {
+            /* Track an explicit unbound sentinel when pasted without a valid
+             * baseUrl so typing a URL later cannot silently bind these keys. */
+            state.pendingBulkOrigins[lane.id] = curOrigin || '__UNBOUND__';
           }
         } else {
           delete state.pendingBulkOrigins[lane.id];
@@ -2919,10 +2921,15 @@ if (typeof globalThis !== 'undefined') {
             presetResult.retainedBulk =
               settlePendingBulk(presetResult.merged).retainedTotal;
           }
-          if (!presetResult.ok) {
-            log(presetResult.partial
-              ? 'প্রিসেট বদল আংশিক সেভ হয়েছে — লেন দেখে আবার সেভ করুন।'
-              : 'প্রিসেট বদল সেভ করা যায়নি — আবার চেষ্টা করুন।', 'err');
+          if (!presetResult.ok && !presetResult.partial) {
+            state.lanes = prevLanesPreset;
+            state.cooldowns = prevCooldownsPreset;
+            state.pendingBulk = prevPendingPreset;
+            state.pendingBulkOrigins = prevPendingOriginsPreset;
+            state.explicitKeys = prevExplicitPreset;
+            log('প্রিসেট বদল সেভ করা যায়নি — আগের অবস্থা ফিরিয়ে আনা হয়েছে, আবার চেষ্টা করুন।', 'err');
+          } else if (!presetResult.ok) {
+            log('প্রিসেট বদল আংশিক সেভ হয়েছে — লেন দেখে আবার সেভ করুন।', 'err');
           }
           renderLanes();
           return presetResult;
@@ -3001,10 +3008,15 @@ if (typeof globalThis !== 'undefined') {
             log(keptLane && Logic.laneKeys(keptLane).length
               ? lane.name + ' লেনের এই প্যানেলে দেখা চাবি মোছা হয়েছে — অন্য প্যানেলে পরে যোগ করা চাবি রাখা হয়েছে।'
               : lane.name + ' লেনের সব চাবি মুছে দেওয়া হয়েছে।', 'step');
+          } else if (!clearResult.partial) {
+            state.lanes = prevLanesClear;
+            state.cooldowns = prevCooldownsClear;
+            state.pendingBulk = prevPendingClear;
+            state.pendingBulkOrigins = prevPendingOriginsClear;
+            state.explicitKeys = prevExplicitClear;
+            log('চাবি মোছা সেভ করা যায়নি — আগের চাবি ফিরিয়ে আনা হয়েছে, আবার চেষ্টা করুন।', 'err');
           } else {
-            log(clearResult.partial
-              ? 'চাবি মোছা আংশিক সেভ হয়েছে — লেন দেখে আবার সেভ করুন।'
-              : 'চাবি মোছা সেভ করা যায়নি — আবার চেষ্টা করুন।', 'err');
+            log('চাবি মোছা আংশিক সেভ হয়েছে — লেন দেখে আবার সেভ করুন।', 'err');
           }
           renderLanes();
           return clearResult;
@@ -3073,10 +3085,16 @@ if (typeof globalThis !== 'undefined') {
                 function (l) { return l.id === lane.id; })) {
               log('লেনটা অন্য প্যানেলে বদলানো হয়েছিল বলে মোছা হয়নি — সেটা রাখা হয়েছে।', 'err');
             }
+          } else if (!delResult.partial) {
+            state.lanes = prevLanesDel;
+            state.cooldowns = prevCooldownsDel;
+            state.pendingBulk = prevPendingDel;
+            state.pendingBulkOrigins = prevPendingOriginsDel;
+            state.explicitKeys = prevExplicitDel;
+            state.locallyDeletedLaneIds = prevLocallyDeleted;
+            log('লেন মোছা সেভ করা যায়নি — আগের লেন ফিরিয়ে আনা হয়েছে, আবার চেষ্টা করুন।', 'err');
           } else {
-            log(delResult.partial
-              ? 'লেন মোছা আংশিক সেভ হয়েছে — লেন দেখে আবার সেভ করুন।'
-              : 'লেন মোছা সেভ করা যায়নি — আবার চেষ্টা করুন।', 'err');
+            log('লেন মোছা আংশিক সেভ হয়েছে — লেন দেখে আবার সেভ করুন।', 'err');
           }
           renderLanes();
           return delResult;
@@ -3119,7 +3137,19 @@ if (typeof globalThis !== 'undefined') {
        * providers or resurrect old keys. */
       if (laneIdForBulk && bulkEl && bulkEl.value.trim()) {
         var pastedOrigin = state.pendingBulkOrigins[laneIdForBulk] || '';
-        if (pastedOrigin && domOrigin && pastedOrigin !== domOrigin) {
+        if (pastedOrigin === '__UNBOUND__' || (!pastedOrigin && domOrigin)) {
+          if (domOrigin) {
+            pasted = [];
+            clearPendingBulk([laneIdForBulk]);
+            log('ঠিকানা ছাড়া বসানো চাবি স্বয়ংক্রিয়ভাবে নতুন ঠিকানায় যুক্ত করা হয়নি — ' +
+              'আগে Base URL ঠিক রেখে চাবিগুলো আবার বসান।', 'err');
+          } else {
+            pasted = [];
+            state.pendingBulk[laneIdForBulk] = bulkEl.value;
+            state.pendingBulkOrigins[laneIdForBulk] = '__UNBOUND__';
+            delete state.explicitKeys[laneIdForBulk];
+          }
+        } else if (pastedOrigin && domOrigin && pastedOrigin !== domOrigin) {
           pasted = [];
           clearPendingBulk([laneIdForBulk]);
           log('লেনের ঠিকানা বদলে যাওয়ায় আগের প্রোভাইডারের বসানো চাবি ' +
@@ -3127,9 +3157,7 @@ if (typeof globalThis !== 'undefined') {
         } else {
           state.pendingBulk[laneIdForBulk] = bulkEl.value;
           state.explicitKeys[laneIdForBulk] = pasted.slice();
-          if (domOrigin && !pastedOrigin) {
-            state.pendingBulkOrigins[laneIdForBulk] = domOrigin;
-          }
+          state.pendingBulkOrigins[laneIdForBulk] = pastedOrigin || domOrigin || '__UNBOUND__';
         }
       } else if (laneIdForBulk) {
         delete state.pendingBulk[laneIdForBulk];
@@ -4648,7 +4676,7 @@ if (typeof globalThis !== 'undefined') {
     var serverRes = await askServerLane(messages, deadline);
     if (serverRes) return serverRes;
     if (state.stopRequested) return { ok: false, error: 'stopped' };
-    if (state.serverToken) {
+    if (state.serverPairingId) {
       log('সার্ভার ফ্রি লেন সাড়া দেয়নি — নিজের চাবির লেনে যাচ্ছি।', 'step');
     }
     var lanes = state.runSettings ? state.runSettings.lanes : state.lanes;
@@ -6383,7 +6411,7 @@ if (typeof globalThis !== 'undefined') {
   /* Server free lane for one browser-agent step. Returns parsed
    * action or null (caller falls back to bulk-key lanes). */
   async function askServerLane(messages, deadline) {
-    if (!Nexus || !state.serverToken) return null;
+    if (!Nexus || !state.serverPairingId) return null;
     var timeout = Logic.modelTimeoutMs(deadline, Date.now(), 30000);
     if (timeout <= 0) return null;
     var controller = new AbortController();
@@ -6394,7 +6422,7 @@ if (typeof globalThis !== 'undefined') {
     }, 200);
     try {
       var res = await Nexus.streamChat(fetch, {
-        token: state.serverToken, messages: messages, mode: 'general',
+        pairingId: state.serverPairingId, messages: messages, mode: 'general',
         sessionId: state.codingSessionId || undefined,
         customSystemInstruction: 'তুমি ব্রাউজার এজেন্টের মডেল। উত্তরে ঠিক একটি JSON action দাও, আর কিছু নয়। কোনো টুল চালাবে না, ওয়েবসাইট বানাবে না।',
         signal: controller.signal, bypassCache: true
@@ -6408,8 +6436,8 @@ if (typeof globalThis !== 'undefined') {
 
   async function runCoding(goal, modeTab) {
     if (!Nexus) { log('সার্ভার ক্লায়েন্ট পাওয়া যায়নি।', 'err'); return; }
-    if (!state.serverToken) {
-      log('কোডিং/ওয়েবসাইট মোডে আগে সেটিংসে পেয়ারিং কোড দিয়ে সার্ভারে লগইন করুন।', 'err');
+    if (!state.serverPairingId) {
+      log('কোডিং/ওয়েবসাইট মোডে আগে সেটিংসে ৬ অঙ্কের পেয়ারিং কোড দিয়ে সার্ভারে লগইন করুন।', 'err');
       var settings = $('settings'); if (settings) settings.open = true;
       return;
     }
@@ -6430,7 +6458,7 @@ if (typeof globalThis !== 'undefined') {
     var liveText = log('', 'done');
     var currentTick = null;
     var res = await Nexus.streamChat(fetch, {
-      token: state.serverToken, messages: state.codingMessages,
+      pairingId: state.serverPairingId, messages: state.codingMessages,
       mode: 'coding', sessionId: state.codingSessionId,
       signal: controller.signal,
       onEvent: function (ev) {
@@ -6458,7 +6486,7 @@ if (typeof globalThis !== 'undefined') {
         } else if (ev.type === 'ask_question' && ev.questionId) {
           questionCard(ev).then(function (ans) {
             if (!ans || ans === false) ans = { answers: {}, skipped: true };
-            return Nexus.answerQuestion(fetch, state.serverToken,
+            return Nexus.answerQuestion(fetch, state.serverPairingId,
               ev.questionId, ans.answers, ans.skipped);
           }).catch(function () {});
         } else if (ev.type === 'error' && ev.error) {
@@ -6499,11 +6527,12 @@ if (typeof globalThis !== 'undefined') {
   }
   function updatePairStatus() {
     var el = $('pair-status');
-    if (el) el.textContent = state.serverToken
-      ? '✓ সার্ভারে লগইন করা আছে — ফ্রি লেন আগে চলবে, ব্যর্থ হলে নিজের চাবি।'
-      : 'লগইন করা নেই — ফ্রি লেনের জন্য পেয়ারিং কোড বসান।';
+    var masked = Nexus && state.serverPairingId ? Nexus.maskPairingId(state.serverPairingId) : '';
+    if (el) el.textContent = state.serverPairingId
+      ? '✓ সার্ভারে লগইন করা আছে (x-nexus-pairing: ' + masked + ') — ফ্রি লেন আগে চলবে।'
+      : 'লগইন করা নেই — ফ্রি লেনের জন্য ৬ অঙ্কের পেয়ারিং কোড বসান।';
     var un = $('unpair-btn');
-    if (un) un.hidden = !state.serverToken;
+    if (un) un.hidden = !state.serverPairingId;
   }
   function applyTheme(theme) {
     state.theme = theme;
@@ -6531,8 +6560,570 @@ if (typeof globalThis !== 'undefined') {
     updateCodingSessionLabel();
     var live = $('browser-live');
     if (live) live.hidden = state.modeTab !== 'browser';
+    var cw = $('coding-workspace');
+    if (cw) {
+      cw.hidden = state.modeTab === 'browser';
+      if (!cw.hidden) ensureCodingWorkspaceMounted();
+    }
     storageSet({ baModeTab: state.modeTab }).catch(function () {});
   }
+
+  /* ---------- Direct GitHub + Editor + File Tree + Diff + Undo ---------- */
+  var GH = globalThis.BrowserAgentGitHub || null;
+  var Ed = globalThis.BrowserAgentEditor || null;
+  var cwState = {
+    mounted: false,
+    editor: null,
+    checkpoints: Ed ? Ed.createCheckpointStore(15) : null,
+    tokenMasked: '',
+    clientId: '',
+    connected: false,
+    repo: '',
+    branch: 'main',
+    files: [],
+    activePath: '',
+    activeSha: '',
+    originalContent: '',
+    pendingDiff: null,
+    pollTimer: null
+  };
+  function sendBg(msg) {
+    return new Promise(function (resolve) {
+      try {
+        var r = api.runtime.sendMessage(msg);
+        if (r && typeof r.then === 'function') {
+          r.then(function (resp) { resolve(resp || { ok: false, error: 'empty' }); },
+            function () { resolve({ ok: false, error: 'runtime' }); });
+        } else {
+          api.runtime.sendMessage(msg, function (resp) {
+            resolve(resp || { ok: false, error: 'empty' });
+          });
+        }
+      } catch (e) { resolve({ ok: false, error: 'runtime' }); }
+    });
+  }
+  function updateGhStatus(text) {
+    var el = $('gh-status');
+    if (el) el.textContent = text;
+    var loginBox = $('gh-login-box');
+    var repoBox = $('gh-repo-box');
+    var logoutBtn = $('gh-logout-btn');
+    if (loginBox) loginBox.hidden = cwState.connected;
+    if (repoBox) repoBox.hidden = !cwState.connected;
+    if (logoutBtn) logoutBtn.hidden = !cwState.connected;
+  }
+  function updateUndoRedoButtons() {
+    var u = $('editor-undo-btn');
+    var r = $('editor-redo-btn');
+    if (u) u.disabled = !(cwState.editor && cwState.editor.canUndo());
+    if (r) r.disabled = !(cwState.editor && cwState.editor.canRedo());
+  }
+  function renderCheckpoints() {
+    var listEl = $('checkpoint-list');
+    var undoBtn = $('checkpoint-undo-btn');
+    if (!listEl || !cwState.checkpoints) return;
+    var items = cwState.checkpoints.list();
+    if (undoBtn) undoBtn.disabled = !items.length;
+    listEl.textContent = '';
+    items.slice(0, 8).forEach(function (cp) {
+      var li = document.createElement('li');
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      var dt = new Date(cp.at).toLocaleTimeString('bn-BD');
+      btn.textContent = '↩ ' + cp.label + ' — ' + cp.filePath + ' (' + dt + ')';
+      btn.addEventListener('click', function () {
+        var restored = cwState.checkpoints.restore(cp.id);
+        if (!restored) return;
+        cwState.activePath = restored.filePath;
+        var fl = $('editor-file-label'); if (fl) fl.textContent = restored.filePath;
+        if (cwState.editor) {
+          cwState.editor.setLanguage(Ed.detectLang(restored.filePath));
+          cwState.editor.setValue(restored.content, true);
+        }
+        updateUndoRedoButtons();
+        renderCheckpoints();
+        log('চেকপয়েন্ট ফিরিয়ে আনা হয়েছে: ' + restored.filePath, 'done');
+      });
+      li.appendChild(btn);
+      listEl.appendChild(li);
+    });
+  }
+  function saveCheckpoint(label) {
+    if (!cwState.checkpoints || !cwState.editor) return;
+    var path = cwState.activePath || 'scratch.txt';
+    cwState.checkpoints.push({
+      label: label || 'সংরক্ষিত অবস্থা',
+      filePath: path,
+      content: cwState.editor.getValue()
+    });
+    renderCheckpoints();
+  }
+  function renderFileTree(filterText) {
+    var ul = $('file-tree');
+    var empty = $('file-tree-empty');
+    if (!ul || !Ed) return;
+    var q = String(filterText || '').trim().toLowerCase();
+    var filtered = q
+      ? cwState.files.filter(function (f) { return f.path.toLowerCase().indexOf(q) !== -1; })
+      : cwState.files;
+    ul.textContent = '';
+    if (!filtered.length) {
+      if (empty) empty.hidden = false;
+      return;
+    }
+    if (empty) empty.hidden = true;
+    var tree = Ed.buildFileTree(filtered);
+    function drawNodes(nodes, parentEl) {
+      nodes.forEach(function (node) {
+        var li = document.createElement('li');
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ft-item' + (node.type === 'dir' ? ' ft-dir' : '') +
+          (node.path === cwState.activePath ? ' active' : '');
+        btn.textContent = (node.type === 'dir' ? '▸ ' : '• ') + node.name;
+        if (node.type === 'dir') {
+          var sub = document.createElement('ul');
+          sub.className = 'ft-children';
+          sub.hidden = !q;
+          btn.addEventListener('click', function () {
+            sub.hidden = !sub.hidden;
+            btn.textContent = (sub.hidden ? '▸ ' : '▾ ') + node.name;
+          });
+          li.appendChild(btn);
+          drawNodes(node.children, sub);
+          li.appendChild(sub);
+        } else {
+          btn.addEventListener('click', function () { openRepoFile(node.path); });
+          li.appendChild(btn);
+        }
+        parentEl.appendChild(li);
+      });
+    }
+    drawNodes(tree, ul);
+  }
+  function showDiffApproval(opts) {
+    var card = $('diff-approval-card');
+    var title = $('diff-approval-title');
+    var stats = $('diff-approval-stats');
+    var body = $('diff-approval-body');
+    var msgIn = $('gh-commit-msg');
+    if (!card || !body || !Ed) return;
+    var diff = Ed.computeLineDiff(opts.before, opts.after, 200);
+    if (!diff.lines.length) {
+      log('কোনো পরিবর্তন পাওয়া যায়নি।', 'step');
+      return;
+    }
+    cwState.pendingDiff = opts;
+    if (title) title.textContent = 'অনুমোদন: ' + (opts.path || 'ফাইল');
+    if (stats) stats.textContent = '+' + diff.added + ' / -' + diff.deleted + (diff.truncated ? ' (সংক্ষিপ্ত)' : '');
+    if (msgIn && !msgIn.value.trim()) msgIn.value = opts.defaultMsg || ('Update ' + (opts.path || 'file'));
+    body.textContent = '';
+    diff.lines.forEach(function (l) {
+      var sp = document.createElement('span');
+      sp.className = l.kind === 'add' ? 'diff-add' : (l.kind === 'del' ? 'diff-del' : '');
+      sp.textContent = l.text + '\n';
+      body.appendChild(sp);
+    });
+    card.hidden = false;
+    card.scrollIntoView({ block: 'nearest' });
+  }
+  async function loadGithubRepos() {
+    var res = await sendBg({ type: 'github-api', method: 'GET', path: '/user/repos?per_page=50&sort=updated' });
+    if (!res.ok || !Array.isArray(res.data)) {
+      if (res.status === 401) {
+        cwState.connected = false;
+        updateGhStatus('টোকেন মেয়াদ শেষ — আবার লগইন করুন');
+      }
+      return;
+    }
+    var sel = $('gh-repo');
+    if (!sel) return;
+    sel.textContent = '';
+    var def = document.createElement('option');
+    def.value = ''; def.textContent = 'রেপো বেছে নিন…';
+    sel.appendChild(def);
+    res.data.forEach(function (repo) {
+      if (!repo || !repo.full_name) return;
+      var opt = document.createElement('option');
+      opt.value = repo.full_name;
+      opt.textContent = repo.full_name + (repo.private ? ' (private)' : '');
+      opt.dataset.defaultBranch = repo.default_branch || 'main';
+      sel.appendChild(opt);
+    });
+    if (cwState.repo) sel.value = cwState.repo;
+  }
+  async function loadRepoBranchesAndTree(repo, branchHint) {
+    if (!GH || !GH.isValidRepoFullName(repo)) return;
+    cwState.repo = repo;
+    var bRes = await sendBg({ type: 'github-api', method: 'GET', path: '/repos/' + repo + '/branches?per_page=50' });
+    var bSel = $('gh-branch');
+    var chosen = branchHint || 'main';
+    if (bSel && bRes.ok && Array.isArray(bRes.data)) {
+      bSel.textContent = '';
+      bRes.data.forEach(function (b) {
+        if (!b || !b.name) return;
+        var opt = document.createElement('option');
+        opt.value = b.name; opt.textContent = b.name;
+        bSel.appendChild(opt);
+      });
+      if (!bRes.data.some(function (b) { return b.name === chosen; }) && bRes.data[0]) {
+        chosen = bRes.data[0].name;
+      }
+      bSel.value = chosen;
+    }
+    cwState.branch = chosen;
+    var tRes = await sendBg({
+      type: 'github-api', method: 'GET',
+      path: '/repos/' + repo + '/git/trees/' + encodeURIComponent(chosen) + '?recursive=1'
+    });
+    if (tRes.ok && tRes.data && Array.isArray(tRes.data.tree)) {
+      cwState.files = GH.filterTreeFiles(tRes.data.tree, GH.MAX_TREE_FILES);
+      renderFileTree(($('file-tree-filter') || {}).value || '');
+    } else {
+      cwState.files = [];
+      renderFileTree('');
+      log('ফাইল তালিকা আনা যায়নি।', 'err');
+    }
+  }
+  async function openRepoFile(filePath) {
+    if (!GH || !cwState.repo) return;
+    var enc = GH.encodeRepoPath(filePath);
+    if (!enc) return;
+    var res = await sendBg({
+      type: 'github-api', method: 'GET',
+      path: '/repos/' + cwState.repo + '/contents/' + enc + '?ref=' + encodeURIComponent(cwState.branch)
+    });
+    if (!res.ok || !res.data || typeof res.data.content !== 'string') {
+      log('ফাইল পড়া যায়নি: ' + filePath, 'err');
+      return;
+    }
+    var decoded = GH.decodeBase64Utf8(res.data.content);
+    cwState.activePath = filePath;
+    cwState.activeSha = res.data.sha || '';
+    cwState.originalContent = decoded;
+    var fl = $('editor-file-label'); if (fl) fl.textContent = filePath;
+    if (cwState.editor) {
+      cwState.editor.setLanguage(Ed.detectLang(filePath));
+      cwState.editor.setValue(decoded, false);
+    }
+    updateUndoRedoButtons();
+    renderFileTree(($('file-tree-filter') || {}).value || '');
+  }
+  async function runActionsAutoFixLoop() {
+    if (!GH || !cwState.repo) { log('আগে একটি GitHub রেপো বেছে নিন।', 'err'); return; }
+    var ciEl = $('gh-ci-status');
+    var setCi = function (msg) { if (ciEl) { ciEl.hidden = false; ciEl.textContent = msg; } };
+    setCi('Actions রান দেখা হচ্ছে…');
+    for (var attempt = 1; attempt <= GH.MAX_AUTO_FIX_ATTEMPTS; attempt++) {
+      if (state.stopRequested) { setCi('থামানো হয়েছে।'); return; }
+      var runs = await sendBg({
+        type: 'github-api', method: 'GET',
+        path: '/repos/' + cwState.repo + '/actions/runs?branch=' + encodeURIComponent(cwState.branch) + '&per_page=5'
+      });
+      if (!runs.ok || !runs.data || !Array.isArray(runs.data.workflow_runs) || !runs.data.workflow_runs.length) {
+        setCi('এই ব্রাঞ্চে কোনো Actions রান পাওয়া যায়নি।');
+        return;
+      }
+      var latest = runs.data.workflow_runs[0];
+      if (latest.conclusion === 'success') {
+        setCi('✓ CI পাস করেছে (green): ' + (latest.name || 'workflow'));
+        log('✓ GitHub Actions পাস করেছে।', 'done');
+        return;
+      }
+      if (latest.conclusion !== 'failure') {
+        setCi('Actions চলছে/অবস্থা: ' + (latest.status || latest.conclusion || 'unknown'));
+        return;
+      }
+      var jobs = await sendBg({
+        type: 'github-api', method: 'GET',
+        path: '/repos/' + cwState.repo + '/actions/runs/' + latest.id + '/jobs'
+      });
+      var failedJob = jobs.ok && jobs.data && Array.isArray(jobs.data.jobs)
+        ? jobs.data.jobs.find(function (j) { return j.conclusion === 'failure'; })
+        : null;
+      if (!failedJob) {
+        setCi('ব্যর্থ job পাওয়া যায়নি।');
+        return;
+      }
+      var logRes = await sendBg({
+        type: 'github-api', method: 'GET',
+        path: '/repos/' + cwState.repo + '/actions/jobs/' + failedJob.id + '/logs'
+      });
+      var summary = logRes.ok && logRes.text ? logRes.text : 'ব্যর্থ লগ পড়া যায়নি।';
+      setCi('CI ব্যর্থ (চেষ্টা ' + attempt + '/' + GH.MAX_AUTO_FIX_ATTEMPTS + '): ' + failedJob.name);
+      log('Actions ব্যর্থ লগ (গোপন তথ্য বাদ দিয়ে):\n' + summary.slice(0, 1200), 'err');
+      if (!state.serverPairingId) {
+        log('স্বয়ংক্রিয় সমাধানের জন্য সেটিংসে পেয়ারিং কোড দিয়ে সার্ভারে লগইন করুন।', 'step');
+        return;
+      }
+      await runCoding(
+        'GitHub Actions CI ব্যর্থ হয়েছে (' + cwState.repo + '@' + cwState.branch + ', job: ' + failedJob.name + '). নিচের লগ পড়ে সমস্যার সমাধান এবং diff দাও:\n' + summary,
+        'coding'
+      );
+      return; /* Always pause for user Diff Approval before committing fixes. */
+    }
+  }
+  function stopDevicePolling() {
+    if (cwState.pollTimer) { clearInterval(cwState.pollTimer); cwState.pollTimer = null; }
+  }
+  function ensureCodingWorkspaceMounted() {
+    if (cwState.mounted) return;
+    cwState.mounted = true;
+    var host = $('cm-editor-host');
+    if (host && Ed) {
+      cwState.editor = Ed.mountCodeEditor(host, {
+        lang: 'js',
+        value: '// রেপো থেকে ফাইল খুলুন অথবা এখানে কোড লিখুন…\n',
+        onChange: updateUndoRedoButtons
+      });
+      updateUndoRedoButtons();
+    }
+    var patToggle = $('gh-pat-toggle');
+    if (patToggle) patToggle.addEventListener('click', function () {
+      var box = $('gh-pat-box'); if (box) box.hidden = !box.hidden;
+    });
+    var patSave = $('gh-pat-save');
+    if (patSave) patSave.addEventListener('click', async function () {
+      var input = $('gh-pat-input');
+      var tok = input ? input.value.trim() : '';
+      if (!tok || tok.length < 12) { log('সঠিক GitHub token বসান।', 'err'); return; }
+      await storageSet({ baGithubToken: tok }).catch(function () {});
+      if (input) input.value = '';
+      var me = await sendBg({ type: 'github-api', method: 'GET', path: '/user' });
+      if (!me.ok || !me.data || !me.data.login) {
+        await storageSet({ baGithubToken: '' }).catch(function () {});
+        log('GitHub টোকেন যাচাই করা যায়নি।', 'err');
+        return;
+      }
+      cwState.connected = true;
+      cwState.tokenMasked = GH ? GH.maskToken(tok) : '••••';
+      updateGhStatus('✓ ' + me.data.login + ' (' + cwState.tokenMasked + ')');
+      log('✓ GitHub যুক্ত হয়েছে: ' + me.data.login, 'done');
+      loadGithubRepos();
+    });
+    var devBtn = $('gh-device-btn');
+    if (devBtn) devBtn.addEventListener('click', async function () {
+      if (!GH) return;
+      stopDevicePolling();
+      var cidIn = $('gh-client-id');
+      var cid = cidIn ? cidIn.value.trim() : '';
+      if (!GH.isValidClientId(cid)) {
+        log('সঠিক GitHub OAuth Client ID বসান (secret নয়)।', 'err');
+        return;
+      }
+      cwState.clientId = cid;
+      storageSet({ baGithubClientId: cid }).catch(function () {});
+      var start = await sendBg({ type: 'github-device-start', clientId: cid });
+      if (!start.ok) {
+        log('GitHub Device Flow শুরু হয়নি (' + (start.error || 'ত্রুটি') + ')।', 'err');
+        return;
+      }
+      var banner = $('gh-device-banner');
+      var codeEl = $('gh-user-code');
+      var msgEl = $('gh-device-msg');
+      if (banner) banner.hidden = false;
+      if (codeEl) codeEl.textContent = start.userCode;
+      if (msgEl) msgEl.textContent = 'অনুমোদনের অপেক্ষায়…';
+      var expiresAt = Date.now() + start.expiresIn * 1000;
+      cwState.pollTimer = setInterval(async function () {
+        if (Date.now() > expiresAt) {
+          stopDevicePolling();
+          if (msgEl) msgEl.textContent = 'কোডের মেয়াদ শেষ — আবার চেষ্টা করুন।';
+          return;
+        }
+        var poll = await sendBg({ type: 'github-device-poll', clientId: cid, deviceCode: start.deviceCode });
+        if (poll.status === 'pending' || poll.status === 'slow_down') return;
+        stopDevicePolling();
+        if (poll.status === 'ok' && poll.token) {
+          await storageSet({ baGithubToken: poll.token }).catch(function () {});
+          var me = await sendBg({ type: 'github-api', method: 'GET', path: '/user' });
+          cwState.connected = true;
+          cwState.tokenMasked = poll.masked || GH.maskToken(poll.token);
+          if (banner) banner.hidden = true;
+          updateGhStatus('✓ ' + ((me.data && me.data.login) || 'GitHub') + ' (' + cwState.tokenMasked + ')');
+          log('✓ GitHub Device Flow লগইন সফল হয়েছে।', 'done');
+          loadGithubRepos();
+        } else {
+          if (msgEl) msgEl.textContent = 'লগইন বাতিল/ব্যর্থ (' + (poll.error || poll.status) + ')।';
+        }
+      }, start.interval * 1000);
+    });
+    var copyBtn = $('gh-copy-code');
+    if (copyBtn) copyBtn.addEventListener('click', function () {
+      var codeEl = $('gh-user-code');
+      if (codeEl && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(codeEl.textContent).catch(function () {});
+        log('Device কোড কপি হয়েছে।', 'step');
+      }
+    });
+    var logoutBtn = $('gh-logout-btn');
+    if (logoutBtn) logoutBtn.addEventListener('click', async function () {
+      stopDevicePolling();
+      cwState.connected = false;
+      cwState.tokenMasked = '';
+      cwState.repo = '';
+      cwState.files = [];
+      await storageSet({ baGithubToken: '' }).catch(function () {});
+      renderFileTree('');
+      updateGhStatus('সংযুক্ত নেই');
+      log('GitHub থেকে লগআউট করা হয়েছে।', 'step');
+    });
+    var refreshBtn = $('gh-refresh-repos');
+    if (refreshBtn) refreshBtn.addEventListener('click', loadGithubRepos);
+    var repoSel = $('gh-repo');
+    if (repoSel) repoSel.addEventListener('change', function () {
+      var opt = repoSel.options[repoSel.selectedIndex];
+      var hintBranch = opt && opt.dataset ? opt.dataset.defaultBranch : 'main';
+      if (repoSel.value) loadRepoBranchesAndTree(repoSel.value, hintBranch);
+    });
+    var branchSel = $('gh-branch');
+    if (branchSel) branchSel.addEventListener('change', function () {
+      if (cwState.repo && branchSel.value) loadRepoBranchesAndTree(cwState.repo, branchSel.value);
+    });
+    var newBranchBtn = $('gh-create-branch');
+    if (newBranchBtn) newBranchBtn.addEventListener('click', async function () {
+      if (!GH || !cwState.repo) return;
+      var nameIn = $('gh-new-branch');
+      var bName = nameIn ? nameIn.value.trim() : '';
+      if (!GH.isValidBranchName(bName)) { log('সঠিক ব্রাঞ্চের নাম দিন।', 'err'); return; }
+      var refRes = await sendBg({
+        type: 'github-api', method: 'GET',
+        path: '/repos/' + cwState.repo + '/git/ref/heads/' + encodeURIComponent(cwState.branch)
+      });
+      var sha = refRes.ok && refRes.data && refRes.data.object && refRes.data.object.sha;
+      if (!sha) { log('মূল ব্রাঞ্চের SHA পাওয়া যায়নি।', 'err'); return; }
+      var mk = await sendBg({
+        type: 'github-api', method: 'POST',
+        path: '/repos/' + cwState.repo + '/git/refs',
+        body: { ref: 'refs/heads/' + bName, sha: sha }
+      });
+      if (!mk.ok) { log('ব্রাঞ্চ তৈরি হয়নি (' + (mk.error || 'ত্রুটি') + ')।', 'err'); return; }
+      if (nameIn) nameIn.value = '';
+      log('✓ নতুন ব্রাঞ্চ তৈরি হয়েছে: ' + bName, 'done');
+      loadRepoBranchesAndTree(cwState.repo, bName);
+    });
+    var prBtn = $('gh-pr-btn');
+    if (prBtn) prBtn.addEventListener('click', async function () {
+      if (!GH || !cwState.repo) return;
+      var built = GH.buildPrPayload({
+        head: cwState.branch,
+        base: 'main',
+        title: 'Browser Agent: ' + cwState.branch,
+        body: 'Created from Browser Agent extension after diff approval.'
+      });
+      if (!built.ok) {
+        log(built.error === 'same-branch'
+          ? 'PR বানাতে আগে একটি আলাদা নতুন ব্রাঞ্চ তৈরি করুন।'
+          : 'PR তৈরি করা যায়নি (' + built.error + ')।', 'err');
+        return;
+      }
+      var res = await sendBg({
+        type: 'github-api', method: 'POST',
+        path: '/repos/' + cwState.repo + '/pulls',
+        body: built.payload
+      });
+      if (res.ok && res.data && res.data.html_url) {
+        log('✓ PR তৈরি হয়েছে: ' + Logic.redactUrl(res.data.html_url), 'done');
+      } else {
+        log('PR তৈরি হয়নি (' + (res.error || 'ত্রুটি') + ')।', 'err');
+      }
+    });
+    var ciBtn = $('gh-ci-fix-btn');
+    if (ciBtn) ciBtn.addEventListener('click', runActionsAutoFixLoop);
+    var filterIn = $('file-tree-filter');
+    if (filterIn) filterIn.addEventListener('input', function () { renderFileTree(filterIn.value); });
+    var undoBtn = $('editor-undo-btn');
+    if (undoBtn) undoBtn.addEventListener('click', function () { if (cwState.editor) { cwState.editor.undo(); updateUndoRedoButtons(); } });
+    var redoBtn = $('editor-redo-btn');
+    if (redoBtn) redoBtn.addEventListener('click', function () { if (cwState.editor) { cwState.editor.redo(); updateUndoRedoButtons(); } });
+    var cpBtn = $('editor-checkpoint-btn');
+    if (cpBtn) cpBtn.addEventListener('click', function () {
+      saveCheckpoint('ম্যানুয়াল চেকপয়েন্ট');
+      log('✓ চেকপয়েন্ট সেভ হয়েছে।', 'done');
+    });
+    var cpUndoBtn = $('checkpoint-undo-btn');
+    if (cpUndoBtn) cpUndoBtn.addEventListener('click', function () {
+      if (!cwState.checkpoints) return;
+      var snap = cwState.checkpoints.undo();
+      if (!snap) return;
+      cwState.activePath = snap.filePath;
+      var fl = $('editor-file-label'); if (fl) fl.textContent = snap.filePath;
+      if (cwState.editor) {
+        cwState.editor.setLanguage(Ed.detectLang(snap.filePath));
+        cwState.editor.setValue(snap.content, true);
+      }
+      renderCheckpoints();
+      updateUndoRedoButtons();
+      log('↩ আগের চেকপয়েন্টে ফিরে আসা হয়েছে: ' + snap.filePath, 'done');
+    });
+    var diffBtn = $('editor-diff-btn');
+    if (diffBtn) diffBtn.addEventListener('click', function () {
+      if (!cwState.editor) return;
+      showDiffApproval({
+        path: cwState.activePath || 'scratch.js',
+        before: cwState.originalContent,
+        after: cwState.editor.getValue(),
+        sha: cwState.activeSha,
+        defaultMsg: 'Update ' + (cwState.activePath || 'file')
+      });
+    });
+    var approveBtn = $('diff-approve-btn');
+    if (approveBtn) approveBtn.addEventListener('click', async function () {
+      var pending = cwState.pendingDiff;
+      var card = $('diff-approval-card');
+      if (!pending) return;
+      saveCheckpoint('কমিটের আগের অবস্থা');
+      if (cwState.connected && cwState.repo && GH && pending.path) {
+        var msgIn = $('gh-commit-msg');
+        var built = GH.buildCommitPayload({
+          path: pending.path,
+          branch: cwState.branch,
+          content: pending.after,
+          sha: pending.sha,
+          message: msgIn ? msgIn.value.trim() : ('Update ' + pending.path)
+        });
+        if (!built.ok) { log('কমিট করা যায়নি (' + built.error + ')।', 'err'); return; }
+        var res = await sendBg({
+          type: 'github-api', method: 'PUT',
+          path: '/repos/' + cwState.repo + '/contents/' + GH.encodeRepoPath(built.path),
+          body: built.payload
+        });
+        if (!res.ok) { log('GitHub কমিট ব্যর্থ (' + (res.error || 'ত্রুটি') + ')।', 'err'); return; }
+        cwState.activeSha = (res.data && res.data.content && res.data.content.sha) || cwState.activeSha;
+        cwState.originalContent = pending.after;
+        log('✓ GitHub-এ কমিট হয়েছে: ' + built.path + ' (' + cwState.branch + ')', 'done');
+      } else {
+        cwState.originalContent = pending.after;
+        log('✓ পরিবর্তন লোকালে প্রয়োগ হয়েছে (GitHub সংযুক্ত নেই)।', 'done');
+      }
+      cwState.pendingDiff = null;
+      if (card) card.hidden = true;
+    });
+    var rejectBtn = $('diff-reject-btn');
+    if (rejectBtn) rejectBtn.addEventListener('click', function () {
+      cwState.pendingDiff = null;
+      var card = $('diff-approval-card');
+      if (card) card.hidden = true;
+      log('পরিবর্তন বাতিল করা হয়েছে।', 'step');
+    });
+    storageGet(['baGithubClientId', 'baGithubToken']).then(async function (d) {
+      d = d || {};
+      if (typeof d.baGithubClientId === 'string') {
+        cwState.clientId = d.baGithubClientId;
+        var cidEl = $('gh-client-id'); if (cidEl) cidEl.value = d.baGithubClientId;
+      }
+      if (d.baGithubToken) {
+        var me = await sendBg({ type: 'github-api', method: 'GET', path: '/user' });
+        if (me.ok && me.data && me.data.login) {
+          cwState.connected = true;
+          cwState.tokenMasked = GH ? GH.maskToken(d.baGithubToken) : '••••';
+          updateGhStatus('✓ ' + me.data.login + ' (' + cwState.tokenMasked + ')');
+          loadGithubRepos();
+        }
+      }
+    }).catch(function () {});
+  }
+
   function initNexusUi() {
     document.querySelectorAll('[data-mode-tab]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -6555,19 +7146,21 @@ if (typeof globalThis !== 'undefined') {
       if (!res.ok) {
         log(res.error === 'wrong-code'
           ? 'পেয়ারিং কোড মেলেনি — ঠিক কোডটা আবার বসান।'
-          : 'লগইন হয়নি (' + res.error + ') — নেট/সার্ভার দেখে আবার চেষ্টা করুন।', 'err');
+          : (res.error === 'missing-pairing-id'
+            ? 'সার্ভার pairingId ফেরত দেয়নি — সার্ভার আপডেট আছে কিনা দেখুন।'
+            : 'লগইন হয়নি (' + res.error + ') — নেট/সার্ভার দেখে আবার চেষ্টা করুন।'), 'err');
         return;
       }
-      state.serverToken = res.token;
+      state.serverPairingId = res.pairingId;
       if (input) input.value = '';
-      await storageSet({ baServerToken: res.token }).catch(function () {});
+      await storageSet({ baServerPairingId: res.pairingId, baServerToken: '' }).catch(function () {});
       updatePairStatus();
-      log('✓ সার্ভারে লগইন হয়েছে — এখন ফ্রি লেন আগে চলবে।', 'done');
+      log('✓ সার্ভারে লগইন হয়েছে (x-nexus-pairing সক্রিয়) — এখন ফ্রি লেন আগে চলবে।', 'done');
     });
     var unpairBtn = $('unpair-btn');
     if (unpairBtn) unpairBtn.addEventListener('click', async function () {
-      state.serverToken = '';
-      await storageSet({ baServerToken: '' }).catch(function () {});
+      state.serverPairingId = '';
+      await storageSet({ baServerPairingId: '', baServerToken: '' }).catch(function () {});
       updatePairStatus();
       log('সার্ভার থেকে লগআউট করা হয়েছে।', 'step');
     });
@@ -6586,10 +7179,15 @@ if (typeof globalThis !== 'undefined') {
       updateCodingSessionLabel();
       log('নতুন কোডিং সেশন শুরু হলো।', 'step');
     });
-    storageGet(['baServerToken', 'baCodingSessionId', 'baCodingMessages',
+    storageGet(['baServerPairingId', 'baServerToken', 'baCodingSessionId', 'baCodingMessages',
       'baTheme', 'baModeTab', 'baGuideDone']).then(function (data) {
       data = data || {};
-      if (typeof data.baServerToken === 'string') state.serverToken = data.baServerToken;
+      if (typeof data.baServerPairingId === 'string' && data.baServerPairingId) {
+        state.serverPairingId = data.baServerPairingId;
+      } else if (data.baServerToken) {
+        /* Legacy raw bearer tokens are not reused with x-nexus-pairing; clear prompt. */
+        storageSet({ baServerToken: '' }).catch(function () {});
+      }
       if (typeof data.baCodingSessionId === 'string') state.codingSessionId = data.baCodingSessionId;
       if (Array.isArray(data.baCodingMessages)) {
         state.codingMessages = data.baCodingMessages.filter(function (m) {
@@ -6817,8 +7415,8 @@ if (typeof globalThis !== 'undefined') {
     }
     hideCursor();
     if (state.abort) state.abort.abort();
-    if (Nexus && state.serverToken && state.codingSessionId) {
-      Nexus.cancelTurn(fetch, state.serverToken, state.codingSessionId)
+    if (Nexus && state.serverPairingId && state.codingSessionId) {
+      Nexus.cancelTurn(fetch, state.serverPairingId, state.codingSessionId)
         .catch(function () {});
     }
     if (state.cardResolve) {
