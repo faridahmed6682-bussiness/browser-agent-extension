@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chromeManifest, firefoxManifest, makeIconPng } from '../build.mjs';
+import { readFileSync } from 'node:fs';
+import { chromeManifest, firefoxManifest, ICON_SIZES } from '../build.mjs';
 
 test('chrome manifest: MV3 service worker + side panel', () => {
   const m = chromeManifest('1.0.0');
@@ -29,7 +30,16 @@ test('firefox manifest: event page, sidebar, gecko + android, data collection', 
   assert.ok(!m.permissions.includes('sidePanel'));
 });
 
-test('icon png has PNG signature', () => {
-  const png = makeIconPng(48);
-  assert.deepEqual([...png.slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+test('manifest icons are the real assets/icon-*.png files', () => {
+  assert.deepEqual(ICON_SIZES, [16, 32, 48, 128]);
+  for (const m of [chromeManifest('1.0.0'), firefoxManifest('1.0.0')]) {
+    for (const size of ICON_SIZES) {
+      assert.equal(m.icons[size], `icons/icon-${size}.png`);
+      const png = readFileSync(new URL(`../assets/icon-${size}.png`, import.meta.url));
+      assert.deepEqual([...png.slice(0, 4)], [0x89, 0x50, 0x4e, 0x47], `icon-${size}`);
+      assert.equal(png.readUInt32BE(16), size, `icon-${size} width`);
+      assert.equal(png.readUInt32BE(20), size, `icon-${size} height`);
+    }
+    assert.equal(m.action.default_icon, 'icons/icon-48.png');
+  }
 });
