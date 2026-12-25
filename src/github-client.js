@@ -104,10 +104,18 @@
     if (!data || typeof data !== 'object') return { ok: false, error: 'bad-response' };
     if (data.error) return { ok: false, error: String(data.error) };
     if (!data.device_code || !data.user_code) return { ok: false, error: 'missing-device-code' };
-    var verifyUri = String(data.verification_uri || DEVICE_VERIFY_URL);
-    if (!/^https:\/\/github\.com\//.test(verifyUri)) verifyUri = DEVICE_VERIFY_URL;
-    var verifyComplete = String(data.verification_uri_complete || '');
-    if (!/^https:\/\/github\.com\//.test(verifyComplete)) verifyComplete = verifyUri;
+    function safeDeviceUrl(raw, fallback) {
+      try {
+        var u = new URL(String(raw || ''));
+        if (u.protocol === 'https:' && u.hostname === 'github.com' &&
+            !u.username && !u.password && u.pathname.indexOf('/login/device') === 0) {
+          return u.toString();
+        }
+      } catch (e) {}
+      return fallback;
+    }
+    var verifyUri = safeDeviceUrl(data.verification_uri, DEVICE_VERIFY_URL);
+    var verifyComplete = safeDeviceUrl(data.verification_uri_complete, verifyUri);
     return {
       ok: true,
       deviceCode: String(data.device_code),

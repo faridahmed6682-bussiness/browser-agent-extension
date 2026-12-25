@@ -309,6 +309,7 @@ if (typeof globalThis !== 'undefined') {
   function ghDeviceFinish(status, error, masked) {
     ghDevice = {
       status: status, error: error || '', masked: masked || '',
+      deviceCode: '',
       userCode: ghDevice ? ghDevice.userCode : '',
       verificationUri: ghDevice ? ghDevice.verificationUri : 'https://github.com/login/device',
       verificationUriComplete: ghDevice ? (ghDevice.verificationUriComplete || '') : '',
@@ -319,6 +320,16 @@ if (typeof globalThis !== 'undefined') {
     ghDeviceSchedule();
     return ghDevicePersist().then(function () { return ghDevicePublic(); });
   }
+  var GH_FATAL_DEVICE_ERRORS = {
+    incorrect_client_credentials: 1,
+    incorrect_client: 1,
+    device_flow_disabled: 1,
+    incorrect_device_code: 1,
+    unsupported_grant_type: 1,
+    bad_verification_code: 1,
+    invalid_scope: 1
+  };
+  var GH_MAX_NETWORK_FAILURES = 12;
   function ghDevicePoll() {
     if (ghDevicePolling) return Promise.resolve(ghDevicePublic());
     ghDevicePolling = true;
@@ -329,7 +340,7 @@ if (typeof globalThis !== 'undefined') {
       }
       if (Date.now() > ghDevice.expiresAt) return ghDeviceFinish('expired', 'expired_token');
       if (Date.now() < (ghDevice.nextPollAt || 0)) {
-        ghDeviceSchedule();
+        if (!ghDeviceTimer) ghDeviceSchedule();
         return ghDevicePublic();
       }
       var GH = globalThis.BrowserAgentGitHub;
@@ -392,19 +403,26 @@ if (typeof globalThis !== 'undefined') {
             return ghDeviceFinish('error', 'storage');
           });
         }
-        if (parsed.status === 'error' && (parsed.error !== 'incorrect_client' && parsed.error !== 'device_flow_disabled' && parsed.error !== 'incorrect_device_code')) {
-          ghDevice.networkFailures = (ghDevice.networkFailures || 0) + 1;
-          ghDevice.nextPollAt = Math.min(ghDevice.expiresAt, Date.now() + Math.max(ghDevice.intervalMs,
-            Math.min(30000, ghDevice.intervalMs * ghDevice.networkFailures)));
-          return ghDevicePersist().then(function () { ghDeviceSchedule(); return ghDevicePublic(); });
-        }
         if (parsed.status === 'expired') return ghDeviceFinish('expired', parsed.error);
         if (parsed.status === 'denied') return ghDeviceFinish('denied', parsed.error);
+        if (parsed.status === 'error' && !GH_FATAL_DEVICE_ERRORS[parsed.error]) {
+          ghDevice.networkFailures = (ghDevice.networkFailures || 0) + 1;
+          if (ghDevice.networkFailures >= GH_MAX_NETWORK_FAILURES || Date.now() > ghDevice.expiresAt) {
+            return ghDeviceFinish('error', parsed.error || 'network');
+          }
+          ghDevice.nextPollAt = Math.min(ghDevice.expiresAt, Date.now() + Math.max(ghDevice.intervalMs,
+            Math.min(30000, ghDevice.intervalMs * ghDevice.networkFailures)));
+          ghDevice.updatedAt = Date.now();
+          return ghDevicePersist().then(function () { ghDeviceSchedule(); return ghDevicePublic(); });
+        }
         return ghDeviceFinish('error', parsed.error || 'unknown');
       }).catch(function () {
         if (fetchTimer) clearTimeout(fetchTimer);
         if (generation !== ghDeviceGeneration || !ghDevice || ghDevice.status !== 'pending') return ghDevicePublic();
         ghDevice.networkFailures = (ghDevice.networkFailures || 0) + 1;
+        if (ghDevice.networkFailures >= GH_MAX_NETWORK_FAILURES || Date.now() > ghDevice.expiresAt) {
+          return ghDeviceFinish('error', Date.now() > ghDevice.expiresAt ? 'expired_token' : 'network');
+        }
         ghDevice.nextPollAt = Math.min(ghDevice.expiresAt, Date.now() + Math.max(ghDevice.intervalMs,
           Math.min(30000, ghDevice.intervalMs * ghDevice.networkFailures)));
         ghDevice.updatedAt = Date.now();
@@ -578,7 +596,10 @@ if (typeof globalThis !== 'undefined') {
               out.ok = true;
               sendResponse(out);
             });
-          }).catch(function () { if (startTimer) clearTimeout(startTimer); sendResponse({ ok: false, error: 'network' }); });
+          }).catch(function () {
+            if (startTimer) clearTimeout(startTimer);
+            sendResponse({ ok: false, error: startGeneration !== ghDeviceGeneration ? 'cancelled' : 'network' });
+          });
           return true;
         }
         if (msg.type === 'github-device-poll' || msg.type === 'github-device-status') {

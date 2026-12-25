@@ -7,8 +7,11 @@
 <link rel="stylesheet" href="panel.css">
 </head>
 <body>
-<div class="app-shell">
+<div class="app-shell" data-nav="home">
 <header class="app-header">
+  <button id="menu-toggle" type="button" class="icon-circle" aria-label="চ্যাট ও মেনু খুলুন" aria-expanded="false" aria-controls="chat-drawer">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 9h14M5 15h14"/></svg>
+  </button>
   <div class="brand">
     <div class="brand-mark" aria-hidden="true">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -21,6 +24,14 @@
       <h1>ব্রাউজার এজেন্ট</h1>
       <p id="status" role="status">প্রস্তুত</p>
     </div>
+  </div>
+  <div class="header-pill-group" role="group" aria-label="দ্রুত অ্যাকশন">
+    <button id="header-live-btn" type="button" class="icon-pill" aria-label="Live ভয়েস চালু বা বন্ধ করুন">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+    </button>
+    <button id="header-connectors-btn" type="button" class="icon-pill" aria-label="কানেক্টর খুলুন">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+    </button>
   </div>
   <div class="header-actions">
     <button id="theme-toggle" type="button" class="btn-ghost btn-compact" aria-label="ডার্ক বা লাইট মোড বদলান">🌙 ডার্ক</button>
@@ -66,22 +77,69 @@
       </div>
       <div id="plan-bar" class="plan-bar" hidden aria-live="polite"></div>
       <div id="checkpoint-card" class="checkpoint-card" hidden role="region" aria-label="আগের কাজের চেকপয়েন্ট"></div>
+      <section id="connectors-hub" class="connectors-hub" aria-label="কানেক্টর">
+        <div class="conn-head">
+          <h2>কানেক্টর</h2>
+          <p class="hint">প্রয়োজনীয় সংযোগগুলো এক জায়গায় — হোমপেজ পরিষ্কার রেখে এখান থেকে যুক্ত করুন।</p>
+        </div>
+        <div class="conn-grid">
+          <div class="conn-item">
+            <div class="conn-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.15-1.11-1.46-1.11-1.46-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.58 9.58 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></svg>
+            </div>
+            <div class="conn-info">
+              <strong>GitHub</strong>
+              <span>রেপো পড়া, ব্রাঞ্চ, PR ও Actions CI</span>
+            </div>
+            <span id="conn-gh-badge" class="conn-badge">সংযুক্ত নয়</span>
+          </div>
+          <button id="conn-open-pairing" type="button" class="conn-item conn-item-btn">
+            <div class="conn-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="M4.93 4.93l2.83 2.83"/><path d="M16.24 16.24l2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/></svg>
+            </div>
+            <div class="conn-info">
+              <strong>সার্ভার ফ্রি লেন</strong>
+              <span>৬ অঙ্কের পেয়ারিং কোড দিয়ে লগইন</span>
+            </div>
+            <span id="conn-pair-badge" class="conn-badge">লগইন নেই</span>
+          </button>
+          <button id="conn-open-lanes" type="button" class="conn-item conn-item-btn">
+            <div class="conn-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/></svg>
+            </div>
+            <div class="conn-info">
+              <strong>AI মডেল চাবি</strong>
+              <span>Gemini ও নিজের API লেন সেটআপ</span>
+            </div>
+            <span class="conn-badge">খুলুন</span>
+          </button>
+        </div>
+      </section>
       <section id="browser-live" class="browser-live" aria-label="লাইভ ব্রাউজার প্রিভিউ">
         <div class="live-head">
-          <span id="working-pulse" class="working-pulse" aria-hidden="true"></span>
-          <span id="working-text" role="status">প্রস্তুত</span>
+          <span class="preview-globe" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          </span>
+          <div class="live-meta">
+            <strong class="live-card-title">ব্রাউজার</strong>
+            <div class="live-sub">
+              <span id="working-pulse" class="working-pulse" aria-hidden="true"></span>
+              <span id="working-text" role="status">প্রস্তুত</span>
+            </div>
+          </div>
           <span class="live-spacer"></span>
           <button id="pause-btn" type="button" class="btn-ghost btn-compact" disabled aria-label="কাজে বিরতি দিন বা আবার শুরু করুন">⏸ বিরতি</button>
-          <button id="open-browser" type="button" class="btn-ghost btn-compact" aria-label="কাজের ব্রাউজার ট্যাব খুলুন, নিজে চালান">🌐 ব্রাউজার খুলুন</button>
         </div>
         <div class="preview-card">
           <img id="preview-img" class="preview-img" alt="কাজের পেজের লাইভ প্রিভিউ" hidden>
+          <div class="preview-placeholder" aria-hidden="true"></div>
           <div class="preview-meta">
             <img id="preview-favicon" class="preview-favicon" alt="" width="16" height="16" hidden>
             <span id="preview-title" class="preview-title">কোনো পেজ বেছে নেওয়া হয়নি</span>
           </div>
           <p id="preview-url" class="preview-url">—</p>
         </div>
+        <button id="open-browser" type="button" class="btn-secondary browser-open-full" aria-label="কাজের ব্রাউজার ট্যাব খুলুন, নিজে চালান">🌐 ব্রাউজার খুলুন</button>
         <ol id="step-timeline" class="step-timeline" aria-label="ধাপের তালিকা"></ol>
       </section>
       <section id="coding-workspace" class="coding-workspace" hidden aria-label="কোডিং ও GitHub ওয়ার্কস্পেস">
@@ -385,6 +443,23 @@
     </div>
   </details>
 </main>
+<nav class="bottom-nav" aria-label="মূল নেভিগেশন">
+  <button type="button" class="bottom-nav-btn is-active" data-nav-btn="home" aria-current="page" aria-label="চ্যাট হোম">
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4l4 4 4-4h4a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg>
+  </button>
+  <button type="button" class="bottom-nav-btn" data-nav-btn="code" aria-label="কোডিং এডিটর">
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M10 13l-2 2 2 2"/><path d="M14 13l2 2-2 2"/></svg>
+  </button>
+  <button type="button" class="bottom-nav-btn" data-nav-btn="connectors" aria-label="কানেক্টর">
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+  </button>
+  <button type="button" class="bottom-nav-btn" data-nav-btn="tasks" aria-label="এই চ্যাটের কাজ">
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 12l2 2 4-4"/></svg>
+  </button>
+  <button type="button" class="bottom-nav-btn" data-nav-btn="settings" aria-label="সেটিংস">
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+  </button>
+</nav>
 </div>
 
 <script src="logic.js"></script>

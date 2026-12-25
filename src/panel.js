@@ -3518,6 +3518,10 @@ if (typeof globalThis !== 'undefined') {
     if (startBtn && startBtn.classList) {
       startBtn.classList.toggle('running', mode === 'working');
     }
+    var appShell = document.querySelector('.app-shell');
+    if (appShell && appShell.classList) {
+      appShell.classList.toggle('is-running', mode === 'working' || mode === 'paused');
+    }
     refreshPauseBtn();
   }
   function updatePreview(tab, imgUrl) {
@@ -3738,8 +3742,10 @@ if (typeof globalThis !== 'undefined') {
     renderChatDrawer();
     var drawer = $('chat-drawer');
     var toggle = $('chat-drawer-toggle');
+    var menuBtn = $('menu-toggle');
     if (drawer) drawer.hidden = true;
     if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    if (menuBtn) menuBtn.setAttribute('aria-expanded', 'false');
     scheduleSaveChats();
   }
   function createNewChat() {
@@ -3760,8 +3766,10 @@ if (typeof globalThis !== 'undefined') {
     updateCodingSessionLabel();
     var drawer = $('chat-drawer');
     var toggle = $('chat-drawer-toggle');
+    var menuBtn = $('menu-toggle');
     if (drawer) drawer.hidden = true;
     if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    if (menuBtn) menuBtn.setAttribute('aria-expanded', 'false');
     scheduleSaveChats();
     var goalEl = $('goal');
     if (goalEl) goalEl.focus();
@@ -3795,13 +3803,17 @@ if (typeof globalThis !== 'undefined') {
         var open = drawer.hidden;
         drawer.hidden = !open;
         toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        var menuBtn = $('menu-toggle');
+        if (menuBtn) menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
         if (open) renderChatDrawer();
       });
     }
-    if (closeBtn && drawer && toggle) {
+    if (closeBtn && drawer) {
       closeBtn.addEventListener('click', function () {
         drawer.hidden = true;
-        toggle.setAttribute('aria-expanded', 'false');
+        if (toggle) toggle.setAttribute('aria-expanded', 'false');
+        var menuBtn = $('menu-toggle');
+        if (menuBtn) menuBtn.setAttribute('aria-expanded', 'false');
       });
     }
     if (newBtn) newBtn.addEventListener('click', createNewChat);
@@ -6826,6 +6838,121 @@ if (typeof globalThis !== 'undefined') {
       : 'লগইন করা নেই — ফ্রি লেনের জন্য ৬ অঙ্কের পেয়ারিং কোড বসান।';
     var un = $('unpair-btn');
     if (un) un.hidden = !state.serverPairingId;
+    updateConnectorBadges();
+  }
+  function updateConnectorBadges() {
+    var ghBadge = $('conn-gh-badge');
+    if (ghBadge) {
+      var ghOn = !!(cwState && cwState.connected);
+      ghBadge.textContent = ghOn ? 'সংযুক্ত' : 'সংযুক্ত নয়';
+      ghBadge.classList.toggle('is-on', ghOn);
+    }
+    var pairBadge = $('conn-pair-badge');
+    if (pairBadge) {
+      var pairOn = !!state.serverPairingId;
+      pairBadge.textContent = pairOn ? 'লগইন আছে' : 'লগইন নেই';
+      pairBadge.classList.toggle('is-on', pairOn);
+    }
+  }
+  function setNavView(view) {
+    var v = (view === 'code' || view === 'connectors' || view === 'tasks' || view === 'settings') ? view : 'home';
+    var shell = document.querySelector('.app-shell');
+    if (shell) shell.setAttribute('data-nav', v);
+    document.querySelectorAll('[data-nav-btn]').forEach(function (btn) {
+      var on = btn.getAttribute('data-nav-btn') === v;
+      btn.classList.toggle('is-active', on);
+      if (on) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+    var drawer = $('chat-drawer');
+    if (drawer && !drawer.hidden) {
+      drawer.hidden = true;
+      var t = $('chat-drawer-toggle');
+      var m = $('menu-toggle');
+      if (t) t.setAttribute('aria-expanded', 'false');
+      if (m) m.setAttribute('aria-expanded', 'false');
+    }
+    if (v === 'connectors' || v === 'code') {
+      var cw = $('coding-workspace');
+      if (cw) {
+        cw.hidden = false;
+        ensureCodingWorkspaceMounted();
+      }
+      if (v === 'code' && state.modeTab === 'browser') {
+        setModeTab('coding');
+      }
+      updateConnectorBadges();
+    } else if (v === 'home') {
+      var live = $('browser-live');
+      if (live) live.hidden = false;
+    } else if (v === 'settings') {
+      var details = $('settings');
+      if (details) details.open = true;
+    }
+  }
+  function initMinimalNavUi() {
+    document.querySelectorAll('[data-nav-btn]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        setNavView(btn.getAttribute('data-nav-btn') || 'home');
+      });
+    });
+    var menuBtn = $('menu-toggle');
+    var drawer = $('chat-drawer');
+    if (menuBtn && drawer) {
+      menuBtn.addEventListener('click', function () {
+        var open = drawer.hidden;
+        if (open) {
+          var shell = document.querySelector('.app-shell');
+          if (shell && shell.getAttribute('data-nav') !== 'home' && shell.getAttribute('data-nav') !== 'tasks') {
+            setNavView('home');
+          }
+          drawer.hidden = false;
+          renderChatDrawer();
+        } else {
+          drawer.hidden = true;
+        }
+        menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        var toggle = $('chat-drawer-toggle');
+        if (toggle) toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+    }
+    var headerLiveBtn = $('header-live-btn');
+    if (headerLiveBtn) {
+      headerLiveBtn.addEventListener('click', function () {
+        var realLive = $('liveBtn');
+        if (realLive) realLive.click();
+      });
+    }
+    var headerConnBtn = $('header-connectors-btn');
+    if (headerConnBtn) {
+      headerConnBtn.addEventListener('click', function () {
+        setNavView('connectors');
+      });
+    }
+    var connOpenPairing = $('conn-open-pairing');
+    if (connOpenPairing) {
+      connOpenPairing.addEventListener('click', function () {
+        setNavView('settings');
+        var target = $('pairing-group');
+        if (target) {
+          try { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+          catch (e) { target.scrollIntoView(); }
+        }
+      });
+    }
+    var connOpenLanes = $('conn-open-lanes');
+    if (connOpenLanes) {
+      connOpenLanes.addEventListener('click', function () {
+        setNavView('settings');
+        var target = $('lanes');
+        if (target) {
+          try { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+          catch (e) { target.scrollIntoView(); }
+        }
+      });
+    }
+    updateConnectorBadges();
+    setNavView('home');
   }
   function applyTheme(theme) {
     state.theme = theme;
@@ -6851,11 +6978,15 @@ if (typeof globalThis !== 'undefined') {
         ? 'কেমন ওয়েবসাইট চান বাংলায় লিখুন…'
         : 'কী করতে হবে বাংলায় লিখুন… (যেমন: এই পেজে দামটা খুঁজে বলো)');
     updateCodingSessionLabel();
+    var shell = document.querySelector('.app-shell');
+    var nav = shell ? shell.getAttribute('data-nav') : 'home';
     var live = $('browser-live');
     if (live) live.hidden = state.modeTab !== 'browser';
+    if (live && nav === 'home') live.hidden = false;
     var cw = $('coding-workspace');
     if (cw) {
       cw.hidden = state.modeTab === 'browser';
+      if (nav === 'connectors' || nav === 'code') cw.hidden = false;
       if (!cw.hidden) ensureCodingWorkspaceMounted();
     }
     storageSet({ baModeTab: state.modeTab }).catch(function () {});
@@ -6881,7 +7012,9 @@ if (typeof globalThis !== 'undefined') {
     pollTimer: null,
     pollGeneration: 0,
     pollInFlight: false,
-    pollDueAt: 0
+    pollDueAt: 0,
+    pollNow: null,
+    verifyingDeviceOk: false
   };
   function sendBg(msg) {
     /* Exactly ONE sendMessage call. The old code called it, and if the
@@ -6918,6 +7051,7 @@ if (typeof globalThis !== 'undefined') {
     if (loginBox) loginBox.hidden = cwState.connected;
     if (repoBox) repoBox.hidden = !cwState.connected;
     if (logoutBtn) logoutBtn.hidden = !cwState.connected;
+    updateConnectorBadges();
   }
   function updateUndoRedoButtons() {
     var u = $('editor-undo-btn');
@@ -7173,6 +7307,7 @@ if (typeof globalThis !== 'undefined') {
     cwState.pollGeneration += 1;
     cwState.pollInFlight = false;
     cwState.pollDueAt = 0;
+    cwState.pollNow = null;
     if (cwState.pollTimer) { clearTimeout(cwState.pollTimer); cwState.pollTimer = null; }
   }
   function deviceMessage(text, stateName) {
@@ -7357,14 +7492,26 @@ if (typeof globalThis !== 'undefined') {
       if (cancelBtn) cancelBtn.hidden = true;
       if (st.status === 'ok') {
         if (retryBtn) retryBtn.hidden = true;
+        if (cwState.connected || cwState.verifyingDeviceOk) return false;
+        cwState.verifyingDeviceOk = true;
         deviceMessage('অনুমোদন পাওয়া গেছে — GitHub যুক্ত হচ্ছে…', 'done');
         sendBg({ type: 'github-api', method: 'GET', path: '/user' }).then(function (me) {
+          cwState.verifyingDeviceOk = false;
+          if (!me || !me.ok || !me.data || !me.data.login) {
+            if (retryBtn) retryBtn.hidden = false;
+            deviceMessage('অনুমোদন পাওয়া গেছে, তবে GitHub অ্যাকাউন্ট যাচাই হয়নি — “নতুন কোড নিন” বা রিফ্রেশ চেষ্টা করুন।', 'error');
+            return;
+          }
           cwState.connected = true;
           cwState.tokenMasked = st.masked || '••••';
           if (banner) banner.hidden = true;
-          updateGhStatus('✓ ' + ((me.data && me.data.login) || 'GitHub') + ' (' + cwState.tokenMasked + ')');
+          updateGhStatus('✓ ' + me.data.login + ' (' + cwState.tokenMasked + ')');
           log('✓ GitHub Device Flow লগইন সফল হয়েছে।', 'done');
           loadGithubRepos();
+        }).catch(function () {
+          cwState.verifyingDeviceOk = false;
+          if (retryBtn) retryBtn.hidden = false;
+          deviceMessage('GitHub অ্যাকাউন্ট যাচাই হয়নি — ইন্টারনেট দেখে আবার চেষ্টা করুন।', 'error');
         });
       } else {
         if (retryBtn) retryBtn.hidden = false;
@@ -7413,6 +7560,7 @@ if (typeof globalThis !== 'undefined') {
         var banner = $('gh-device-banner'); if (banner) banner.hidden = false;
         var retryBtn = $('gh-device-retry'); if (retryBtn) retryBtn.hidden = false;
         var checkBtn = $('gh-device-check'); if (checkBtn) checkBtn.hidden = true;
+        var cancelBtn = $('gh-device-cancel'); if (cancelBtn) cancelBtn.hidden = true;
         deviceMessage('GitHub থেকে কোড আনা যায়নি — ইন্টারনেট দেখে “নতুন কোড নিন” চাপুন।', 'error');
         log('GitHub Device Flow শুরু হয়নি।', 'err');
         deviceStartInFlight = false;
@@ -7447,6 +7595,7 @@ if (typeof globalThis !== 'undefined') {
     });
     sendBg({ type: 'github-device-status' }).then(function (st) {
       if (st && st.status === 'pending') { renderDeviceStatus(st); watchDeviceStatus(); }
+      else if (st && st.status === 'ok' && !cwState.connected) renderDeviceStatus(st);
       else if (st && (st.status === 'expired' || st.status === 'denied' || st.status === 'error')) renderDeviceStatus(st);
     }).catch(function () {});
     var copyBtn = $('gh-copy-code');
@@ -7463,10 +7612,12 @@ if (typeof globalThis !== 'undefined') {
     var logoutBtn = $('gh-logout-btn');
     if (logoutBtn) logoutBtn.addEventListener('click', async function () {
       stopDevicePolling();
+      cwState.verifyingDeviceOk = false;
       cwState.connected = false;
       cwState.tokenMasked = '';
       cwState.repo = '';
       cwState.files = [];
+      await sendBg({ type: 'github-device-cancel' }).catch(function () {});
       await storageSet({ baGithubToken: '' }).catch(function () {});
       renderFileTree('');
       updateGhStatus('সংযুক্ত নেই');
@@ -9144,6 +9295,11 @@ if (typeof globalThis !== 'undefined') {
   var settingsJumpBtn = $(jumpId);
   if (settingsJumpBtn) {
     settingsJumpBtn.addEventListener('click', function () {
+      if (jumpId === 'composer-plus') {
+        setNavView('connectors');
+        return;
+      }
+      setNavView('settings');
       var details = $('settings');
       if (!details) return;
       details.open = true;
@@ -9403,6 +9559,7 @@ if (typeof globalThis !== 'undefined') {
   initNexusUi();
   initBrowserLiveUi();
   initChatMemoryUi();
+  initMinimalNavUi();
   loadSettings().then(function () {
     loadWorkflows();
     return refreshSiteMode();
