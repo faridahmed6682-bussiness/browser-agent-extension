@@ -225,7 +225,10 @@ test('CI: read-only default, release job, no clobber, secret gate, names', () =>
     'contents:write only in release job');
   assert.ok(!ci.includes('--clobber'));
   assert.match(ci, /already exists — refusing to overwrite/);
-  assert.ok(!ci.includes('--exclude-dir=dist'), 'secret gate includes dist');
+  assert.ok(ci.includes('Secret-pattern gate (dist, after build)'),
+    'post-build secret gate scans dist');
+  assert.ok(ci.indexOf('Secret-pattern gate (before tests)') < ci.indexOf('- name: Unit tests'),
+    'secret gate runs before tests');
   assert.match(ci, /gsk_\[A-Za-z0-9\]\{20,\}/, 'Groq key shape in gate');
   assert.match(ci, /browser-agent-extension-chrome-v1\.0\./);
   assert.match(ci, /browser-agent-extension-firefox-unsigned-v1\.0\./);
@@ -278,7 +281,7 @@ test('docs: key wording, categories, topics, v1-vs-later, no draft headers', () 
     assert.ok(listing.includes(topic), 'listing topic ' + topic);
     assert.ok(checklist.includes(topic), 'checklist topic ' + topic);
   }
-  assert.match(readme, /route cache\/replay \*\*পরে\*\*/);
+  assert.match(readme, /Route cache replay \| \*\*v1 \(সীমিত\)\*\*/);
   assert.match(readme, /Cypress\/Lightpanda/);
   assert.match(readme, /stealth/);
   assert.match(readme, /Apache-2\.0/);

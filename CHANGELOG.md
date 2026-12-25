@@ -8,10 +8,20 @@ asset names always agree).
 
 ## [Unreleased]
 
+> Version reconciliation: `package.json` carries the base version
+> `1.0.0`; published releases are `v1.0.<ci-run-number>` and the
+> manifest/asset versions always match the tag. The `[1.0.0]` entry
+> below is that base, not a separate published release — everything
+> under Unreleased ships in the next `v1.0.<run>` release.
+
 ### Added
-- Android Lemur/Quetta variant (`dist/android`, action popup, no
-  sidePanel), CI asset `browser-agent-extension-android-lemur-*.zip`
-  and `SHA256SUMS.txt` release checksums.
+- Android Lemur/Quetta variant (`dist/android`, no sidePanel, panel
+  opens as a full tab — no action popup, so secret-step
+  pause/resume survives tapping the page), CI assets
+  `browser-agent-extension-android-lemur-*.zip` and packed
+  `browser-agent-extension-android-lemur-*.crx` (CRX3, ephemeral CI
+  signing key: extension ID changes every release, no update
+  continuity) and `SHA256SUMS.txt` release checksums.
 - Bulk API keys per provider: paste box (line/comma/space), dedupe,
   masked count + last-4, test-all (sequential `GET /models`), clear
   per provider, 429/401 rotation across keys then providers.
@@ -22,6 +32,27 @@ asset names always agree).
   per-step timing receipt with p50/p95.
 
 ### Fixed
+- Stop no longer bricks the next run (reset on start); test-all
+  keys checks the key-origin binding, refuses concurrent runs, and
+  Stop aborts it. Bulk-key origin change drops old keys — only
+  newly pasted keys bind to the new origin. Key clear / preset
+  clear / lane delete persist to storage immediately.
+- Secret detection: PIN (Enter your PIN, bKash PIN, আপনার পিন,
+  পিন নম্বর দিন), mpin, API key/apiKey, access token, recovery
+  code, split digit1 boxes; values hidden. CAPTCHA `[data-sitekey]`
+  widgets pause. `formaction` is captured and destination-gated;
+  JS Log in/Verify and Show-password confirm even in Allow mode.
+- Leakage: split codes (4.8.3.9, 48/39, 4 8 3 9), Arabic-Indic
+  digits, emails and key-shaped strings/JWTs redacted; URL paths
+  like reset-password/otp-verify/callback/<JWT> hidden. Route
+  cache stores only clean navigate URLs (no query/credentials/
+  sensitive path) and never sensitive goals or secret-step routes.
+- Fingerprint includes checked/expanded/pressed/value state;
+  visibility walks all ancestors (clip-path, scaleX(0) collapse);
+  bounded snapshot scan, interruptible wait, badge listener
+  cleanup, `java\tscript:` destinations blocked.
+- CI: release job defines the Android zip/.crx assets; secret gate
+  runs before tests with private-key/AKIA/JWT/Bearer patterns.
 - Stop/deadline honoured inside execute (no click/type after stop),
   double-start guard, tab/card timeouts, bounded safety scan.
 - Expanded secret/consequential detection and leakage redaction

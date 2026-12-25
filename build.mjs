@@ -38,12 +38,15 @@ export function chromeManifest(version = pkg.version) {
 }
 
 /* Android Chromium variant (Lemur Browser first choice, Quetta
- * fallback): no sidePanel permission/key (unsupported there), the
- * panel opens as the action popup instead. Background guards every
- * chrome.sidePanel call, so the same JS runs unchanged. */
+ * fallback): no sidePanel permission/key (unsupported there) and
+ * NO action popup — a popup closes when the user taps the page to
+ * do a secret step, destroying the panel and its pause/resume
+ * state. With no default_popup, action.onClicked fires and the
+ * background opens the panel as a full tab (openAsTab), exactly
+ * like Firefox Android. The panel also has an "open as tab"
+ * button for any popup context. */
 export function androidManifest(version = pkg.version) {
   const m = baseManifest(version);
-  m.action = { ...m.action, default_popup: 'panel.html' };
   m.background = { service_worker: 'background.js' };
   return m;
 }

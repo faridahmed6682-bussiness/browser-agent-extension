@@ -68,7 +68,9 @@
     return openAsTab();
   }
 
-  /* Panel-as-tab (Firefox Android): focus the existing panel tab and
+  /* Panel-as-tab (Firefox Android + Lemur/Quetta Android, where
+   * there is no sidePanel/sidebar and a popup would close on the
+   * secret step): focus the existing panel tab and
    * its window, close duplicates, never spawn a second panel. */
   function openAsTab() {
     var url = api.runtime.getURL('panel.html');

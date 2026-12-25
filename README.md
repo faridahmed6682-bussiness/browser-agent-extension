@@ -8,7 +8,8 @@
 
 বাংলায় নির্দেশ দিন, এজেন্ট আপনার খোলা পেজে ক্লিক / লেখা / স্ক্রল করে কাজটা করবে।
 একই কোড থেকে তিনটি বিল্ড হয়: **Chrome** (side panel), **Firefox** (desktop-এ
-sidebar, Android-এ পুরো ট্যাব) আর **Android Lemur/Quetta** (popup প্যানেল)।
+sidebar, Android-এ পুরো ট্যাব) আর **Android Lemur/Quetta** (প্যানেল পুরো ট্যাবে খোলে — popup নয়,
+যাতে গোপন ধাপে পেজে ট্যাপ করলেও প্যানেল বন্ধ না হয়)।
 কোনো বিল্ড টুল বা npm প্যাকেজ লাগে না — শুধু vanilla JavaScript।
 **কোনো telemetry/analytics নেই**, ডেভেলপারের সার্ভার নেই।
 
@@ -132,9 +133,9 @@ http চলবে); http ঠিকানায় চাবি পাঠান�
 
 ## গতি (লক্ষ্য, গ্যারান্টি নয়)
 
-লোকাল কমান্ড সাধারণত **০.২–০.৫ সেকেন্ড**, মডেল ধাপ সাধারণত
-**০.৭–১.৮ সেকেন্ড** — প্রোভাইডার, নেটওয়ার্ক ও পেজের ওপর নির্ভর করে,
-কোনো গ্যারান্টি নেই। প্রতি ধাপে সময়ের হিসাব (ms) ও শেষে p50/p95 লগে
+লক্ষ্য (target — মাপা ফল নয়): লোকাল কমান্ড **০.২–০.৫ সেকেন্ড**,
+মডেল ধাপ **০.৭–১.৮ সেকেন্ড**। আসল সময় প্রোভাইডার, নেটওয়ার্ক, পেজ ও
+ফোনের ওপর নির্ভর করে; কোনো গ্যারান্টি নেই — লগের p50/p95-ই আসল হিসাব। প্রতি ধাপে সময়ের হিসাব (ms) ও শেষে p50/p95 লগে
 দেখায়। Batch action ও hedged request v1-এ নেই (কারণ নিচে); vision-ও
 পরে — DOM-এ কিছু না পেলে এজেন্ট ask দেবে।
 
@@ -143,14 +144,25 @@ http চলবে); http ঠিকানায় চাবি পাঠান�
 ### Android — Lemur Browser (প্রথম পছন্দ, ফোনে প্রমাণ বাকি)
 
 1. Play Store থেকে **Lemur Browser** ইনস্টল করুন।
-2. Release থেকে `browser-agent-extension-android-lemur-v1.0.<run>.zip`
-   Downloads-এ নামান (unzip নয়)।
-3. Lemur → **▦ Extensions** → **Developer mode ON** → **+** → **from .zip**
-   → zip বেছে **Add**। Site access চাইলে **On all sites**।
-4. আগে কাজের পেজ খুলুন, তারপর Extensions থেকে Browser Agent খুলুন
-   (popup প্যানেল — কাজের সময় খোলা রাখুন), সেটিংসে চাবি বসিয়ে সেভ করুন।
+2. Release থেকে `browser-agent-extension-android-lemur-v1.0.<run>.crx`
+   (packed .crx) অথবা একই নামের `.zip` Downloads-এ নামান (unzip নয়)।
+3. Lemur → **▦ Extensions** → **Developer mode ON** → **+** →
+   **from .crx** (বা zip হলে **from .zip**) → ফাইল বেছে **Add**।
+   Site access চাইলে **On all sites**।
+4. আগে কাজের পেজ খুলুন, তারপর Extensions থেকে Browser Agent খুলুন —
+   প্যানেল **পুরো ট্যাবে** খুলবে (popup নয়), তাই পাসওয়ার্ড/OTP ধাপে
+   পেজের ট্যাবে গিয়ে নিজে করে প্যানেল ট্যাবে ফিরে **আবার শুরু** চাপা
+   যাবে। সেটিংসে প্রোভাইডারের ঘরে একসাথে অনেক API চাবি (bulk — প্রতি
+   লাইনে একটি) বসিয়ে **সেভ করুন** → **সব চাবি পরীক্ষা করুন**।
 
-Quetta Browser-এ একই zip fallback হিসেবে চলার কথা। **Kiwi Browser
+**.crx নিয়ে সতর্কতা:** প্রতিটি রিলিজের .crx নতুন (ephemeral) চাবি দিয়ে
+CI-তে সাইন হয়, তাই প্রতিবার extension ID বদলে যায় — auto-update বা
+আগের সেটিংস/চাবি বয়ে আসার গ্যারান্টি নেই; নতুন .crx বসানোর আগে পুরনো
+Browser Agent সরিয়ে নিন। .zip পথেও একই সীমা। **Kiwi Browser-এ এই
+.crx বসাবেন না** — Kiwi জানুয়ারি ২০২৫-এ archived, পুরনো Chromium,
+নিরাপত্তা ঝুঁকি।
+
+Quetta Browser-এ একই .crx/.zip fallback হিসেবে চলার কথা। **Kiwi Browser
 ব্যবহার করবেন না** — জানুয়ারি ২০২৫-এ archived, পুরনো Chromium।
 Firefox Android signed XPI পথ পাশাপাশি আছে (নিচে)। সব ফোন পথেই
 **phone proof owed** — ফোনে পরীক্ষা এখনো বাকি।
@@ -219,8 +231,10 @@ CI (`.github/workflows/ci.yml`): test + build + secret-pattern gate
 `browser-agent-extension-chrome-v1.0.<run>.zip`,
 `browser-agent-extension-firefox-unsigned-v1.0.<run>.zip` (unsigned,
 AMO-তে সাইন করাতে হবে),
-`browser-agent-extension-android-lemur-v1.0.<run>.zip` ও
-`SHA256SUMS.txt` (সব zip-এর checksum)। Version: `1.0.<run>` —
+`browser-agent-extension-android-lemur-v1.0.<run>.zip`,
+`browser-agent-extension-android-lemur-v1.0.<run>.crx` (packed, Lemur
+import-এর জন্য; ephemeral সাইনিং চাবি — প্রতিবার ID বদলায়) ও
+`SHA256SUMS.txt` (সব asset-এর checksum)। Version: `1.0.<run>` —
 patch অংশটাই CI run number (semver-ধাঁচের, প্রতিটি রিলিজে বাড়ে)। একই Release আবার তৈরি/overwrite করা হয় না —
 থাকলে CI জোরে fail করে।
 
@@ -228,6 +242,20 @@ patch অংশটাই CI run number (semver-ধাঁচের, প্রত�
 stale-ref যাচাই, লেন/চাবি failover, লোকাল কমান্ড), `src/content.js`
 (DOM snapshot + action), `src/panel.js` (এজেন্ট লুপ),
 `src/background.js` (প্যানেল খোলা + কোন ট্যাব থেকে খোলা হয়েছে তা মনে রাখা)।
+
+## ডকুমেন্টেশন
+
+- [ইনস্টল গাইড](docs/install-guide.md) — Lemur (.crx/.zip), Firefox
+  Android, Chrome, Firefox desktop ধাপে ধাপে।
+- [গোপনীয়তা নীতি](docs/privacy-policy.md) ·
+  [Listing লেখা (single source)](docs/listing-text.md) ·
+  [Store listing খসড়া](docs/store-listing.md)
+- [AMO signing প্রস্তুতি](docs/amo-signing-prep.md) ·
+  [Reviewer notes](docs/reviewer-notes.md) ·
+  [Repo setup checklist](docs/repo-setup-checklist.md) ·
+  [Screenshot পরিকল্পনা](docs/screenshots/README.md)
+- [SECURITY.md](SECURITY.md) — গোপনে vulnerability জানানোর পথ ·
+  [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## অনুপ্রেরণা ও লাইসেন্স
 
@@ -245,7 +273,7 @@ stale-ref যাচাই, লেন/চাবি failover, লোকাল ক�
 |---|---|
 | Text-DOM, নম্বর দেওয়া উপাদান (Page Agent ধাঁচ) | **v1** — snapshot-এ `[ref]` নম্বরসহ উপাদান |
 | Indexed elements + ছোট typed action vocab + history (browser-use ধাঁচ) | **v1** — click/type/scroll/navigate/back/wait/done/ask, ধাপের ইতিহাস |
-| Observe → confirm → cache → self-heal route replay (Stagehand ধাঁচ) | observe/confirm **v1**; route cache/replay **পরে** — মডেল ছাড়া replay চালু করার আগে cache বাতিলের নিয়ম ও ফোনে প্রমাণ দরকার; v1-এ self-heal হলো stale হলে আবার snapshot |
+| Observe → confirm → cache → self-heal route replay (Stagehand ধাঁচ) | **v1 (সীমিত)** — observe/confirm + সীমিত route cache/replay (শুধু পরিষ্কার navigate/scroll/back/wait ও সাধারণ ক্লিক; query/credential-সহ URL, টাইপ/গোপন/ঝুঁকির ধাপ কখনো নয়), replay-তে প্রতি ধাপ যাচাই, মিল না হলে মডেল (self-heal); ফোনে প্রমাণ বাকি |
 | Ask / per-site Allow-Ask-Block / ref expiry / pre-action visible-enabled যাচাই (Nanobrowser ধাঁচ) | **v1** |
 | Role/name/ref snapshot + stale-ref error + post-action verify (Playwright ধাঁচ) | **v1** — mismatch হলে stale, কাজের পর change যাচাই |
 | Numbered badge overlay + visible smooth cursor (Vimium ধাঁচ) | **v1** — নম্বর-ব্যাজ ও কার্সর দুটোই (ফোনে প্রমাণ বাকি) |
@@ -253,7 +281,7 @@ stale-ref যাচাই, লেন/চাবি failover, লোকাল ক�
 | Loop detection + step cap + DOM truncation | **v1** — ৩ বার একই কাজে থামে, ধাপ ৫–৪০, ১০০ উপাদান/সীমিত লেখা |
 | Multi-lane + multi-key failover | **v1** — 429/401-এ পরের চাবি, তারপর পরের প্রোভাইডার |
 | লোকাল কমান্ড (Tier 0) | **v1** — খোলো/খুঁজো/স্ক্রল/পেছনে/থামো, মডেল ছাড়া, নিরাপত্তা গেটসহ |
-| Route cache replay | **v1 (সীমিত)** — শুধু navigate/scroll/back/সাধারণ ক্লিক, যাচাইসহ; টাইপ/গোপন/ঝুঁকির ধাপ কখনো নয়, মিল না হলে মডেল |
+| Route cache replay | **v1 (সীমিত)** — শুধু পরিষ্কার (query/fragment/credential ছাড়া, সংবেদনশীল path ছাড়া) navigate, scroll/back/wait ও সাধারণ ক্লিক, যাচাইসহ; টাইপ/গোপন/ঝুঁকির ধাপ ও সংবেদনশীল নির্দেশ কখনো cache হয় না, মিল না হলে মডেল |
 | Batch action (৩–৫ একসাথে) | **পরে** — প্রতি action-এ পেজ বদলায়, ref stale হয়; নিরাপদ batch-এ মাঝখানে re-snapshot লাগবেই, লাভ কম, ঝুঁকি বেশি |
 | Hedged request (২ প্রোভাইডার) | **পরে** — দ্বিগুণ কোটা খরচ ও cooldown হিসাব জটিল; v1-এ sequential failover |
 | Vision/screenshot | **পরে** — v1 DOM-only; DOM খালি হলে ask |

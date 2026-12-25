@@ -1,5 +1,5 @@
 {
-  "description": "Bengali-first browser agent extension for Chrome and Firefox (incl. Firefox Android).",
+  "description": "Bengali-first browser agent extension for Chrome, Firefox (incl. Firefox Android) and Lemur/Quetta Android.",
   "engines": {
     "node": ">=20"
   },

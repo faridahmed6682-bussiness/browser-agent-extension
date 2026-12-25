@@ -22,6 +22,9 @@
     pinnedSource: null,
     cooldowns: {},
     cardResolve: null,
+    testAllRunning: false,
+    testAbort: null,
+    testStopRequested: false,
     deadline: 0,
     runId: 0,
     routeCache: {}
@@ -154,28 +157,27 @@
       apply.type = 'button';
       apply.textContent = 'প্রিসেট বসান';
       apply.addEventListener('click', function () {
+        if (state.testAllRunning) { log('চাবি পরীক্ষা চলছে — শেষ হলে প্রিসেট বদলান।', 'err'); return; }
         var p = Logic.PRESETS.find(function (x) { return x.id === preset.value; });
         if (!p) return;
-        /* Preset change to a different origin clears the key, so one
-         * provider's key is never sent to another provider. */
-        var current = {
-          id: lane.id, name: box.querySelector('[data-key="name"]').value,
-          baseUrl: box.querySelector('[data-key="baseUrl"]').value.trim(),
-          model: box.querySelector('[data-key="model"]').value,
-          keys: Logic.laneKeys(lane),
-          keyOrigin: lane.keyOrigin || ''
-        };
+        readLanesFromDom();
+        var idx2 = state.lanes.findIndex(function (l) { return l.id === lane.id; });
+        if (idx2 === -1) return;
+        var current = state.lanes[idx2];
+        /* Preset change to a different origin clears the keys, so one
+         * provider's key is never sent to another provider — and the
+         * cleared state is PERSISTED at once, so closing the panel
+         * without Save cannot resurrect the old keys from storage. */
         var next = Logic.applyPresetToLane(current, p);
-        box.querySelector('[data-key="name"]').value = next.name;
-        box.querySelector('[data-key="baseUrl"]').value = next.baseUrl;
-        box.querySelector('[data-key="model"]').value = next.model;
-        box.querySelector('[data-key="bulkKeys"]').value = '';
-        /* Persist the preset result on the lane so cleared keys stay cleared. */
-        var stored = state.lanes.find(function (l) { return l.id === lane.id; });
-        if (stored) { stored.keys = next.keys; stored.key = next.key; stored.keyOrigin = next.keyOrigin; }
-        if (current.keys.length && !next.keys.length) {
+        state.lanes[idx2] = next;
+        if (current.keys && current.keys.length && !next.keys.length) {
+          Object.keys(state.cooldowns).forEach(function (k) {
+            if (k.indexOf(lane.id + '|') === 0) delete state.cooldowns[k];
+          });
           log('প্রিসেট বদলানোয় আগের চাবি মুছে দেওয়া হয়েছে — নতুন প্রোভাইডারের চাবি বসান।', 'step');
         }
+        renderLanes();
+        storageSet({ lanes: state.lanes, cooldowns: state.cooldowns }).catch(function () {});
       });
       row.appendChild(preset);
       row.appendChild(apply);
@@ -191,10 +193,17 @@
       clearBtn.textContent = 'চাবি মুছুন';
       clearBtn.setAttribute('aria-label', lane.name + ' লেনের সব চাবি মুছুন');
       clearBtn.addEventListener('click', function () {
+        if (state.testAllRunning) { log('চাবি পরীক্ষা চলছে — শেষ হলে চাবি মুছুন।', 'err'); return; }
         readLanesFromDom();
-        var target = state.lanes[idx];
+        var target = state.lanes.find(function (l) { return l.id === lane.id; });
         if (target) { target.keys = []; target.key = ''; target.keyOrigin = ''; }
-        saveSettings().catch(function () {});
+        Object.keys(state.cooldowns).forEach(function (k) {
+          if (k.indexOf(lane.id + '|') === 0) delete state.cooldowns[k];
+        });
+        /* Persist the deletion itself (not via a Save re-read that
+         * could merge pasted keys back), then re-render masked. */
+        renderLanes();
+        storageSet({ lanes: state.lanes, cooldowns: state.cooldowns }).catch(function () {});
         log(lane.name + ' লেনের সব চাবি মুছে দেওয়া হয়েছে।', 'step');
       });
       row.appendChild(clearBtn);
@@ -202,9 +211,14 @@
       del.type = 'button';
       del.textContent = 'মুছুন';
       del.addEventListener('click', function () {
+        if (state.testAllRunning) { log('চাবি পরীক্ষা চলছে — শেষ হলে লেন মুছুন।', 'err'); return; }
         readLanesFromDom();
-        state.lanes.splice(idx, 1);
+        state.lanes = state.lanes.filter(function (l) { return l.id !== lane.id; });
+        Object.keys(state.cooldowns).forEach(function (k) {
+          if (k.indexOf(lane.id + '|') === 0) delete state.cooldowns[k];
+        });
         renderLanes();
+        storageSet({ lanes: state.lanes, cooldowns: state.cooldowns }).catch(function () {});
       });
       row.appendChild(del);
       box.appendChild(row);
@@ -230,6 +244,7 @@
         baseUrl: get('baseUrl'),
         model: get('model'),
         keys: merged,
+        freshKeys: pasted,
         enabled: box.querySelector('[data-key="enabled"]').checked,
         cooldownUntil: prev.cooldownUntil || 0
       });
@@ -248,6 +263,7 @@
    * only. Keys are never logged or shown. */
   async function testAllKeys(idx, statusEl) {
     if (state.running) { log('কাজ চলছে — শেষ হলে চাবি পরীক্ষা করুন।', 'err'); return; }
+    if (state.testAllRunning) { log('চাবি পরীক্ষা ইতিমধ্যে চলছে।', 'err'); return; }
     readLanesFromDom();
     var lane = state.lanes[idx];
     if (!lane) return;
@@ -260,38 +276,62 @@
       if (statusEl) statusEl.textContent = 'Base URL ঠিক নয় — https:// লাগবে।';
       return;
     }
+    /* Never send a key to an origin it was not bound to, even for a
+     * test: an origin change drops old keys, only newly pasted keys
+     * bind to the new origin (bindLaneKey freshKeys). */
+    if (!lane.keyOrigin || lane.keyOrigin !== Logic.originOf(lane.baseUrl)) {
+      if (statusEl) statusEl.textContent =
+        'চাবি এই ঠিকানার জন্য বসানো নয় — চাবি আবার বসিয়ে সেভ করুন, তারপর পরীক্ষা করুন।';
+      return;
+    }
+    state.testAllRunning = true;
+    state.testStopRequested = false;
     var base = String(lane.baseUrl || '').replace(/\/+$/, '');
     var lines = [];
-    for (var i = 0; i < keys.length; i++) {
-      var key = keys[i];
-      var label = 'চাবি ' + (i + 1) + ' ' + Logic.maskKey(key);
-      if (statusEl) statusEl.textContent = label + ' পরীক্ষা হচ্ছে…';
-      var controller = new AbortController();
-      var timer = setTimeout(function () { controller.abort(); }, 8000);
-      try {
-        var res = await fetch(base + '/models', {
-          method: 'GET',
-          headers: { 'Authorization': 'Bearer ' + key },
-          redirect: 'error',
-          referrerPolicy: 'no-referrer',
-          signal: controller.signal
-        });
-        if (res.ok) {
-          Logic.clearKeyCooldown(state.cooldowns, lane, key);
-          lines.push(label + ': ঠিক আছে');
-        } else {
-          if (res.status === 401 || res.status === 429) {
-            Logic.applyKeyCooldown(state.cooldowns, lane, key, res.status, Date.now());
-          }
-          lines.push(label + ': ব্যর্থ (' + res.status + ')');
+    try {
+      for (var i = 0; i < keys.length; i++) {
+        if (state.testStopRequested) {
+          lines.push('থামানো হয়েছে');
+          break;
         }
-      } catch (e) {
-        lines.push(label + ': ব্যর্থ (নেটওয়ার্ক/সময় শেষ)');
-      } finally {
-        clearTimeout(timer);
+        var key = keys[i];
+        var label = 'চাবি ' + (i + 1) + ' ' + Logic.maskKey(key);
+        if (statusEl) statusEl.textContent = label + ' পরীক্ষা হচ্ছে… (থামাতে থামুন চাপুন)';
+        var controller = new AbortController();
+        state.testAbort = controller;
+        var timer = setTimeout(function () { controller.abort(); }, 8000);
+        try {
+          var res = await fetch(base + '/models', {
+            method: 'GET',
+            headers: { 'Authorization': 'Bearer ' + key },
+            redirect: 'error',
+            referrerPolicy: 'no-referrer',
+            signal: controller.signal
+          });
+          if (res.ok) {
+            Logic.clearKeyCooldown(state.cooldowns, lane, key);
+            lines.push(label + ': ঠিক আছে');
+          } else {
+            if (res.status === 401 || res.status === 429) {
+              Logic.applyKeyCooldown(state.cooldowns, lane, key, res.status, Date.now());
+            }
+            lines.push(label + ': ব্যর্থ (' + res.status + ')');
+          }
+        } catch (e) {
+          lines.push(state.testStopRequested ? label + ': থামানো হয়েছে'
+            : label + ': ব্যর্থ (নেটওয়ার্ক/সময় শেষ)');
+          if (state.testStopRequested) break;
+        } finally {
+          clearTimeout(timer);
+          if (state.testAbort === controller) state.testAbort = null;
+        }
+        if (statusEl) statusEl.textContent = lines.join(' · ');
       }
-      if (statusEl) statusEl.textContent = lines.join(' · ');
+    } finally {
+      state.testAllRunning = false;
+      state.testAbort = null;
     }
+    if (statusEl) statusEl.textContent = lines.join(' · ');
     storageSet({ lanes: state.lanes, cooldowns: state.cooldowns }).catch(function () {});
     log(lane.name + ' লেনের চাবি পরীক্ষা শেষ: ' + lines.join(' · '), 'step');
   }
@@ -633,7 +673,7 @@
 
   function describeAction(action, snapshot) {
     var el = snapshot && (snapshot.elements || []).find(function (e) { return e.ref === action.ref; });
-    var label = el ? '"' + el.label + '"' : (action.ref ? '[' + action.ref + ']' : '');
+    var label = el ? '"' + Logic.redactSensitiveText(el.label || '') + '"' : (action.ref ? '[' + action.ref + ']' : '');
     switch (action.a) {
       case 'click': return 'ক্লিক: ' + label;
       case 'type': return 'লেখা ' + label + ': "' + Logic.redactSensitiveText(action.text || '') + '"' + (action.submit ? ' + Enter' : '');
@@ -687,7 +727,7 @@
     var stepTimings = [];
     var modelTimings = [];
     var routeSteps = [];
-    var routeCacheable = true;
+    var routeCacheable = !Logic.hasSensitiveText(goal);
     var replay = null;
     var replayIndex = 0;
     var startOrigin = '';
@@ -756,6 +796,7 @@
         var safety = Logic.classifySafety(snapshot);
         if (safety.pause) {
           var safetyKey = Logic.safetyAckKey(snapshot, origin);
+          routeCacheable = false; /* a route through a secret step is never cached */
           if (!safetyAcknowledged.has(safetyKey)) {
             log('সংবেদনশীল ধাপ পাওয়া গেছে (' + safety.reasons.join(', ') + ') — থামলাম।', 'step');
             var resumed = await pauseCard(safety.reasons);
@@ -899,12 +940,12 @@
         if (decision.confirm) {
           var destRaw = action.a === 'navigate' ? action.url
             : (target && target.href) ||
-              (target && target.formContext && target.formContext.action) || '';
+              (target ? Logic.effectiveFormAction(target) : '') || '';
           var approved = await confirmCard({
             origin: action.a === 'navigate' ? Logic.originOf(action.url) : origin,
             label: action.a === 'navigate'
               ? 'অন্য পেজে যাওয়া: ' + Logic.redactUrl(action.url)
-              : (target ? target.label : summary),
+              : (target ? Logic.redactSensitiveText(target.label || '') : summary),
             destination: destRaw ? Logic.redactDestination(destRaw, tab.url) : '',
             text: action.a === 'type' ? Logic.redactSensitiveText(action.text || '') : ''
           });
@@ -1056,6 +1097,11 @@
 
   $('start').addEventListener('click', async function () {
     if (state.running) return;
+    if (state.testAllRunning) { log('চাবি পরীক্ষা চলছে — শেষ হলে শুরু করুন।', 'err'); return; }
+    /* A Stop pressed while idle (or at the end of the last run)
+     * must not brick this run: reset before anything checks it.
+     * A Stop pressed after this point still stops this start. */
+    state.stopRequested = false;
     var goal = $('goal').value.trim();
     if (!goal) { log('আগে লিখুন কী করতে হবে।', 'err'); return; }
     /* Double-start guard: running is set synchronously, before any
@@ -1088,6 +1134,12 @@
     }
   });
   $('stop').addEventListener('click', function () {
+    if (state.testAllRunning) {
+      state.testStopRequested = true;
+      if (state.testAbort) state.testAbort.abort();
+      log('চাবি পরীক্ষা থামানো হচ্ছে…', 'step');
+      return;
+    }
     state.stopRequested = true;
     /* Tell the content script too: its execute stop flag prevents a
      * click/type that is still gliding/pressing. */
@@ -1118,6 +1170,26 @@
       refreshSiteMode();
     });
   });
+
+  /* Panel-as-tab route: on Lemur the action already opens a tab
+   * (a popup would close when the user taps the page to do a secret
+   * step, losing the pause/resume state). This button covers any
+   * popup context: open/focus the panel in a full tab instead. */
+  var openTabBtn = $('open-tab');
+  if (openTabBtn) {
+    openTabBtn.addEventListener('click', async function () {
+      try {
+        var url = api.runtime.getURL('panel.html');
+        var own = api.tabs.getCurrent ? await api.tabs.getCurrent() : null;
+        if (own && own.url === url) { log('প্যানেল ইতিমধ্যে ট্যাব হিসেবে খোলা আছে।', 'step'); return; }
+        var tabs = await api.tabs.query({ url: url });
+        if (tabs && tabs.length) await api.tabs.update(tabs[0].id, { active: true });
+        else await api.tabs.create({ url: url });
+      } catch (e) {
+        log('ট্যাবে খোলা যায়নি: ' + String(e && e.message || e), 'err');
+      }
+    });
+  }
 
   loadSettings().then(refreshSiteMode).catch(function (err) {
     log('সেটিংস পড়া যায়নি: ' + String(err && err.message || err), 'err');

@@ -141,9 +141,19 @@
 
   var badgeTimer = null;
   var badgeElements = null;
+  var badgeScrollHandler = null;
+  var badgeResizeHandler = null;
   function hideBadges() {
     badgeElements = null;
     clearTimeout(badgeTimer);
+    if (badgeScrollHandler) {
+      window.removeEventListener('scroll', badgeScrollHandler);
+      badgeScrollHandler = null;
+    }
+    if (badgeResizeHandler) {
+      window.removeEventListener('resize', badgeResizeHandler);
+      badgeResizeHandler = null;
+    }
     if (cursor.root) {
       var layer = cursor.root.querySelector('.badges');
       if (layer) layer.textContent = '';
@@ -178,10 +188,14 @@
     if (positions.length) {
       cursor.root.querySelector('.wrap').classList.add('on');
       badgeTimer = setTimeout(hideBadges, 30000);
-      window.addEventListener('scroll', hideBadges, { passive: true, once: true });
-      window.addEventListener('resize', function () {
-        if (badgeElements) showBadges(badgeElements);
-      }, { passive: true, once: true });
+      badgeScrollHandler = function () { hideBadges(); };
+      badgeResizeHandler = function () {
+        var els = badgeElements;
+        hideBadges();
+        if (els) showBadges(els);
+      };
+      window.addEventListener('scroll', badgeScrollHandler, { passive: true, once: true });
+      window.addEventListener('resize', badgeResizeHandler, { passive: true, once: true });
     }
   }
 
@@ -289,12 +303,61 @@
     await waitScrollSettle(el);
   }
 
+  function clipHides(style) {
+    var clip = String(style.clipPath || '');
+    var inset = clip.match(/^inset\(([^)]+)\)$/);
+    if (inset) {
+      var vals = inset[1].trim().split(/\s+/).map(function (v) {
+        var m = v.match(/^(-?[\d.]+)%$/);
+        return m ? parseFloat(m[1]) : 0;
+      });
+      var top = vals[0] || 0;
+      var right = vals.length > 1 ? vals[1] : top;
+      var bottom = vals.length > 2 ? vals[2] : top;
+      var left = vals.length > 3 ? vals[3] : right;
+      if (top + bottom >= 100 || left + right >= 100) return true;
+    }
+    if (/^(circle|ellipse)\(\s*0(%|px)?[\s,)]/.test(clip)) return true;
+    var legacy = String(style.clip || '');
+    var rect = legacy.match(/^rect\(([^)]+)\)$/);
+    if (rect) {
+      var rawParts = rect[1].split(/[\s,]+/).filter(Boolean);
+      if (rawParts.length === 4 &&
+          rawParts.every(function (v) { return /^-?[\d.]+(px|%)?$/.test(v); })) {
+        var parts = rawParts.map(function (v) { return parseFloat(v) || 0; });
+        /* rect(top, right, bottom, left): zero height or zero
+         * width clips the element away entirely. */
+        if (parts[2] <= parts[0] || parts[1] <= parts[3]) return true;
+      }
+    }
+    return false;
+  }
+  function transformCollapses(style) {
+    var transform = String(style.transform || '');
+    var m = transform.match(/^matrix\(([^)]+)\)$/);
+    if (m) {
+      var parts = m[1].split(',').map(Number);
+      /* Determinant 0 = collapsed on an axis (scaleX(0)/scaleY(0));
+       * a 90-degree rotation has determinant 1 and stays visible. */
+      if (Math.abs(parts[0] * parts[3] - parts[1] * parts[2]) < 1e-9) return true;
+    }
+    var m3 = transform.match(/^matrix3d\(([^)]+)\)$/);
+    if (m3) {
+      var p3 = m3[1].split(',').map(Number);
+      var colX = Math.abs(p3[0]) + Math.abs(p3[1]) + Math.abs(p3[2]);
+      var colY = Math.abs(p3[4]) + Math.abs(p3[5]) + Math.abs(p3[6]);
+      if (colX < 1e-9 || colY < 1e-9) return true;
+    }
+    if (/scale[XY]?\(\s*0\s*\)/.test(transform)) return true;
+    return false;
+  }
   function isVisible(el) {
     if (!el || !el.isConnected) return false;
     if (el.type === 'hidden') return false;
+    /* Every ancestor, no hop cap: a display:none / clipped /
+     * scaleX(0) wrapper 20 levels up still hides the control. */
     var node = el;
-    var hops = 0;
-    while (node && node !== document.documentElement && hops < 12) {
+    while (node && node !== document.documentElement) {
       if (node.inert) return false;
       if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return false;
       var style = getComputedStyle(node);
@@ -302,17 +365,9 @@
           style.visibility === 'collapse' || Number(style.opacity) === 0) return false;
       if (style.contentVisibility === 'hidden') return false;
       if (node === el && style.pointerEvents === 'none') return false;
-      var clip = String(style.clipPath || '');
-      if (/inset\(\s*(100%|5[0-9]%)/.test(clip)) return false;
-      var transform = String(style.transform || '');
-      var m = transform.match(/^matrix\(([^)]+)\)$/);
-      if (m) {
-        var parts = m[1].split(',').map(Number);
-        if (parts[0] === 0 && parts[3] === 0) return false;
-      }
-      if (/scale\(\s*0\s*\)/.test(transform)) return false;
+      if (clipHides(style)) return false;
+      if (transformCollapses(style)) return false;
       node = node.parentElement;
-      hops++;
     }
     var r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) return false;
@@ -404,17 +459,26 @@
       var legend = form.querySelector && form.querySelector('legend');
       if (legend) label = legend.innerText || '';
     }
+    var defaultSubmit = form.querySelector
+      ? form.querySelector('input[type="submit"], input[type="image"],' +
+          'button[type="submit"], button:not([type])')
+      : null;
     return {
       id: form.id || '',
       name: form.getAttribute ? (form.getAttribute('name') || '') : '',
       label: Logic.cleanText(label, 120),
       action: form.getAttribute ? (form.getAttribute('action') || '') : '',
+      /* Implicit (Enter) submission uses the default button's
+       * formaction, so capture it for the destination gate. */
+      defaultSubmitAction: defaultSubmit && defaultSubmit.getAttribute
+        ? (defaultSubmit.getAttribute('formaction') || '') : '',
       target: form.getAttribute ? (form.getAttribute('target') || '') : '',
       method: (form.getAttribute ? (form.getAttribute('method') || '') : '').toLowerCase()
     };
   }
 
-  function describe(el, ref) {
+  function describe(el, ref, opts) {
+    var light = !!(opts && opts.light);
     var tag = el.tagName.toLowerCase();
     var rect = el.getBoundingClientRect();
     var fold = rect.bottom < 0 ? 'above' : (rect.top > window.innerHeight ? 'below' : 'in');
@@ -439,21 +503,25 @@
       href: tag === 'a' ? (el.getAttribute('href') || '') : '',
       targetAttr: el.getAttribute ? (el.getAttribute('target') || '') : '',
       contextText: contextTextOf(el),
-      contextHash: ancestorContextHash(el),
+      contextHash: light ? '' : ancestorContextHash(el),
       formContext: formContext,
       formAction: formContext ? formContext.action : '',
+      formActionAttr: el.getAttribute ? (el.getAttribute('formaction') || '') : '',
+      formTargetAttr: el.getAttribute ? (el.getAttribute('formtarget') || '') : '',
+      formMethodAttr: el.getAttribute ? (el.getAttribute('formmethod') || '') : '',
       disabled: !!(el.disabled || el.getAttribute && el.getAttribute('aria-disabled') === 'true'),
       checked: !!(el.checked || (el.getAttribute && el.getAttribute('aria-checked') === 'true')),
       selected: !!(el.selected || (el.getAttribute && el.getAttribute('aria-selected') === 'true')),
       expanded: el.getAttribute && el.hasAttribute('aria-expanded')
         ? el.getAttribute('aria-expanded') === 'true' : undefined,
+      pressed: !!(el.getAttribute && el.getAttribute('aria-pressed') === 'true'),
       focused: document.activeElement === el,
       fold: fold,
       rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
     };
     info.secret = Logic.isSecretElement(info);
     info.sensitiveValue = Logic.isSensitiveValueElement(info);
-    if (tag === 'select' && el.options) {
+    if (!light && tag === 'select' && el.options) {
       info.options = Array.prototype.slice.call(el.options, 0, 20).map(function (o) {
         return { label: Logic.cleanText(o.text || o.value || '', 60), selected: !!o.selected };
       });
@@ -481,7 +549,15 @@
 
     var seen = new Set();
     var candidates = [];
+    var snapshotTruncated = false;
+    var scanStart0 = Date.now();
     for (var i = 0; i < nodes.length; i++) {
+      /* Bounded scan: a huge DOM cannot stall the agent; the
+       * omitted count tells the model the list is partial. */
+      if (i >= 3000 || (i % 25 === 24 && Date.now() - scanStart0 > 400)) {
+        snapshotTruncated = true;
+        break;
+      }
       var el = nodes[i];
       if (isOverlayNode(el)) continue;
       if (seen.has(el)) continue;
@@ -505,7 +581,7 @@
     });
     var ordered = Logic.viewportFirst(folded);
     var elements = [];
-    var omitted = 0;
+    var omitted = snapshotTruncated ? Math.max(0, nodes.length - candidates.length) : 0;
     ordered.forEach(function (item) {
       if (elements.length >= Logic.MAX_REFS) { omitted++; return; }
       var ref = elements.length + 1;
@@ -522,7 +598,7 @@
     });
 
     var excerptRoot = dialog || document.querySelector('main') || document.body;
-    var excerpt = excerptRoot ? Logic.cleanText(excerptRoot.innerText || '', Logic.MAX_EXCERPT) : '';
+    var excerpt = excerptRoot ? Logic.cleanText((excerptRoot.innerText || '').slice(0, 20000), Logic.MAX_EXCERPT) : '';
 
     /* Safety scan: every input-like field in the WHOLE document,
      * ignoring the 100-ref cap and dialog scoping, so a password/OTP/
@@ -537,14 +613,14 @@
     for (var f = 0; f < fields.length; f++) {
       /* Bounded scan: huge pages cannot stall the agent; truncation
        * itself pauses the run (classifySafety) instead of guessing. */
-      if (f >= 1000 || (f % 50 === 49 && Date.now() - scanStart > 250)) {
+      if (f >= 1000 || (f % 25 === 24 && Date.now() - scanStart > 250)) {
         safetyTruncated = true;
         break;
       }
       var fel = fields[f];
       if (isOverlayNode(fel) || fel.type === 'hidden') continue;
       if (!isVisible(fel)) continue;
-      var finfo = describe(fel, 0);
+      var finfo = describe(fel, 0, { light: true });
       finfo.value = null;
       safetyElements.push(finfo);
     }
@@ -556,11 +632,14 @@
       return {
         tag: n.tagName.toLowerCase(), className: String(n.className || ''),
         id: n.id || '', title: n.title || '',
-        ariaLabel: n.getAttribute ? (n.getAttribute('aria-label') || '') : ''
+        ariaLabel: n.getAttribute ? (n.getAttribute('aria-label') || '') : '',
+        /* Boolean only — the sitekey value itself is never sent. */
+        dataSitekey: !!(n.getAttribute && n.getAttribute('data-sitekey'))
       };
     });
 
     showBadges(elements);
+    var ps = pageState();
     return {
       snapshotId: snapshotId,
       url: location.href,
@@ -570,8 +649,9 @@
       safetyElements: safetyElements,
       safetyTruncated: safetyTruncated,
       captchaElements: captchaElements,
-      domHash: pageState().domHash,
-      textHash: pageState().textHash,
+      domHash: ps.domHash,
+      textHash: ps.textHash,
+      snapshotTruncated: snapshotTruncated,
       iframes: iframes,
       excerpt: excerpt,
       omitted: omitted
@@ -751,7 +831,12 @@
         setCursorState('wait');
         var waitMs = Math.min(action.ms || 1000,
           deadline ? Math.max(0, deadline - Date.now()) : (action.ms || 1000));
-        await new Promise(function (r) { setTimeout(r, waitMs); });
+        var waitEnd = Date.now() + waitMs;
+        while (Date.now() < waitEnd && !stopped()) {
+          await new Promise(function (r) {
+            setTimeout(r, Math.min(50, Math.max(0, waitEnd - Date.now())));
+          });
+        }
         if (stopped()) return { ok: false, stopped: true, change: 'error' };
         scheduleCursorHide();
         return { ok: true, change: Logic.classifyChange(before, pageState()) };

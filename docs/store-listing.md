@@ -20,16 +20,16 @@ holds store-specific fields. Real screenshots are later
 ## Chrome Web Store
 
 - Name: Browser Agent — ব্রাউজার এজেন্ট
-- Summary (≤132 chars): "Bengali-first browser agent. Your own AI
-  provider and API key; pauses on password/OTP/card steps."
+- Summary (≤132 chars): from `docs/listing-text.md` §3খ verbatim
+  (single source — do not maintain a second copy here).
 - Description: adapt `docs/listing-text.md` §4 English; mention side
   panel, Chrome 121+, no developer server, no telemetry.
 - Category: Productivity. Language: Bengali + English.
 - Single purpose: user-instructed page actions with the user's own
-  model provider/key.
+  model provider/API key.
 - Permission justifications: `tabs` (pin/show the working tab),
   `scripting` (inject content script if absent), `storage` (settings
-  + keys on device), `sidePanel` (panel UI), host `<all_urls>`
+  + API keys on device), `sidePanel` (panel UI), host `<all_urls>`
   (agent works on the site the user chooses; Ask/Allow/Block modes,
   secret pause, confirmation cards — see reviewer notes).
 - Privacy: no data sold, no telemetry; page data only to the user's

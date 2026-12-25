@@ -254,9 +254,9 @@ test('tier0 local commands, diff snapshot, viewport-first, route cache, timing',
 });
 
 /* Lemur Android variant */
-test('android manifest: popup, no sidePanel, guarded calls, CI asset', () => {
+test('android manifest: panel-as-tab (no popup), no sidePanel, guarded calls, CI asset', () => {
   const m = androidManifest('1.0.0');
-  assert.equal(m.action.default_popup, 'panel.html');
+  assert.equal(m.action.default_popup, undefined, 'no popup: action opens panel as tab');
   assert.ok(!m.permissions.includes('sidePanel'));
   assert.equal(m.side_panel, undefined);
   assert.deepEqual(m.permissions, ['tabs', 'scripting', 'storage']);

@@ -26,6 +26,25 @@ jobs:
         with:
           node-version: '20'
 
+      # Secret gate runs BEFORE tests/build, so a leaked key fails
+      # fast and is never exercised or packaged. -q only: matched
+      # lines are NEVER printed to the log.
+      - name: Secret-pattern gate (before tests)
+        shell: bash
+        run: |
+          set -o pipefail
+          BAD='<red''acted>'
+          if grep -Rq --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist --exclude='*.png' -F "$BAD" . ; then
+            echo "FAIL: redaction marker found in files (lines not printed)" | tee secret.log
+            exit 1
+          fi
+          if grep -RqE --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist --exclude='*.png' \
+              '(sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bap]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer [A-Za-z0-9._~+/-]{20,})' . ; then
+            echo "FAIL: key-shaped string found (lines not printed)" | tee secret.log
+            exit 1
+          fi
+          echo "secret gate ok" | tee secret.log
+
       - name: Unit tests
         shell: bash
         run: |
@@ -39,7 +58,7 @@ jobs:
           node build.mjs --version "1.0.${{ github.run_number }}" 2>&1 | tee build.log
           node -e "for (const d of ['chrome','firefox','android']) JSON.parse(require('fs').readFileSync('dist/'+d+'/manifest.json','utf8')); console.log('manifest JSON ok')"
 
-      - name: Secret-pattern gate (source and dist)
+      - name: Secret-pattern gate (dist, after build)
         shell: bash
         run: |
           set -o pipefail
@@ -50,7 +69,7 @@ jobs:
             exit 1
           fi
           if grep -RqE --exclude-dir=.git --exclude-dir=node_modules --exclude='*.png' \
-              '(sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bap]-[A-Za-z0-9-]{10,})' . ; then
+              '(sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bap]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer [A-Za-z0-9._~+/-]{20,})' dist ; then
             echo "FAIL: key-shaped string found (lines not printed)" | tee -a secret.log
             exit 1
           fi
@@ -75,10 +94,16 @@ jobs:
           CHROME_ZIP="browser-agent-extension-chrome-v1.0.${{ github.run_number }}.zip"
           FIREFOX_ZIP="browser-agent-extension-firefox-unsigned-v1.0.${{ github.run_number }}.zip"
           ANDROID_ZIP="browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.zip"
+          ANDROID_CRX="browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.crx"
           (cd dist/chrome && zip -qr "../../$CHROME_ZIP" .)
           (cd dist/firefox && zip -qr "../../$FIREFOX_ZIP" .)
           (cd dist/android && zip -qr "../../$ANDROID_ZIP" .)
-          sha256sum "$CHROME_ZIP" "$FIREFOX_ZIP" "$ANDROID_ZIP" | tee SHA256SUMS.txt
+          # Packed .crx for Lemur import. The RSA key is generated
+          # ephemerally inside the script, never committed/logged;
+          # the extension ID therefore changes every release (no
+          # update continuity — see README).
+          node scripts/pack-crx.mjs "$ANDROID_ZIP" "$ANDROID_CRX" | tee crx.log
+          sha256sum "$CHROME_ZIP" "$FIREFOX_ZIP" "$ANDROID_ZIP" "$ANDROID_CRX" | tee SHA256SUMS.txt
           cp SHA256SUMS.txt sha256.log
           {
             echo "## Browser Agent build v1.0.${{ github.run_number }}"
@@ -95,6 +120,7 @@ jobs:
             browser-agent-extension-chrome-v1.0.${{ github.run_number }}.zip
             browser-agent-extension-firefox-unsigned-v1.0.${{ github.run_number }}.zip
             browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.zip
+            browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.crx
             SHA256SUMS.txt
 
       - name: Failure summary (exact failing lines)
@@ -104,7 +130,7 @@ jobs:
           {
             echo "## CI failure — exact failing lines"
             echo '```'
-            for f in test.log build.log secret.log sha256.log; do
+            for f in test.log build.log secret.log sha256.log crx.log; do
               if [ -f "$f" ]; then
                 echo "--- $f (fail/error lines) ---"
                 grep -inE 'fail|error|not ok' "$f" | head -n 100 || true
@@ -137,10 +163,12 @@ jobs:
           TAG="v1.0.${{ github.run_number }}"
           CHROME_ZIP="browser-agent-extension-chrome-v1.0.${{ github.run_number }}.zip"
           FIREFOX_ZIP="browser-agent-extension-firefox-unsigned-v1.0.${{ github.run_number }}.zip"
+          ANDROID_ZIP="browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.zip"
+          ANDROID_CRX="browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.crx"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "FAIL: release $TAG already exists — refusing to overwrite published assets." >&2
             exit 1
           fi
-          gh release create "$TAG" "$CHROME_ZIP" "$FIREFOX_ZIP" "$ANDROID_ZIP" SHA256SUMS.txt \
+          gh release create "$TAG" "$CHROME_ZIP" "$FIREFOX_ZIP" "$ANDROID_ZIP" "$ANDROID_CRX" SHA256SUMS.txt \
             --title "Browser Agent $TAG" \
-            --notes "Chrome: unzip, then Load unpacked the extracted folder (manifest.json at its root), Chrome 121+. Firefox: the firefox-unsigned zip is NOT installable as-is — it is the AMO submission package; a signed XPI from AMO (unlisted) is required for persistent install (see README/docs). Android: browser-agent-extension-android-lemur zip for Lemur Browser (Quetta fallback), phone proof owed. SHA256SUMS.txt has checksums for all zips."
+            --notes "Chrome: unzip, then Load unpacked the extracted folder (manifest.json at its root), Chrome 121+. Firefox: the firefox-unsigned zip is NOT installable as-is — it is the AMO submission package; a signed XPI from AMO (unlisted) is required for persistent install (see README/docs). Android: browser-agent-extension-android-lemur .zip and packed .crx for Lemur Browser (Quetta fallback), panel opens as a tab, phone proof owed. The .crx is signed with an ephemeral CI key, so its extension ID changes every release (no update continuity; remove the old one before installing a new .crx). SHA256SUMS.txt has checksums for all assets."

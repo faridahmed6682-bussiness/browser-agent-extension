@@ -37,7 +37,9 @@ var Logic = (function () {
    * may be spaces, dashes or dots (dotted card numbers, split codes
    * like 48-39). Runs of 6+ digits become a placeholder; short
    * numbers (prices, counts, years) survive. */
-  var DIGIT_RE = /[0-9\u09E6-\u09EF]/g;
+  /* ASCII + Bengali + Arabic-Indic + Extended Arabic-Indic digits. */
+  var DIGIT_CHARS = '0-9\u09E6-\u09EF\u0660-\u0669\u06F0-\u06F9';
+  var DIGIT_RE = new RegExp('[' + DIGIT_CHARS + ']', 'g');
   function digitCount(m) {
     var n = String(m).match(DIGIT_RE);
     return n ? n.length : 0;
@@ -47,37 +49,89 @@ var Logic = (function () {
   function redactDigits(text, opts) {
     var min = opts && opts.secretContext ? 4 : 6;
     return String(text == null ? '' : text).replace(
-      /\+?[0-9\u09E6-\u09EF](?:[0-9\u09E6-\u09EF]|[ .-](?=[0-9\u09E6-\u09EF]))*[0-9\u09E6-\u09EF]/g,
+      new RegExp('\\+?[' + DIGIT_CHARS + '](?:[ .\\/-]?[' + DIGIT_CHARS + '])*', 'g'),
       function (m) {
         return digitCount(m) >= min ? '[সংখ্যা গোপন]' : m;
       });
   }
 
-  var SECRET_WORD_SRC = '(?:otp|one[- ]?time|passcode|password|passphrase|verification|\\bcode\\b|\\bpin\\b|cvv|cvc|কোড|পাসওয়ার্ড|গোপন|পিন)';
+  var SECRET_WORD_SRC = '(?:otp|one[- ]?time|passcode|password|passphrase|verification|recovery code|api[ _-]?key|access token|\\bcode\\b|\\bpin\\b|mpin|cvv|cvc|কোড|পাসওয়ার্ড|গোপন|পিন)';
   var SECRET_CONTEXT_RE = new RegExp(SECRET_WORD_SRC, 'i');
 
   /* Free text (goal, history, typed text, title): 6+ digit runs always;
    * a 4-5 digit run (incl. split 48-39 and Bengali digits) is hidden
    * when a secret word sits near it, so a goal naming a code cannot
    * leak the code to the model. */
+  /* Emails and key-shaped strings never reach the model, wherever
+   * they appear (goal, excerpt, label, typed text, history). */
+  function redactKeyShaped(text) {
+    var t = String(text == null ? '' : text);
+    t = t.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[ইমেইল গোপন]');
+    t = t.replace(/\bBearer\s+[A-Za-z0-9._~+\/-]{8,}=*/gi, 'Bearer [গোপন]');
+    t = t.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g, '[গোপন]');
+    t = t.replace(/\b(?:sk|gsk|ghp|gho|ghu|ghs|ghr|github_pat|AIza|xox[baprs]|AKIA|ASIA)[A-Za-z0-9_-]{8,}\b/g, '[গোপন]');
+    t = t.replace(/\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd)\s*[:=]\s*\S+/gi,
+      '$1=[গোপন]');
+    t = t.replace(/\b[A-Za-z0-9_-]{40,}\b/g, function (m) {
+      return /[A-Za-z]/.test(m) && /[0-9]/.test(m) ? '[গোপন]' : m;
+    });
+    return t;
+  }
   function redactSensitiveText(text) {
-    var t = redactDigits(text);
-    var num = '([0-9\\u09E6-\\u09EF]{2,5}(?:[-. ][0-9\\u09E6-\\u09EF]{2,4})?)';
-    t = t.replace(new RegExp('(' + SECRET_WORD_SRC + '[^0-9\\u09E6-\\u09EF,;.]{0,25}?)' + num + '(?![0-9\\u09E6-\\u09EF])', 'gi'),
+    var t = redactKeyShaped(redactDigits(text));
+    /* Split codes next to a secret word: 48-39, 48/39, 4.8.3.9,
+     * 4 8 3 9, Bengali/Arabic-Indic digits alike. */
+    var num = '([' + DIGIT_CHARS + '](?:[ .\\/-]?[' + DIGIT_CHARS + ']){2,7})';
+    t = t.replace(new RegExp('(' + SECRET_WORD_SRC + '[^' + DIGIT_CHARS + ',;.]{0,25}?)' + num +
+      '(?![' + DIGIT_CHARS + '])', 'gi'),
       function (m, pre, n) { return digitCount(n) >= 4 ? pre + '[সংখ্যা গোপন]' : m; });
-    t = t.replace(new RegExp('(?<![0-9\\u09E6-\\u09EF])' + num + '([^0-9\\u09E6-\\u09EF,;.]{0,20}?' + SECRET_WORD_SRC + ')', 'gi'),
+    t = t.replace(new RegExp('(?<![' + DIGIT_CHARS + '])' + num +
+      '([^' + DIGIT_CHARS + ',;.]{0,20}?' + SECRET_WORD_SRC + ')', 'gi'),
       function (m, n, post) { return digitCount(n) >= 4 ? '[সংখ্যা গোপন]' + post : m; });
     return t;
   }
+  function hasSensitiveText(text) {
+    var t = String(text == null ? '' : text);
+    return redactSensitiveText(t) !== t || SECRET_CONTEXT_RE.test(t);
+  }
 
-  var SENSITIVE_PATH_SEG = /^(otp|code|pin|verify|verification|reset|token|password|passwd|auth|session|secret|key|confirm|magic|invite|recovery)$/i;
+  var SENSITIVE_PATH_SEG = /^(otp|code|pin|verify|verification|reset|token|password|passwd|auth|session|secret|key|confirm|magic|invite|recovery|callback)$/i;
+  /* Compound segments count too: reset-password, otp-verify,
+   * password-reset, auth-callback, verify-email, magic-link. */
+  function isSensitiveSegment(seg) {
+    var decoded = String(seg || '');
+    try { decoded = decodeURIComponent(decoded); } catch (e) {}
+    var tokens = decoded.toLowerCase().split(/[-_.]+/);
+    if (tokens.some(function (t) { return SENSITIVE_PATH_SEG.test(t); })) return true;
+    var compact = decoded.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return /(resetpassword|passwordreset|otpverify|verifyotp|magiclink|accesstoken|authtoken|recoverycode)/.test(compact);
+  }
+  function isTokenSegment(seg) {
+    var decoded = String(seg || '');
+    try { decoded = decodeURIComponent(decoded); } catch (e) {}
+    return /@/.test(decoded) ||
+      /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}$/.test(decoded) ||
+      /^[0-9a-f]{16,}$/i.test(decoded) ||
+      (/^[A-Za-z0-9_-]{20,}$/.test(decoded) && /[A-Za-z]/.test(decoded) && /[0-9]/.test(decoded)) ||
+      redactKeyShaped(decoded) !== decoded;
+  }
   /* URLs sent to the model: origin + path only. Query/fragment and
    * embedded credentials are stripped; sensitive path segments
    * (/otp/4839, /reset/<token>, /users/<email>) and long token-like
    * segments are redacted. Non-http schemes never leak their payload:
    * mailto:/tel:/javascript:/data: become scheme placeholders. */
+  /* Browsers strip tab/CR/LF inside URLs, so java\tscript: IS a
+   * javascript: URL. Normalise before any scheme decision. */
+  function schemeOf(raw) {
+    var norm = String(raw == null ? '' : raw).replace(/[\t\r\n]/g, '')
+      .replace(/^[\u0000-\u0020]+/, '');
+    var m = norm.match(/^([a-z][a-z0-9+.-]*):/i);
+    return m ? m[1].toLowerCase() : '';
+  }
   function redactUrl(url) {
     var raw = String(url == null ? '' : url).trim();
+    var sch0 = schemeOf(raw);
+    if (sch0 && sch0 !== 'http' && sch0 !== 'https') return sch0 + ':[hidden]';
     if (!raw) return '';
     var scheme = raw.match(/^([a-z][a-z0-9+.-]*):/i);
     if (scheme && !/^https?$/i.test(scheme[1])) {
@@ -91,11 +145,9 @@ var Logic = (function () {
         var prev = i > 0 ? segs[i - 1] : '';
         var decoded = seg;
         try { decoded = decodeURIComponent(seg); } catch (e) {}
-        if (SENSITIVE_PATH_SEG.test(prev) ||
-            /@/.test(decoded) ||
+        if (isSensitiveSegment(prev) ||
             (/^(users?|accounts?|profile|members?)$/i.test(prev) && /@|\./.test(decoded)) ||
-            /^[0-9a-f]{16,}$/i.test(seg) ||
-            (/^[A-Za-z0-9_-]{20,}$/.test(seg) && /[A-Za-z]/.test(seg) && /[0-9]/.test(seg))) {
+            isTokenSegment(seg)) {
           segs[i] = '[hidden]';
         }
       }
@@ -114,10 +166,8 @@ var Logic = (function () {
   function redactDestination(url, currentUrl) {
     var raw = String(url == null ? '' : url).trim();
     if (!raw) return '';
-    var scheme = raw.match(/^([a-z][a-z0-9+.-]*):/i);
-    if (scheme && !/^https?$/i.test(scheme[1])) {
-      return scheme[1].toLowerCase() + ':[hidden]';
-    }
+    var sch = schemeOf(raw);
+    if (sch && sch !== 'http' && sch !== 'https') return sch + ':[hidden]';
     try {
       var u = currentUrl ? new URL(raw, currentUrl) : new URL(raw);
       var out = redactUrl(u.href);
@@ -155,13 +205,22 @@ var Logic = (function () {
       parts.tag || '', parts.type || '', parts.href || '', parts.name || '',
       parts.id || '', form.id || '', form.name || '',
       hashString(form.action || parts.formAction || ''),
+      hashString(parts.formActionAttr || ''),
+      /* State is identity: a toggled checkbox, an expanded/collapsed
+       * control or a changed field value is not the control the
+       * snapshot showed. Value enters only as a hash; secret values
+       * are null in descriptors, so nothing secret is hashed. */
+      parts.checked ? 'checked' : '', parts.selected ? 'selected' : '',
+      parts.pressed ? 'pressed' : '',
+      parts.expanded === true ? 'expanded' : (parts.expanded === false ? 'collapsed' : ''),
+      parts.value != null && parts.value !== '' ? hashString(String(parts.value)) : '',
       parts.contextHash || (parts.ancestorContext ? hashString(cleanText(parts.ancestorContext, 500)) : '')
     ].join('|'));
   }
 
   /* ---------- safety classification ---------- */
 
-  var SECRET_LABEL_RE = /(password|passphrase|passcode|one[- ]?time|otp|verification code|security code|auth code|tfa|2fa|cvv|cvc|card number|cardnumber|credit card|debit card|expiry|expiration|valid thru|পাসওয়ার্ড|যাচাইকরণ কোড|কার্ড নম্বর|কার্ডের নম্বর|গোপন কোড|গোপন নম্বর|ওটিপি|কোড দিন|পিন দিন|কোডটি দিন|পিনটি দিন)/i;
+  var SECRET_LABEL_RE = /(password|passphrase|passcode|one[- ]?time|otp|verification code|security code|auth code|recovery code|backup code|api[ _-]?key|access token|auth token|\bpin\b|mpin|tfa|2fa|cvv|cvc|card number|cardnumber|credit card|debit card|expiry|expiration|valid thru|পাসওয়ার্ড|যাচাইকরণ কোড|কার্ড নম্বর|কার্ডের নম্বর|গোপন কোড|গোপন নম্বর|ওটিপি|কোড দিন|পিন দিন|কোডটি দিন|পিনটি দিন|পিন)/i;
   var CAPTCHA_RE = /(recaptcha|hcaptcha|turnstile|captcha|g-recaptcha|h-captcha|cf-turnstile)/i;
   var PAYMENT_RE = /(checkout|payment|pay now|card number|পেমেন্ট|কার্ড নম্বর|কার্ডের নম্বর)/i;
 
@@ -180,8 +239,8 @@ var Logic = (function () {
     return String(v == null ? '' : v).toLowerCase().replace(/[^a-z0-9]/g, '');
   }
 
-  var SECRET_IDENT_RE = /\b(pass|password|passwd|pwd|passphrase|passcode|otp|totp|mfa|2fa|tfa|one time|verification|pin|cvv|cvc|card number|cc number|cc csc|secret|auth token|access token|auth code|security code|tfa code|expiry|expiration)\b/;
-  var SECRET_COMPACT_RE = /(password|passphrase|passcode|cardnumber|ccnum|ccnumber|authcode|securitycode|tfacode|verificationcode|onetimecode)/;
+  var SECRET_IDENT_RE = /\b(pass|password|passwd|pwd|passphrase|passcode|otp|totp|mfa|2fa|tfa|one time|verification|pin|mpin|cvv|cvc|card number|cc number|cc csc|secret|auth token|access token|api key|recovery code|backup code|auth code|security code|tfa code|expiry|expiration)\b/;
+  var SECRET_COMPACT_RE = /(password|passphrase|passcode|cardnumber|ccnum|ccnumber|authcode|securitycode|tfacode|verificationcode|onetimecode|apikey|accesstoken|authtoken|recoverycode|backupcode|mpin)/;
   var CODE_LABEL_RE = /(^|\s)(code|কোড)(\s|$)/i;
   var NON_SECRET_CODE_RE = /(coupon|promo|voucher|discount|referral|postal|zip|country|dial|area|কুপন|প্রোমো|ছাড়)/i;
 
@@ -211,13 +270,16 @@ var Logic = (function () {
     var formCompact = identCompact([form.id, form.name, form.action].join(' '));
     if (SECRET_IDENT_RE.test(ident)) return true;
     if (SECRET_COMPACT_RE.test(compact)) return true;
-    if (/^(pass|pwd|pin|otp)$/.test(compact)) return true;
+    if (/^(pass|pwd|pin|otp|mpin)$/.test(compact)) return true;
+    /* Split-code boxes named digit1/digit2/... (or code1/pin1)
+     * are secret even when the surrounding form says nothing. */
+    if (/^(digit|otpdigit|code|pin)\d+$/.test(compact)) return true;
     if (SECRET_LABEL_RE.test(label)) return true;
     if (/^\s*verification\s*[:：]?\s*$/i.test(String(el.labelFull || el.label || ''))) return true;
     if (/\b\d\s*-?\s*digit\s+code\b/i.test(label)) return true;
     if (/(কোড|পিন)\s*(দিন|লিখুন|বসান)/.test(label)) return true;
-    var otpForm = /(otp|one time|verif|tfa|2fa|mfa)/.test(formText) ||
-      /(verifyotp|otpform|otpverify)/.test(formCompact);
+    var otpForm = /(otp|one time|verif|tfa|2fa|mfa|pin|mpin|bkash)/.test(formText) ||
+      /(verifyotp|otpform|otpverify|pinform|enterpin)/.test(formCompact);
     /* Split OTP boxes (code1/pin1/d1) and bland fields inside an OTP /
      * verify-otp form are secret whatever their own label says. */
     if (otpForm) {
@@ -286,7 +348,10 @@ var Logic = (function () {
     for (i = 0; i < signals.length; i++) {
       var sigText = [signals[i].className, signals[i].id, signals[i].title,
         signals[i].ariaLabel, signals[i].src].join(' ');
-      if (CAPTCHA_RE.test(sigText)) {
+      /* A bare [data-sitekey] widget (no captcha class/id) is still
+       * a CAPTCHA: the descriptor carries the boolean, never the
+       * sitekey value. */
+      if (signals[i].dataSitekey || signals[i].hasSitekey || CAPTCHA_RE.test(sigText)) {
         if (reasons.indexOf('captcha') === -1) reasons.push('captcha');
         detail.push('captcha:' + hashString(sigText));
         break;
@@ -328,10 +393,22 @@ var Logic = (function () {
       safety.reasons.join(',') + '|' + safety.detail.join(',');
   }
 
-  var CONSEQUENTIAL_RE = /\b(send|post|publish|share|delete|remove|buy|pay|payment|order|subscribe|unsubscribe|transfer|submit|confirm|checkout|purchase|complete purchase|complete order|place order|confirm order|proceed|yes|agree|accept|save|sign up|register|log ?out|deactivate|close account|book|booking|reserve|reservation|donate|donation|approve|authorize|authorise|allow|withdraw|withdrawal)\b/i;
+  var CONSEQUENTIAL_RE = /\b(send|post|publish|share|delete|remove|buy|pay|payment|order|subscribe|unsubscribe|transfer|submit|confirm|checkout|purchase|complete purchase|complete order|place order|confirm order|proceed|yes|agree|accept|save|sign up|register|log ?in|sign ?in|verify|authenticate|log ?out|deactivate|close account|book|booking|reserve|reservation|donate|donation|approve|authorize|authorise|allow|withdraw|withdrawal)\b/i;
+  /* Auth / reveal-secret actions confirm even in Allow mode, like
+   * payment/delete: a JS Log in / Verify button (no form, no href)
+   * and a Show-password toggle are never routine clicks. */
+  var AUTH_RE = /\b(log ?in|sign ?in|verify|authenticate|show password|reveal password|hide password)\b/i;
+  var AUTH_BN = ['লগইন', 'সাইন ইন', 'যাচাই করুন', 'পাসওয়ার্ড দেখান', 'পাসওয়ার্ড লুকান'];
+  function isAuthElement(el) {
+    if (!el) return false;
+    var t = labelTextOf(el);
+    if (AUTH_RE.test(t) || AUTH_RE.test(identTextOf(el))) return true;
+    return AUTH_BN.some(function (w) { return t.indexOf(w) !== -1; });
+  }
   var CONSEQUENTIAL_BN = ['পাঠান', 'পাঠিয়ে দিন', 'পোস্ট করুন', 'মুছুন', 'মুছে ফেলুন', 'কিনুন', 'অর্ডার',
     'পেমেন্ট', 'প্রকাশ করুন', 'শেয়ার করুন', 'সাবস্ক্রাইব', 'আনসাবস্ক্রাইব', 'নিশ্চিত করুন', 'সাবমিট করুন',
-    'জমা দিন', 'হ্যাঁ', 'এগিয়ে যান', 'সম্পন্ন করুন', 'টাকা পাঠান', 'বুক করুন', 'অনুমোদন', 'সংরক্ষণ করুন', 'তুলুন'];
+    'জমা দিন', 'হ্যাঁ', 'এগিয়ে যান', 'সম্পন্ন করুন', 'টাকা পাঠান', 'বুক করুন', 'অনুমোদন', 'সংরক্ষণ করুন', 'তুলুন',
+    'লগইন করুন', 'লগইন', 'সাইন ইন', 'যাচাই করুন', 'পাসওয়ার্ড দেখান'];
   var PAYMENT_DELETE_RE = /\b(pay|payment|checkout|purchase|buy|order|delete|remove|unsubscribe|deactivate|close account|withdraw|donate)\b/i;
   var PAYMENT_DELETE_BN = ['পেমেন্ট', 'কিনুন', 'অর্ডার', 'মুছুন', 'মুছে ফেলুন', 'আনসাবস্ক্রাইব'];
   var SENSITIVE_PATH_RE = /\/(delete|remove|checkout|payment|pay|order\/confirm|confirm-order|place-order|subscribe|unsubscribe|transfer|withdraw|donate|deactivate|close-account)(\/|$|\?)/i;
@@ -360,13 +437,22 @@ var Logic = (function () {
   /* Consequential = recognised label OR structural signal: icon-only
    * id/name (deleteBtn, pay_now), a submit control, a consequential
    * form action, or an href to checkout/payment/order-confirm/etc. */
+  /* formaction on the submit control overrides the form action:
+   * it is the real destination and must be captured and gated. */
+  function effectiveFormAction(el) {
+    if (!el) return '';
+    var form = el.formContext || {};
+    return el.formActionAttr || form.defaultSubmitAction ||
+      form.action || el.formAction || '';
+  }
   function isConsequentialElement(el) {
     if (!el) return false;
     if (isConsequentialLabel(el)) return true;
     if (CONSEQUENTIAL_RE.test(identTextOf(el))) return true;
     var type = String(el.type || '').toLowerCase();
     var form = el.formContext || {};
-    var formText = identWords([form.id, form.name, form.label, form.action || el.formAction].join(' '));
+    var formText = identWords([form.id, form.name, form.label,
+      effectiveFormAction(el)].join(' '));
     if (type === 'submit' || type === 'image') {
       if (!/(search|খুঁজুন)/.test(formText + ' ' + labelTextOf(el).toLowerCase())) return true;
     }
@@ -380,9 +466,11 @@ var Logic = (function () {
     if (isPaymentOrDeleteLabel(el)) return true;
     if (PAYMENT_DELETE_RE.test(identTextOf(el))) return true;
     var form = el.formContext || {};
-    var formText = identWords([form.id, form.name, form.label, form.action || el.formAction].join(' '));
+    var formText = identWords([form.id, form.name, form.label,
+      effectiveFormAction(el)].join(' '));
     if (/(checkout|payment|purchase|order|delete|remove|unsubscribe|withdraw|donate)/.test(formText)) return true;
-    return /(checkout|payment|purchase|order\/confirm|delete|remove|unsubscribe|withdraw)/.test(String(el.href || '').toLowerCase());
+    return /(checkout|payment|purchase|order\/confirm|delete|remove|unsubscribe|withdraw)/.test(
+      (String(el.href || '') + ' ' + effectiveFormAction(el)).toLowerCase());
   }
 
   function isSearchContext(target) {
@@ -403,9 +491,8 @@ var Logic = (function () {
     opts = opts || {};
     var raw = String(rawDest || '').trim();
     if (!raw || raw === '#') return null;
-    var scheme = raw.match(/^([a-z][a-z0-9+.-]*):/i);
-    if (scheme && !/^https?$/i.test(scheme[1])) {
-      var sch = scheme[1].toLowerCase();
+    var sch = schemeOf(raw);
+    if (sch && sch !== 'http' && sch !== 'https') {
       if (sch === 'javascript' || sch === 'data' || sch === 'vbscript' || sch === 'file') {
         return { confirm: false, blocked: 'bad-scheme', reason: 'bad-scheme' };
       }
@@ -450,40 +537,47 @@ var Logic = (function () {
     if (!acts || !target) return { confirm: false, reason: 'routine' };
     if (action.a === 'type' && action.submit) {
       var form = target.formContext || {};
-      var formText = identWords([form.id, form.name, form.label, form.action || target.formAction].join(' '));
-      var dest = destinationDecision(form.action || target.formAction || '', opts);
+      var formText = identWords([form.id, form.name, form.label,
+        effectiveFormAction(target)].join(' '));
+      var dest = destinationDecision(effectiveFormAction(target), opts);
       if (dest && dest.blocked) return dest;
       /* Enter in a JS-handled form (no action) or a chat/message box
        * sends something: confirm unless it is a search box. */
       var jsChat = !isSearchContext(target) &&
         ((target.formContext && !(form.action || target.formAction)) ||
          /(message|chat|comment|reply|মেসেজ|মন্তব্য)/i.test(labelTextOf(target) + ' ' + identTextOf(target)));
-      var submitRisk = isConsequentialElement(target) || jsChat ||
-        /(checkout|payment|purchase|order|delete|send|post|publish|subscribe|transfer|confirm)/.test(formText);
+      var submitRisk = isConsequentialElement(target) || jsChat || isAuthElement(target) ||
+        /(checkout|payment|purchase|order|delete|send|post|publish|subscribe|transfer|confirm|log ?in|sign ?in|verify|auth)/.test(formText);
       if (dest && dest.confirm) return dest;
       if (!submitRisk) return { confirm: false, reason: 'routine-submit' };
-      if (mode === 'allow' && !isPaymentOrDeleteElement(target) && !jsChat) {
+      if (mode === 'allow' && !isPaymentOrDeleteElement(target) && !isAuthElement(target) &&
+          !/(log ?in|sign ?in|verify|auth)/.test(formText) && !jsChat) {
         return { confirm: false, reason: 'allow-mode' };
       }
       return { confirm: true, reason: jsChat ? 'js-submit' : 'submit-consequential' };
     }
     /* click */
     var form2 = target.formContext || {};
-    var clickDest = String(target.href || '') ||
+    /* formaction is gated even on a type=button control: JS may
+     * submit through it, and its destination is what matters. */
+    var clickDest = String(target.href || '') || String(target.formActionAttr || '') ||
       ((String(target.type || '').toLowerCase() === 'submit' ||
         String(target.type || '').toLowerCase() === 'image')
-        ? (form2.action || target.formAction || '') : '');
+        ? effectiveFormAction(target) : '');
     var dest2 = destinationDecision(clickDest, {
       origin: opts.origin, currentUrl: opts.currentUrl,
       siteModes: opts.siteModes,
-      targetAttr: target.targetAttr || form2.target || ''
+      targetAttr: target.formTargetAttr || target.targetAttr || form2.target || ''
     });
     if (dest2 && (dest2.blocked || dest2.confirm)) return dest2;
-    if (!isConsequentialElement(target)) return { confirm: false, reason: 'routine' };
-    if (mode === 'allow' && !isPaymentOrDeleteElement(target)) {
+    if (!isConsequentialElement(target) && !isAuthElement(target)) {
+      return { confirm: false, reason: 'routine' };
+    }
+    if (mode === 'allow' && !isPaymentOrDeleteElement(target) && !isAuthElement(target)) {
       return { confirm: false, reason: 'allow-mode' };
     }
-    return { confirm: true, reason: isPaymentOrDeleteElement(target) ? 'payment-or-delete' : 'consequential' };
+    return { confirm: true, reason: isPaymentOrDeleteElement(target) ? 'payment-or-delete'
+      : (isAuthElement(target) ? 'auth' : 'consequential') };
   }
 
   function isPrivateHost(hostname) {
@@ -537,6 +631,7 @@ var Logic = (function () {
     if (el.selected) marks.push('selected');
     if (el.expanded === true) marks.push('expanded');
     if (el.expanded === false) marks.push('collapsed');
+    if (el.pressed) marks.push('pressed');
     if (el.focused) marks.push('focused');
     if (el.fold === 'below') marks.push('below-fold');
     if (el.fold === 'above') marks.push('above-fold');
@@ -567,7 +662,7 @@ var Logic = (function () {
       else if (el.value != null && el.value !== '') {
         var v = String(el.value);
         /* A bare 4-8 digit value in a field is treated as a code. */
-        if (/^[0-9\u09E6-\u09EF][0-9\u09E6-\u09EF .-]*[0-9\u09E6-\u09EF]$/.test(v.trim()) &&
+        if (new RegExp('^[' + DIGIT_CHARS + '][' + DIGIT_CHARS + ' .\\/-]*[' + DIGIT_CHARS + ']$').test(v.trim()) &&
             digitCount(v) >= 4 && digitCount(v) <= 8 && isInputLike(el)) {
           line += ' val=(hidden)';
         } else {
@@ -609,7 +704,13 @@ var Logic = (function () {
       snapshot.url || '', snapshot.title || '', snapshot.domHash || '',
       snapshot.textHash || '',
       (snapshot.elements || []).map(function (e) {
-        return [e.ref, e.fingerprint || '', e.disabled ? 1 : 0, e.checked ? 1 : 0].join(':');
+        return [e.ref, e.fingerprint || '', e.disabled ? 1 : 0, e.checked ? 1 : 0,
+          e.selected ? 1 : 0, e.pressed ? 1 : 0,
+          e.expanded === true ? 'x' : (e.expanded === false ? 'c' : ''),
+          e.value != null && e.value !== '' ? hashString(String(e.value)) : '',
+          (e.options || []).map(function (o) {
+            return hashString(String(o.label != null ? o.label : o)) + (o.selected ? '*' : '');
+          }).join('.')].join(':');
       }).join(',')
     ].join('|'));
   }
@@ -855,6 +956,12 @@ var Logic = (function () {
     prev = prev || {}; next = next || {};
     var prevKeys = laneKeys(prev);
     var nextKeys = laneKeys(next);
+    /* freshKeys = keys pasted in THIS edit. When the caller merges
+     * old + pasted keys and the origin changed, only the newly
+     * pasted keys may bind to the new origin — merged old keys are
+     * dropped, never carried across providers. */
+    var freshKeys = Array.isArray(next.freshKeys)
+      ? laneKeys({ keys: next.freshKeys }) : null;
     var out = {
       id: next.id || prev.id, name: next.name || '', baseUrl: next.baseUrl || '',
       model: next.model || '', key: nextKeys[0] || '', keys: nextKeys,
@@ -863,19 +970,38 @@ var Logic = (function () {
     };
     var newOrigin = originOf(out.baseUrl);
     if (!nextKeys.length) return out;
+    var bound = prev.keyOrigin || '';
+    if (freshKeys !== null) {
+      if (bound && bound === newOrigin) {
+        out.keyOrigin = bound; /* same origin: merged keys stay */
+      } else if (freshKeys.length) {
+        out.keys = freshKeys; out.key = freshKeys[0];
+        out.keyOrigin = newOrigin;
+        out.cooldownUntil = 0;
+      } else if (bound && bound !== newOrigin) {
+        out.key = ''; out.keys = []; /* origin changed, nothing fresh */
+      } else {
+        out.keyOrigin = ''; /* legacy unbound: never silently rebind */
+      }
+      return out;
+    }
     var sameKeys = prevKeys.length === nextKeys.length &&
       prevKeys.every(function (k, i) { return k === nextKeys[i]; });
     if (sameKeys) {
-      var bound = prev.keyOrigin || '';
-      /* Legacy lane with no recorded binding: do NOT silently rebind
-       * the old key to whatever baseUrl is present now. It stays
-       * unbound (unusable) until the user re-enters/re-saves a key. */
       if (!bound) { out.keyOrigin = ''; return out; }
       if (bound !== newOrigin) { out.key = ''; out.keys = []; return out; }
       out.keyOrigin = bound;
     } else {
-      out.keyOrigin = newOrigin; /* freshly entered keys bind here */
-      out.cooldownUntil = 0;     /* a fixed key clears cooldown */
+      /* Without freshKeys the caller asserts nextKeys were entered
+       * for this origin; drop any that are also previous keys when
+       * the origin changed, so a merged list cannot smuggle them. */
+      if (bound && bound !== newOrigin && prevKeys.length) {
+        var kept = nextKeys.filter(function (k) { return prevKeys.indexOf(k) === -1; });
+        out.keys = kept; out.key = kept[0] || '';
+        if (!kept.length) return out;
+      }
+      out.keyOrigin = newOrigin;
+      out.cooldownUntil = 0;
     }
     return out;
   }
@@ -1019,7 +1145,7 @@ var Logic = (function () {
     ].join('\n');
     var user = 'লক্ষ্য: ' + redactSensitiveText(cleanText(opts.goal || '', 1000)) + '\n' +
       (historyText ? 'ইতিহাস:\n' + historyText : '') +
-      (opts.notice ? 'বিশেষ নোট: ' + cleanText(opts.notice, 300) + '\n' : '') +
+      (opts.notice ? 'বিশেষ নোট: ' + redactSensitiveText(cleanText(opts.notice, 300)) + '\n' : '') +
       'বর্তমান পেজ:\n' + (opts.snapshotText || '') + '\nএকটি JSON action দাও।';
     return [
       { role: 'system', content: system },
@@ -1256,10 +1382,25 @@ var Logic = (function () {
     return hashString(String(origin || '') + '|' +
       cleanText(goal || '', 300).toLowerCase());
   }
+  /* A navigate step is cacheable only as a clean origin+path URL:
+   * no query/fragment (credential or search terms), no embedded
+   * credentials, no sensitive path segment. Anything else is not
+   * stored at all — a redacted URL would replay to the wrong page,
+   * and a raw one would persist a credential in storage. */
+  function isCacheableNavigateUrl(url) {
+    var u;
+    try { u = new URL(String(url || '')); } catch (e) { return false; }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    if (u.username || u.password || u.search || u.hash) return false;
+    if (u.pathname.split('/').some(isSensitiveSegment)) return false;
+    if (u.pathname.split('/').some(isTokenSegment)) return false;
+    if (hasSensitiveText(u.pathname)) return false;
+    return true;
+  }
   function isCacheableStep(step) {
     if (!step) return false;
-    if (step.a === 'navigate' || step.a === 'scroll' ||
-        step.a === 'back' || step.a === 'wait') return true;
+    if (step.a === 'navigate') return isCacheableNavigateUrl(step.url);
+    if (step.a === 'scroll' || step.a === 'back' || step.a === 'wait') return true;
     if (step.a === 'click') {
       return !!step.fingerprint && !step.consequential && !step.secret;
     }
@@ -1311,12 +1452,14 @@ var Logic = (function () {
     HARD_MAX_STEPS: HARD_MAX_STEPS, WALL_MS: WALL_MS,
     PRESETS: PRESETS,
     clampMaxSteps: clampMaxSteps, cleanText: cleanText, redactDigits: redactDigits,
-    redactSensitiveText: redactSensitiveText, redactUrl: redactUrl,
+    redactSensitiveText: redactSensitiveText, redactKeyShaped: redactKeyShaped,
+    hasSensitiveText: hasSensitiveText, schemeOf: schemeOf, redactUrl: redactUrl,
     redactDestination: redactDestination, digitCount: digitCount,
     hashString: hashString, fingerprint: fingerprint,
     isSecretElement: isSecretElement, isSensitiveValueElement: isSensitiveValueElement,
     classifySafety: classifySafety, safetyAckKey: safetyAckKey,
-    isConsequentialLabel: isConsequentialLabel,
+    isConsequentialLabel: isConsequentialLabel, isAuthElement: isAuthElement,
+    effectiveFormAction: effectiveFormAction,
     isConsequentialElement: isConsequentialElement,
     isPaymentOrDeleteLabel: isPaymentOrDeleteLabel,
     isPaymentOrDeleteElement: isPaymentOrDeleteElement,
@@ -1346,6 +1489,7 @@ var Logic = (function () {
     classifyChange: classifyChange,
     parseLocalCommand: parseLocalCommand,
     routeCacheKey: routeCacheKey, isCacheableStep: isCacheableStep,
+    isCacheableNavigateUrl: isCacheableNavigateUrl,
     findRouteTarget: findRouteTarget, pruneRouteCache: pruneRouteCache,
     percentile: percentile, timingSummary: timingSummary
   };

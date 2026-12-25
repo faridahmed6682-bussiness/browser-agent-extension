@@ -84,6 +84,7 @@ One GitHub Release per version, assets named with browser + version, no spaces, 
 browser-agent-extension-chrome-v1.0.<run_number>.zip
 browser-agent-extension-firefox-unsigned-v1.0.<run_number>.zip
 browser-agent-extension-android-lemur-v1.0.<run_number>.zip
+browser-agent-extension-android-lemur-v1.0.<run_number>.crx
 SHA256SUMS.txt
 ```
 
@@ -95,7 +96,7 @@ SHA256SUMS.txt
   browser-agent-extension-firefox-signed-v1.0.<run_number>.xpi
   ```
 
-- [ ] Release title: `Browser Agent v1.0.<run_number>` (as the workflow creates it; tag is `v1.0.<run_number>`). Release notes: install steps per browser, the Firefox unsigned-zip caveat, the Android Lemur zip, and `SHA256SUMS.txt` checksums.
+- [ ] Release title: `Browser Agent v1.0.<run_number>` (as the workflow creates it; tag is `v1.0.<run_number>`). Release notes: install steps per browser, the Firefox unsigned-zip caveat, the Android Lemur zip + packed .crx (ephemeral signing key: extension ID changes every release, no update continuity), and `SHA256SUMS.txt` checksums.
 - [ ] Do not mark routine releases as "pre-release" — the newest one should show as "Latest". Reserve pre-release for genuinely experimental builds.
 
 ## 7. Version scheme: `v1.0.<run_number>`
@@ -110,7 +111,8 @@ SHA256SUMS.txt
 
 - [ ] No API keys, tokens or passwords in this repo, ever — extension code is shipped to every user and is fully readable. Each user's own model/provider key stays in the extension's local storage (`storage.local`) on their device, entered by the user in settings; there is no developer server, and no key is embedded in the extension or committed here.
 - [ ] The release workflow needs **no repo secrets** (`GITHUB_TOKEN` + `contents: write`, §5). If AMO signing is automated later, AMO API credentials go in Settings → Secrets and variables → Actions at that point — not before, and never in chat/files.
-- [ ] Settings → Code security: enable **Dependabot alerts** and **secret scanning + push protection** (free on public repos). Push protection is the backstop that blocks a key being committed by accident.
+- [ ] Settings → Code security: enable **Dependabot alerts** and **secret scanning + push protection** (free on public repos). Push protection is the backstop that blocks an API key being committed by accident.
+- [ ] Settings → Code security → **Private vulnerability reporting: enable** — `SECURITY.md` tells reporters to use Security → Report a vulnerability, which only works when this is on. Verify the "Report a vulnerability" button is visible on the Security tab (private reporting checklist).
 - [ ] `.gitignore` must cover build output (`dist/`, `*.zip`, `*.xpi`), `node_modules/` if applicable, and any local env files (`.env*`) before the first push.
 
 ## 9. AMO (Firefox) signing — manual step after each release
@@ -148,7 +150,10 @@ these are the v1 systems (see README "v1 vs later" table):
       only click/type/scroll/navigate/back/wait/done/ask; history sent.
 - [ ] (3) Observe → confirm: snapshot before every action;
       confirmation card on recognised consequential actions.
-      (Route cache/replay is later — do not claim it.)
+      Limited route cache/replay is v1: only clean navigate (no
+      query/fragment/credentials/sensitive path), scroll/back/wait
+      and non-consequential clicks; never type/secret/consequential
+      steps or sensitive goals; replay revalidates, model self-heals.
 - [ ] (4) Ask / per-site Allow-Ask-Block, ref expiry, pre-action
       visible+enabled check; payment/delete confirm even in Allow.
 - [ ] (5) Role/name/ref snapshot, stale-ref error (mismatch = stale,
@@ -161,7 +166,7 @@ these are the v1 systems (see README "v1 vs later" table):
       (100 refs, capped excerpt), 5-minute wall clock, Stop works
       during model calls and cards.
 - [ ] (9) Multi-lane failover incl. 400/404/422 lane errors and
-      bad-JSON cooldown; key bound to its provider origin, HTTPS-only
+      bad-JSON cooldown; API key bound to its provider origin, HTTPS-only
       base URLs.
 - [ ] Pinned tab: panel shows origin+title before start; guessed tab
       asks first; per-site mode follows the pinned tab's origin.
@@ -177,11 +182,14 @@ these are the v1 systems (see README "v1 vs later" table):
 - [ ] Bulk keys: per-provider paste box (line/comma/space), dedupe,
       masked count+last-4 only, storage.local only, test-all sequential
       with timeout, clear per provider, 429/401 rotation across keys
-      then providers, cooldown by key hash. User's own keys only; no
+      then providers, cooldown by API-key hash. User's own API keys only; no
       quota-evasion claims anywhere.
-- [ ] Android Lemur variant: no sidePanel permission/key,
-      action.default_popup=panel.html, sidePanel calls guarded;
-      Quetta same zip fallback; Kiwi not recommended (archived
-      Jan 2025, old Chromium). Phone proof owed.
+- [ ] Android Lemur variant: no sidePanel permission, NO action
+      popup (a popup closes on the secret step) — action.onClicked
+      opens the panel as a full tab; packed .crx + .zip assets,
+      .crx signed with an ephemeral CI key (ID changes per
+      release, no update continuity, key never committed/logged);
+      Quetta same .crx/.zip fallback; Kiwi not recommended
+      (archived Jan 2025, old Chromium). Phone proof owed.
 - [ ] Not claimed anywhere: Cypress/Lightpanda, stealth evasion,
       paid cloud, Edge support, Firefox Android phone proof.

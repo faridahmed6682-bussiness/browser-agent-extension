@@ -2,7 +2,7 @@
 
 ## What this add-on does
 
-Browser Agent is a bring-your-own-key AI browser agent. The user opens
+Browser Agent is a bring-your-own-API-key AI browser agent. The user opens
 the panel on a web page, writes an instruction (Bengali-first UI), and
 the add-on reads the pinned tab's page (visible text, element labels,
 non-secret field values, link hrefs with query/fragment stripped),
@@ -38,8 +38,16 @@ agents request broad host access. Mitigations:
   origin it was entered for (changing provider clears it), sent only
   to that provider over HTTPS (base URL must be https; the sole http
   exception is a user-configured localhost dev endpoint), and never
-  logged. Bulk keys per provider are stored the same way, shown
-  masked (count + last 4), tested via GET /models sequentially.
+  logged. Bulk API keys per provider are stored the same way, shown
+  masked (count + last 4), tested via GET /models sequentially;
+  changing the provider origin drops old API keys (only newly pasted
+  ones bind to the new origin).
+- Limited route cache (v1, on-device `storage.local` only): a
+  successful route may be replayed with per-step revalidation, but
+  only clean navigate steps (no query/fragment/credentials/
+  sensitive path), scroll/back/wait and non-consequential clicks
+  are stored — never typed text, secret/consequential steps, or
+  sensitive goals. Any mismatch falls back to the model.
 - If host access is missing/revoked, the panel explains in Bengali
   and requests it from the Start click; without it the agent does
   not run.
@@ -62,7 +70,7 @@ https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/do
 3. In Settings, pick a preset (Gemini/Groq/OpenRouter) or a custom
    OpenAI-compatible endpoint and enter **your own** API key (free
    tiers exist at each preset provider). The developer cannot supply
-   a key.
+   an API key.
 4. Give a simple instruction, e.g. "find the price on this page".
    Watch the numbered badges/cursor, the step log, and try Stop.
 5. Open a login page and start a task: the agent must pause on the

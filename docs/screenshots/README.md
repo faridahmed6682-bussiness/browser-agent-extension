@@ -11,7 +11,7 @@ Planned shots, in order:
 3. `03-confirm-card.png` — confirmation card with destination.
 4. `04-secret-pause.png` — pause card on a login page (no real secrets).
 5. `05-bulk-keys.png` — settings bulk-key box, masked count + last-4.
-6. `06-lemur-android.png` — Lemur popup panel on Android (phone proof).
+6. `06-lemur-android.png` — Lemur panel-as-tab on Android (phone proof).
 7. `demo.gif` — short real run, stop button visible.
 
 Rules: no real API keys, passwords, OTPs, card numbers or personal
