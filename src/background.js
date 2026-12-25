@@ -276,10 +276,17 @@ if (typeof globalThis !== 'undefined') {
       masked: ghDevice.masked || ''
     };
   }
+  var ghDevicePersistChain = Promise.resolve();
   function ghDevicePersist() {
     var store = ghDeviceStore();
-    if (!store) return Promise.resolve();
-    return Promise.resolve(store.set({ baGithubDevice: ghDevice })).catch(function () {});
+    if (!store) return Promise.resolve(false);
+    var snapshot = ghDevice ? JSON.parse(JSON.stringify(ghDevice)) : null;
+    var write = ghDevicePersistChain.then(function () {
+      return Promise.resolve(store.set({ baGithubDevice: snapshot }))
+        .then(function () { return true; }, function () { return false; });
+    });
+    ghDevicePersistChain = write.then(function () {}, function () {});
+    return write;
   }
   function ghDeviceSchedule() {
     if (ghDeviceTimer) { clearTimeout(ghDeviceTimer); ghDeviceTimer = null; }
@@ -338,12 +345,12 @@ if (typeof globalThis !== 'undefined') {
         credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
         signal: controller ? controller.signal : undefined
       }).then(function (r) {
-        if (fetchTimer) clearTimeout(fetchTimer);
         return r.json().catch(function () { return null; }).then(function (data) {
           if (r.status >= 500 && !(data && data.access_token)) return { error: 'network' };
           return data;
         });
       }).then(function (data) {
+        if (fetchTimer) clearTimeout(fetchTimer);
         if (generation !== ghDeviceGeneration || !ghDevice || ghDevice.status !== 'pending') return ghDevicePublic();
         var parsed = GH.parseAccessTokenResponse(data);
         if (parsed.status === 'pending') {
@@ -373,7 +380,7 @@ if (typeof globalThis !== 'undefined') {
             : Promise.reject(new Error('no-storage'));
           return save.then(function () {
             if (generation !== ghDeviceGeneration) {
-              if (local && !ghDevice) {
+              if (local) {
                 return Promise.resolve(local.set({ baGithubToken: '' }))
                   .catch(function () {}).then(function () { return ghDevicePublic(); });
               }
@@ -385,11 +392,10 @@ if (typeof globalThis !== 'undefined') {
             return ghDeviceFinish('error', 'storage');
           });
         }
-        if (parsed.status === 'error' && (parsed.error === 'bad-response' || parsed.error === 'unknown' || parsed.error === 'network')) {
+        if (parsed.status === 'error' && (parsed.error !== 'incorrect_client' && parsed.error !== 'device_flow_disabled' && parsed.error !== 'incorrect_device_code')) {
           ghDevice.networkFailures = (ghDevice.networkFailures || 0) + 1;
-          if (ghDevice.networkFailures > 8) return ghDeviceFinish('error', 'network');
-          ghDevice.nextPollAt = Date.now() + Math.max(ghDevice.intervalMs,
-            Math.min(30000, ghDevice.intervalMs * ghDevice.networkFailures));
+          ghDevice.nextPollAt = Math.min(ghDevice.expiresAt, Date.now() + Math.max(ghDevice.intervalMs,
+            Math.min(30000, ghDevice.intervalMs * ghDevice.networkFailures)));
           return ghDevicePersist().then(function () { ghDeviceSchedule(); return ghDevicePublic(); });
         }
         if (parsed.status === 'expired') return ghDeviceFinish('expired', parsed.error);
@@ -399,9 +405,8 @@ if (typeof globalThis !== 'undefined') {
         if (fetchTimer) clearTimeout(fetchTimer);
         if (generation !== ghDeviceGeneration || !ghDevice || ghDevice.status !== 'pending') return ghDevicePublic();
         ghDevice.networkFailures = (ghDevice.networkFailures || 0) + 1;
-        if (ghDevice.networkFailures > 8) return ghDeviceFinish('error', 'network');
-        ghDevice.nextPollAt = Date.now() + Math.max(ghDevice.intervalMs,
-          Math.min(30000, ghDevice.intervalMs * ghDevice.networkFailures));
+        ghDevice.nextPollAt = Math.min(ghDevice.expiresAt, Date.now() + Math.max(ghDevice.intervalMs,
+          Math.min(30000, ghDevice.intervalMs * ghDevice.networkFailures)));
         ghDevice.updatedAt = Date.now();
         return ghDevicePersist().then(function () {
           ghDeviceSchedule(); return ghDevicePublic();
@@ -417,12 +422,13 @@ if (typeof globalThis !== 'undefined') {
   }
   function ghDeviceRestore() {
     if (ghDeviceRestored) return Promise.resolve();
+    var restoreGeneration = ghDeviceGeneration;
     var store = ghDeviceStore();
     if (!store) { ghDeviceRestored = true; return Promise.resolve(); }
     return Promise.resolve(store.get(['baGithubDevice'])).then(function (data) {
       ghDeviceRestored = true;
       var saved = data && data.baGithubDevice;
-      if (saved && typeof saved === 'object' && !ghDevice) {
+      if (saved && typeof saved === 'object' && !ghDevice && restoreGeneration === ghDeviceGeneration) {
         ghDevice = saved;
         if (ghDevice.status === 'pending') {
           if (Date.now() > (ghDevice.expiresAt || 0)) {
@@ -432,7 +438,7 @@ if (typeof globalThis !== 'undefined') {
           }
         }
       }
-    }).catch(function () { ghDeviceRestored = true; });
+    }).catch(function () { ghDeviceRestored = false; });
   }
   if (api.alarms && api.alarms.onAlarm) {
     api.alarms.onAlarm.addListener(function (alarm) {
@@ -532,9 +538,9 @@ if (typeof globalThis !== 'undefined') {
             credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
             signal: startController ? startController.signal : undefined
           }).then(function (r) {
-            if (startTimer) clearTimeout(startTimer);
             return r.json().catch(function () { return null; });
           }).then(function (data) {
+            if (startTimer) clearTimeout(startTimer);
             if (startGeneration !== ghDeviceGeneration) {
               sendResponse({ ok: false, error: 'cancelled' }); return;
             }
@@ -552,7 +558,14 @@ if (typeof globalThis !== 'undefined') {
               nextPollAt: Date.now() + Math.max(5000, parsed.interval * 1000),
               networkFailures: 0, error: '', masked: '', updatedAt: Date.now()
             };
-            return ghDevicePersist().then(function () {
+            return ghDevicePersist().then(function (persisted) {
+              if (startGeneration !== ghDeviceGeneration) {
+                sendResponse({ ok: false, error: 'cancelled' }); return;
+              }
+              if (!persisted) {
+                ghDevice = null;
+                sendResponse({ ok: false, error: 'storage' }); return;
+              }
               ghDeviceSchedule();
               var out = ghDevicePublic();
               out.ok = true;

@@ -75,11 +75,11 @@ test('mock flow: pending -> slow_down -> authorized token saved', async () => {
   for (let i = 0; i < 50 && !(bodies.length >= 1 && session.baGithubDevice.nextPollAt > Date.now()); i++) await new Promise(r => setTimeout(r, 80));
   let out = await ask();
   assert.equal(out.status, 'pending');
-  session.baGithubDevice.nextPollAt = 0;
+  for (let i = 0; i < 700 && bodies.length < 2; i++) await new Promise(r => setTimeout(r, 10));
   out = await ask();
   assert.equal(out.status, 'pending');
   assert.ok(session.baGithubDevice.intervalMs >= 10000, 'slow_down increased interval');
-  session.baGithubDevice.nextPollAt = 0;
+  for (let i = 0; i < 1200 && bodies.length < 3; i++) await new Promise(r => setTimeout(r, 10));
   out = await ask();
   assert.equal(out.status, 'ok');
   assert.equal(local.baGithubToken, 'gho_mocktoken123456');

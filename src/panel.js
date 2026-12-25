@@ -7038,7 +7038,11 @@ if (typeof globalThis !== 'undefined') {
       var retryBtn = $('gh-device-retry');
       var checkBtn = $('gh-device-check');
       var cancelBtn = $('gh-device-cancel');
-      if (!st || st.status === 'idle') { if (banner) banner.hidden = true; return false; }
+      if (!st || st.status === 'idle') {
+        if (banner) banner.hidden = true;
+        if (devBtn) { devBtn.disabled = false; devBtn.textContent = 'Device লগইন (public repo)'; }
+        return false;
+      }
       if (banner) banner.hidden = false;
       if (codeEl && st.userCode) codeEl.textContent = st.userCode;
       var verifyLink = $('gh-verify-link');
@@ -7103,9 +7107,12 @@ if (typeof globalThis !== 'undefined') {
       };
       tick();
     }
+    var deviceStartInFlight = false;
     async function startGithubDeviceLogin() {
-      if (!GH) return;
+      if (!GH || deviceStartInFlight) return;
+      deviceStartInFlight = true;
       stopDevicePolling();
+      var retryBtn0 = $('gh-device-retry'); if (retryBtn0) retryBtn0.disabled = true;
       if (devBtn) { devBtn.disabled = true; devBtn.textContent = 'কোড তৈরি হচ্ছে…'; }
       var st = await sendBg({ type: 'github-device-start' }).catch(function () { return null; });
       if (!st || st.status !== 'pending') {
@@ -7115,8 +7122,12 @@ if (typeof globalThis !== 'undefined') {
         var checkBtn = $('gh-device-check'); if (checkBtn) checkBtn.hidden = true;
         deviceMessage('GitHub থেকে কোড আনা যায়নি — ইন্টারনেট দেখে “নতুন কোড নিন” চাপুন।', 'error');
         log('GitHub Device Flow শুরু হয়নি।', 'err');
+        deviceStartInFlight = false;
+        if (retryBtn) retryBtn.disabled = false;
         return;
       }
+      deviceStartInFlight = false;
+      var retryBtn1 = $('gh-device-retry'); if (retryBtn1) retryBtn1.disabled = false;
       renderDeviceStatus(st);
       watchDeviceStatus();
     }
