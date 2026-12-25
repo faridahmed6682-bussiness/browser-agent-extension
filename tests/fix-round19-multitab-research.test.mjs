@@ -124,8 +124,8 @@ test('Gemini Search Grounding builder keeps key in header and parses safe source
 });
 
 test('panel exposes fastResearch toggle and handles multi-tab + fetch_page', () => {
-  assert.match(panelHtml, /id="fastResearch" type="checkbox"/);
-  assert.match(panelJs, /fastResearch: false,/);
+  assert.match(panelHtml, /id="fastResearch" type="checkbox" checked/);
+  assert.match(panelJs, /fastResearch: true,/);
   assert.match(panelJs, /function fetchPublicPageSafe/);
   assert.match(panelJs, /function runGeminiGroundedResearch/);
   assert.match(panelJs, /action\.a === 'new_tab'/);

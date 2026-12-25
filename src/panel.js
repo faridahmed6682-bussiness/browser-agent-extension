@@ -1423,7 +1423,7 @@ if (typeof globalThis !== 'undefined') {
     longRunMode: false,
     visionFallback: false,
     showBadges: false,
-    fastResearch: false,
+    fastResearch: true,
     compactA11y: true,
     wakeLock: null,
     activeCheckpoint: null,
@@ -2426,7 +2426,8 @@ if (typeof globalThis !== 'undefined') {
       state.longRunMode = !!(extra && extra.longRunMode);
       state.visionFallback = !!(extra && extra.visionFallback);
       state.showBadges = !!(extra && extra.showBadges);
-      state.fastResearch = !!(extra && extra.fastResearch);
+      state.fastResearch = extra && typeof extra.fastResearch === 'boolean'
+        ? extra.fastResearch : true;
       var longEl = $('longRunMode');
       if (longEl) longEl.checked = state.longRunMode;
       var visEl = $('visionFallback');
@@ -4452,14 +4453,14 @@ if (typeof globalThis !== 'undefined') {
         return { ok: false, error: 'unsupported-content-type' };
       }
       var raw = (await res.text()).slice(0, 180000);
-      var titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(raw);
-      var title = titleMatch ? Logic.htmlToReadableText(titleMatch[1], 140) : '';
-      var isJson = ct.indexOf('application/json') !== -1;
-      var text = isJson
-        ? Logic.redactSensitiveText(raw.slice(0, Logic.MAX_FETCH_TEXT))
-        : Logic.htmlToReadableText(raw, Logic.MAX_FETCH_TEXT);
-      var links = isJson ? [] : Logic.extractLinksFromHtml(raw, finalUrl, 8);
-      return { ok: true, url: Logic.redactUrl(finalUrl), title: title, text: text, links: links };
+      var parsedPayload = Logic.parseTablessSearchPayload(finalUrl, raw, ct);
+      return {
+        ok: true,
+        url: parsedPayload.url || Logic.redactUrl(finalUrl),
+        title: parsedPayload.title || '',
+        text: parsedPayload.text || '',
+        links: parsedPayload.links || []
+      };
     } catch (e) {
       return { ok: false, error: 'fetch-failed' };
     } finally {
@@ -4470,36 +4471,147 @@ if (typeof globalThis !== 'undefined') {
   async function runGeminiGroundedResearch(goal, lanes, deadline) {
     var keys = Logic.geminiKeysFromLanes(lanes || []);
     if (!keys.length) return { ok: false, reason: 'no-gemini-key' };
-    var model = 'gemini-2.5-flash';
+    var models = [];
     for (var li = 0; li < (lanes || []).length; li++) {
       var l = lanes[li];
       if (l && l.enabled !== false && Logic.providerKind(l) === 'gemini' && l.model) {
-        model = String(l.model).replace(/^models\//, '') || model;
-        break;
+        var cleanedModel = String(l.model).replace(/^models\//, '');
+        if (cleanedModel && models.indexOf(cleanedModel) === -1) models.push(cleanedModel);
       }
     }
-    var req = Logic.buildGeminiSearchGroundingRequest({ key: keys[0], model: model }, goal);
-    if (!req) return { ok: false, reason: 'no-request' };
-    var timeout = Math.min(20000, Logic.modelTimeoutMs(deadline, Date.now(), 20000));
-    if (timeout <= 0) return { ok: false, reason: 'deadline' };
-    var controller = new AbortController();
-    var timer = setTimeout(function () { controller.abort(); }, timeout);
-    try {
-      var res = await fetch(req.url, {
-        method: 'POST',
-        headers: req.headers,
-        body: req.body,
-        credentials: 'omit',
-        signal: controller.signal
-      });
-      if (!res.ok) return { ok: false, reason: 'http-' + res.status };
-      var data = await res.json();
-      return Logic.parseGeminiGroundingResponse(data);
-    } catch (e) {
-      return { ok: false, reason: 'grounding-failed' };
-    } finally {
-      clearTimeout(timer);
+    if (models.indexOf('gemini-2.5-flash') === -1) models.push('gemini-2.5-flash');
+    var lastReason = 'grounding-failed';
+    for (var ki = 0; ki < keys.length && ki < 4; ki++) {
+      for (var mi = 0; mi < models.length; mi++) {
+        if (state.stopRequested) return { ok: false, reason: 'stopped' };
+        var timeout = Math.min(20000, Logic.modelTimeoutMs(deadline, Date.now(), 20000));
+        if (timeout <= 0) return { ok: false, reason: 'deadline' };
+        var req = Logic.buildGeminiSearchGroundingRequest({ key: keys[ki], model: models[mi] }, goal);
+        if (!req) continue;
+        var controller = new AbortController();
+        var timer = setTimeout(function () { controller.abort(); }, timeout);
+        try {
+          var res = await fetch(req.url, {
+            method: 'POST',
+            headers: req.headers,
+            body: req.body,
+            credentials: 'omit',
+            signal: controller.signal
+          });
+          if (!res.ok) {
+            lastReason = 'http-' + res.status;
+            if (res.status === 401 || res.status === 403 || res.status === 429) break;
+            continue;
+          }
+          var data = await res.json();
+          var parsed = Logic.parseGeminiGroundingResponse(data);
+          if (parsed && parsed.ok) return parsed;
+          lastReason = 'empty-grounding';
+        } catch (e) {
+          lastReason = 'grounding-failed';
+        } finally {
+          clearTimeout(timer);
+        }
+      }
     }
+    return { ok: false, reason: lastReason };
+  }
+
+  async function runTablessFetchResearch(goal, researchNotes, history, deadline) {
+    var searchUrls = Logic.buildTablessSearchUrls(goal);
+    var candidateLinks = [];
+    var seenLinks = {};
+    var addLinks = function (links) {
+      (links || []).forEach(function (lnk) {
+        if (!lnk || !lnk.url || seenLinks[lnk.url] || candidateLinks.length >= 12) return;
+        seenLinks[lnk.url] = true;
+        candidateLinks.push(lnk);
+      });
+    };
+    if (searchUrls.length) {
+      var initial = await Promise.allSettled(
+        searchUrls.map(function (u) { return fetchPublicPageSafe(u, deadline); })
+      );
+      if (state.stopRequested) return { ok: false, reason: 'stopped', notes: researchNotes };
+      initial.forEach(function (item) {
+        if (item.status !== 'fulfilled' || !item.value || !item.value.ok) return;
+        var val = item.value;
+        if (val.text) {
+          researchNotes = Logic.appendResearchNote(researchNotes, {
+            url: val.url,
+            title: val.title,
+            summary: val.text.slice(0, 320)
+          });
+        }
+        addLinks(val.links);
+      });
+    }
+    var notice = '';
+    for (var step = 1; step <= 4; step++) {
+      if (state.stopRequested || Date.now() >= deadline) {
+        return { ok: false, reason: 'stopped', notes: researchNotes };
+      }
+      var candText = candidateLinks.map(function (l, idx) {
+        return (idx + 1) + '. ' + l.label + ' — ' + l.url;
+      }).join('\n');
+      var msgs = Logic.buildTablessResearchMessages({
+        goal: goal,
+        researchNotesText: Logic.formatResearchNotes(researchNotes),
+        candidateLinksText: candText,
+        history: history,
+        notice: notice,
+        forceDone: step === 4
+      });
+      var resp = await askModel(msgs, deadline);
+      if (state.stopRequested) return { ok: false, reason: 'stopped', notes: researchNotes };
+      if (!resp || !resp.ok || !resp.action) break;
+      var act = resp.action;
+      if (act.a === 'done') {
+        var refs = (researchNotes || []).filter(function (n) { return n && n.url; }).map(function (n, idx) {
+          return (idx + 1) + '. ' + (n.title || n.url) + ' — ' + n.url;
+        });
+        return {
+          ok: true,
+          done: true,
+          text: act.note + (refs.length ? '\n\nসোর্সসমূহ:\n' + refs.join('\n') : ''),
+          notes: researchNotes
+        };
+      }
+      if (act.a === 'ask') {
+        return { ok: true, done: true, ask: true, text: act.note, notes: researchNotes };
+      }
+      var targetUrl = (act.a === 'fetch_page' || act.a === 'navigate' || act.a === 'new_tab') ? act.url : '';
+      if (targetUrl && Logic.isPublicHttpUrl(targetUrl)) {
+        log('ব্যাকগ্রাউন্ড রিড (ট্যাব ছাড়াই): ' + Logic.redactUrl(targetUrl), 'step');
+        var fetched = await fetchPublicPageSafe(targetUrl, deadline);
+        if (state.stopRequested) return { ok: false, reason: 'stopped', notes: researchNotes };
+        if (fetched && fetched.ok) {
+          researchNotes = Logic.appendResearchNote(researchNotes, {
+            url: fetched.url,
+            title: fetched.title,
+            summary: fetched.text.slice(0, 320)
+          });
+          addLinks(fetched.links);
+          history.push({ summary: 'ট্যাববিহীন রিড: ' + fetched.url });
+          notice = 'পড়া হয়েছে (' + fetched.url + '): ' + fetched.text.slice(0, 380);
+        } else {
+          history.push({ summary: 'ট্যাববিহীন রিড ব্যর্থ: ' + Logic.redactUrl(targetUrl) });
+          notice = 'ওই লিংক থেকে তথ্য নেওয়া যায়নি — অন্য লিংক বা সংগৃহীত নোট দিয়ে উত্তর দাও।';
+        }
+      } else {
+        notice = 'শুধু fetch_page (পাবলিক https লিংক) অথবা done ব্যবহার করো — ট্যাব খোলা বা navigate নিষিদ্ধ।';
+      }
+    }
+    if (researchNotes.length) {
+      var fallbackSummary = Logic.formatResearchNotes(researchNotes);
+      return {
+        ok: true,
+        done: true,
+        text: 'ট্যাব না খুলেই প্রাপ্ত তথ্যের সারসংক্ষেপ:\n\n' + fallbackSummary,
+        notes: researchNotes
+      };
+    }
+    return { ok: false, reason: 'no-tabless-results', notes: researchNotes };
   }
 
   function describeAction(action, snapshot) {
@@ -4808,6 +4920,43 @@ if (typeof globalThis !== 'undefined') {
     };
 
     try {
+      var tablessResearch = !localAction && state.fastResearch &&
+        Logic.isResearchGoal(goal) && !Logic.wantsBrowserTabResearch(goal);
+      if (tablessResearch) {
+        persistRunState('running');
+        var preTabless = await interruptBoundary();
+        if (preTabless.stop) return;
+        log('দ্রুত রিসার্চ মোড: কোনো ব্রাউজার ট্যাব না খুলেই সোর্স খুঁজছি…', 'step');
+        var grounded = await runGeminiGroundedResearch(goal, runSettings.lanes, deadline);
+        if (stopped()) return;
+        if (grounded && grounded.ok) {
+          var srcLines = (grounded.sources || []).map(function (s, idx) {
+            researchNotes = Logic.appendResearchNote(researchNotes, {
+              url: s.url, title: s.title, summary: 'Search Grounding source'
+            });
+            return (idx + 1) + '. ' + s.title + ' — ' + s.url;
+          });
+          var fullAnswer = grounded.text +
+            (srcLines.length ? '\n\nসোর্সসমূহ:\n' + srcLines.join('\n') : '');
+          runOutcome = 'done';
+          log(fullAnswer, 'done');
+          miniStep('রিসার্চ শেষ — নতুন কাজ বলতে মাইক চাপুন', true);
+          return;
+        }
+        log('ব্যাকগ্রাউন্ড fetch দিয়ে ট্যাব না খুলেই একাধিক সোর্স পড়ছি…', 'step');
+        var tablessRes = await runTablessFetchResearch(goal, researchNotes, history, deadline);
+        if (stopped()) return;
+        if (tablessRes && tablessRes.notes) researchNotes = tablessRes.notes;
+        if (tablessRes && tablessRes.done && tablessRes.text) {
+          runOutcome = 'done';
+          log(tablessRes.text, tablessRes.ask ? 'step' : 'done');
+          miniStep('রিসার্চ শেষ — নতুন কাজ বলতে মাইক চাপুন', true);
+          return;
+        }
+        log('ট্যাব না খুলে কোনো ফলাফল আনা যায়নি। ব্রাউজার ট্যাব খুলে রিসার্চ করাতে চাইলে "ট্যাব খুলে রিসার্চ করো" লিখুন অথবা সেটিংসে "দ্রুত রিসার্চ মোড" বন্ধ করুন।', 'err');
+        return;
+      }
+
       /* Pin exactly one tab for the whole run and show it before
        * starting; a guessed (fallback) tab needs explicit approval. */
       var cand = await pinnedTabCandidate();
@@ -4961,28 +5110,6 @@ if (typeof globalThis !== 'undefined') {
         }
         /* Local plan cancelled by a correction: model loop below
          * replans with the corrected goal. */
-      }
-
-      /* Optional fast tabless research via Gemini Search Grounding. */
-      if (state.fastResearch && !localAction && Logic.isResearchGoal(goal)) {
-        log('দ্রুত রিসার্চ মোড: ট্যাব না খুলেই সার্চ গ্রাউন্ডিং দিয়ে একাধিক সোর্স খুঁজছি…', 'step');
-        var grounded = await runGeminiGroundedResearch(goal, runSettings.lanes, deadline);
-        if (stopped()) return;
-        if (grounded && grounded.ok) {
-          var srcLines = (grounded.sources || []).map(function (s, idx) {
-            researchNotes = Logic.appendResearchNote(researchNotes, {
-              url: s.url, title: s.title, summary: 'Search Grounding source'
-            });
-            return (idx + 1) + '. ' + s.title + ' — ' + s.url;
-          });
-          var fullAnswer = grounded.text +
-            (srcLines.length ? '\n\nসোর্সসমূহ:\n' + srcLines.join('\n') : '');
-          runOutcome = 'done';
-          log(fullAnswer, 'done');
-          miniStep('রিসার্চ শেষ — নতুন কাজ বলতে মাইক চাপুন', true);
-          return;
-        }
-        log('সার্চ গ্রাউন্ডিং থেকে ফল আসেনি (' + ((grounded && grounded.reason) || 'fallback') + ') — ব্রাউজার/মাল্টি-ট্যাব ও ব্যাকগ্রাউন্ড fetch দিয়ে চালিয়ে যাচ্ছি।', 'step');
       }
 
       /* Non-navigate goal on a restricted tab: explain in Bengali.
