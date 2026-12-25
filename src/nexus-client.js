@@ -17,7 +17,8 @@
    * longer alphanumeric pairing tokens (6..256 chars). */
   function isPlausiblePairingCode(raw) {
     var c = normalizePairingCode(raw);
-    return c.length >= 6 && c.length <= 256 && /^[A-Za-z0-9._~+/=]+$/.test(c);
+    if (/^\d{6}$/.test(c)) return true;
+    return c.length >= 16 && c.length <= 256 && /^[A-Za-z0-9._~+/=]+$/.test(c);
   }
   function isValidPairingId(raw) {
     var id = String(raw == null ? '' : raw).trim();
@@ -30,10 +31,14 @@
     return '••••' + id.slice(-4);
   }
   function authHeaders(pairingId) {
-    return {
-      'Content-Type': 'application/json',
-      'x-nexus-pairing': String(pairingId || '').trim()
-    };
+    var id = String(pairingId || '').trim();
+    /* Live server issues ext_<pairingId> and expects Bearer (raw id
+     * collides with Firebase token parsing); older pairingId form
+     * uses x-nexus-pairing. Support both, never send both. */
+    if (/^ext_[0-9a-fA-F]{32}$/.test(id)) {
+      return { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + id };
+    }
+    return { 'Content-Type': 'application/json', 'x-nexus-pairing': id };
   }
   function extractPairingId(data) {
     if (!data || typeof data !== 'object') return '';
@@ -66,19 +71,28 @@
     if (!data || data.success === false) return { ok: false, error: 'bad-response' };
     var pairingId = extractPairingId(data);
     if (!pairingId) return { ok: false, error: 'missing-pairing-id' };
+    var extToken = typeof data.extensionToken === 'string'
+      && /^ext_[0-9a-fA-F]{32}$/.test(data.extensionToken) ? data.extensionToken : '';
     var check;
     try {
-      check = await fetchFn(SERVER_ORIGIN + '/api/models/chain', {
+      check = await fetchFn(SERVER_ORIGIN + (extToken ? '/api/auth/me' : '/api/models/chain'), {
         method: 'GET',
-        headers: authHeaders(pairingId),
+        headers: authHeaders(extToken || pairingId),
         credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
         signal: signal
       });
     } catch (e) { return { ok: false, error: 'network' }; }
     if (check.status === 401 || check.status === 403) return { ok: false, error: 'verify-' + check.status };
     if (!check.ok) return { ok: false, error: 'verify-' + check.status };
+    if (extToken) {
+      var me = await check.json().catch(function () { return null; });
+      if (!me || !me.pairingId || String(me.pairingId)!==String(pairingId) || !me.registered || me.revoked) {
+        return { ok: false, error: 'verify-me' };
+      }
+    }
     return {
       ok: true,
+      token: extToken || pairingId,
       pairingId: pairingId,
       label: typeof data.label === 'string' ? data.label.slice(0, 60) : '',
       masked: maskPairingId(pairingId)

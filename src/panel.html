@@ -76,10 +76,11 @@
           </div>
           <div id="gh-login-box" class="cw-login">
             <label for="gh-client-id" class="field-label">GitHub OAuth Client ID (Device Flow, secret নয়)</label>
-            <input id="gh-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="যেমন: Ov23li…" aria-label="GitHub OAuth Client ID">
+            <input id="gh-client-id" type="text" autocomplete="off" spellcheck="false" value="Ov23lijyGxPIk4IApC26" placeholder="যেমন: Ov23li…" aria-label="GitHub OAuth Client ID" readonly>
             <div class="row cw-row">
-              <button id="gh-device-btn" type="button" class="btn-secondary">Device লগইন</button>
+              <button id="gh-device-btn" type="button" class="btn-secondary">Device লগইন (public repo)</button>
               <button id="gh-pat-toggle" type="button" class="btn-ghost btn-compact">অথবা টোকেন</button>
+              <a id="fix-ci-btn" href="https://github.com/faridahmed6682-bussiness/browser-agent-extension/actions/workflows/auto-fix.yml" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-compact cw-link">🛠️ Fix CI</a>
             </div>
             <div id="gh-pat-box" hidden>
               <label for="gh-pat-input" class="field-label">Fine-grained token (শুধু storage-এ mask হয়ে থাকে)</label>

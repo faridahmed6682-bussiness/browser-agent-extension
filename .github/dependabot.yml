@@ -1,0 +1,54 @@
+# Dependabot: free for public repos. Weekly, grouped, low-noise.
+# PRs land as dependabot/ branches; the auto-fix loop deliberately
+# ignores those (dependency bumps get human review, not an LLM patch).
+version: 2
+updates:
+  # Keep actions/checkout, actions/setup-node etc. current. This is
+  # also the path to SHA-pinning later: Dependabot updates pins too.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    labels:
+      - dependencies
+      - github-actions
+    commit-message:
+      prefix: 'ci'
+    # Wait a week after a release before proposing it, so a
+    # compromised/yanked version is caught by others first.
+    cooldown:
+      default-days: 7
+    groups:
+      # Minor/patch only: major bumps arrive as individual PRs
+      # for deliberate review, never bundled into a group.
+      actions:
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
+
+  # The repo currently has no runtime dependencies and CI runs no
+  # npm install; this entry is here so that if a dependency is ever
+  # added, update PRs start automatically instead of being forgotten.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    labels:
+      - dependencies
+      - npm
+    commit-message:
+      prefix: 'deps'
+    cooldown:
+      default-days: 7
+    groups:
+      # Minor/patch grouped; majors individual (see above).
+      npm-minor-patch:
+        update-types:
+          - minor
+          - patch

@@ -53,7 +53,7 @@ export function androidManifest(version = pkg.version) {
 
 export function firefoxManifest(version = pkg.version) {
   const m = baseManifest(version);
-  m.background = { scripts: ['logic.js', 'background.js'] };
+  m.background = { scripts: ['logic.js', 'github-client.js', 'background.js'] };
   m.sidebar_action = { default_panel: 'panel.html', default_title: 'ব্রাউজার এজেন্ট' };
   m.browser_specific_settings = {
     gecko: {

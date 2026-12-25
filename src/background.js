@@ -288,7 +288,7 @@ if (typeof globalThis !== 'undefined') {
       }
       if (msg.type === 'capture-visible-tab') {
         /* Reject content-script callers; only the extension panel may request a capture. */
-        if (sender.tab && sender.url && !/^((chrome|moz|chrome-extension|moz-extension):|extension:)/.test(sender.url)) {
+        if (!sender.url || !/^((chrome|moz|chrome-extension|moz-extension):|extension:)/.test(sender.url)) {
           sendResponse({ ok: false, error: 'panel-only' });
           return;
         }
@@ -314,19 +314,19 @@ if (typeof globalThis !== 'undefined') {
       }
       if (msg.type === 'github-device-start' || msg.type === 'github-device-poll' || msg.type === 'github-api') {
         /* Reject content-script callers: GitHub auth & API run only for the panel. */
-        if (sender.tab && sender.url && !/^((chrome|moz|chrome-extension|moz-extension):|extension:)/.test(sender.url)) {
+        if (!sender.url || !/^((chrome|moz|chrome-extension|moz-extension):|extension:)/.test(sender.url)) {
           sendResponse({ ok: false, error: 'panel-only' });
           return;
         }
         var GH = globalThis.BrowserAgentGitHub;
         if (!GH) { sendResponse({ ok: false, error: 'missing-helper' }); return; }
         if (msg.type === 'github-device-start') {
-          var cid = String(msg.clientId || '').trim();
+          var cid = GH.DEFAULT_CLIENT_ID;
           if (!GH.isValidClientId(cid)) { sendResponse({ ok: false, error: 'bad-client-id' }); return; }
           fetch(GH.GITHUB_ORIGIN + '/login/device/code', {
             method: 'POST',
             headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: 'client_id=' + encodeURIComponent(cid) + '&scope=' + encodeURIComponent('repo workflow read:user'),
+            body: 'client_id=' + encodeURIComponent(cid) + '&scope=' + encodeURIComponent('public_repo'),
             credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer'
           }).then(function (r) {
             return r.json().catch(function () { return null; }).then(function (data) {
@@ -337,7 +337,7 @@ if (typeof globalThis !== 'undefined') {
           return true;
         }
         if (msg.type === 'github-device-poll') {
-          var pollCid = String(msg.clientId || '').trim();
+          var pollCid = GH.DEFAULT_CLIENT_ID;
           var devCode = String(msg.deviceCode || '').trim();
           if (!GH.isValidClientId(pollCid) || !devCode || devCode.length > 256) {
             sendResponse({ status: 'error', error: 'bad-request' });

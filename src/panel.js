@@ -6709,10 +6709,9 @@ if (typeof globalThis !== 'undefined') {
     var msgIn = $('gh-commit-msg');
     if (!card || !body || !Ed) return;
     var diff = Ed.computeLineDiff(opts.before, opts.after, 200);
-    if (!diff.lines.length) {
-      log('কোনো পরিবর্তন পাওয়া যায়নি।', 'step');
-      return;
-    }
+    if (!diff.lines.length) { cwState.pendingDiff=null; card.hidden=true; log('কোনো পরিবর্তন পাওয়া যায়নি।', 'step'); return; }
+    if (diff.truncated) { cwState.pendingDiff=null; card.hidden=true; log('পরিবর্তন অনেক বড় — পুরো diff দেখা যাচ্ছে না, তাই অনুমোদন বন্ধ। ছোট করে আবার চেষ্টা করুন।', 'err'); return; }
+    opts.repo = cwState.repo; opts.branch = cwState.branch;
     cwState.pendingDiff = opts;
     if (title) title.textContent = 'অনুমোদন: ' + (opts.path || 'ফাইল');
     if (stats) stats.textContent = '+' + diff.added + ' / -' + diff.deleted + (diff.truncated ? ' (সংক্ষিপ্ত)' : '');
@@ -6906,7 +6905,8 @@ if (typeof globalThis !== 'undefined') {
       if (!GH) return;
       stopDevicePolling();
       var cidIn = $('gh-client-id');
-      var cid = cidIn ? cidIn.value.trim() : '';
+      var cid = (cidIn ? cidIn.value.trim() : '') || (GH.DEFAULT_CLIENT_ID || '');
+      if (cidIn && !cidIn.value.trim()) cidIn.value = cid;
       if (!GH.isValidClientId(cid)) {
         log('সঠিক GitHub OAuth Client ID বসান (secret নয়)।', 'err');
         return;
@@ -7009,7 +7009,7 @@ if (typeof globalThis !== 'undefined') {
         head: cwState.branch,
         base: 'main',
         title: 'Browser Agent: ' + cwState.branch,
-        body: 'Created from Browser Agent extension after diff approval.'
+        body: 'Created from Browser Agent extension with explicit user confirmation.'
       });
       if (!built.ok) {
         log(built.error === 'same-branch'
@@ -7017,6 +7017,7 @@ if (typeof globalThis !== 'undefined') {
           : 'PR তৈরি করা যায়নি (' + built.error + ')।', 'err');
         return;
       }
+      if (!window.confirm('PR বানাবেন?\nRepo: ' + cwState.repo + '\nHead: ' + cwState.branch + ' → Base: main')) return;
       var res = await sendBg({
         type: 'github-api', method: 'POST',
         path: '/repos/' + cwState.repo + '/pulls',
@@ -7073,11 +7074,12 @@ if (typeof globalThis !== 'undefined') {
       var card = $('diff-approval-card');
       if (!pending) return;
       saveCheckpoint('কমিটের আগের অবস্থা');
+      if (pending.repo && (pending.repo !== cwState.repo || pending.branch !== cwState.branch)) { log('Repo/branch বদলে গেছে — diff আবার দেখে অনুমোদন করুন।', 'err'); cwState.pendingDiff = null; if (card) card.hidden = true; return; }
       if (cwState.connected && cwState.repo && GH && pending.path) {
         var msgIn = $('gh-commit-msg');
         var built = GH.buildCommitPayload({
           path: pending.path,
-          branch: cwState.branch,
+          branch: pending.branch || cwState.branch,
           content: pending.after,
           sha: pending.sha,
           message: msgIn ? msgIn.value.trim() : ('Update ' + pending.path)
@@ -7085,7 +7087,7 @@ if (typeof globalThis !== 'undefined') {
         if (!built.ok) { log('কমিট করা যায়নি (' + built.error + ')।', 'err'); return; }
         var res = await sendBg({
           type: 'github-api', method: 'PUT',
-          path: '/repos/' + cwState.repo + '/contents/' + GH.encodeRepoPath(built.path),
+          path: '/repos/' + (pending.repo || cwState.repo) + '/contents/' + GH.encodeRepoPath(built.path),
           body: built.payload
         });
         if (!res.ok) { log('GitHub কমিট ব্যর্থ (' + (res.error || 'ত্রুটি') + ')।', 'err'); return; }
@@ -7108,9 +7110,10 @@ if (typeof globalThis !== 'undefined') {
     });
     storageGet(['baGithubClientId', 'baGithubToken']).then(async function (d) {
       d = d || {};
-      if (typeof d.baGithubClientId === 'string') {
-        cwState.clientId = d.baGithubClientId;
-        var cidEl = $('gh-client-id'); if (cidEl) cidEl.value = d.baGithubClientId;
+      var savedCid = GH ? GH.DEFAULT_CLIENT_ID : '';
+      if (savedCid) {
+        cwState.clientId = savedCid;
+        var cidEl = $('gh-client-id'); if (cidEl) cidEl.value = savedCid;
       }
       if (d.baGithubToken) {
         var me = await sendBg({ type: 'github-api', method: 'GET', path: '/user' });
@@ -7151,11 +7154,11 @@ if (typeof globalThis !== 'undefined') {
             : 'লগইন হয়নি (' + res.error + ') — নেট/সার্ভার দেখে আবার চেষ্টা করুন।'), 'err');
         return;
       }
-      state.serverPairingId = res.pairingId;
+      state.serverPairingId = res.token || res.pairingId;
       if (input) input.value = '';
-      await storageSet({ baServerPairingId: res.pairingId, baServerToken: '' }).catch(function () {});
+      await storageSet({ baServerPairingId: state.serverPairingId, baServerToken: '' }).catch(function () {});
       updatePairStatus();
-      log('✓ সার্ভারে লগইন হয়েছে (x-nexus-pairing সক্রিয়) — এখন ফ্রি লেন আগে চলবে।', 'done');
+      log('✓ সার্ভারে লগইন হয়েছে — এখন ফ্রি লেন আগে চলবে।', 'done');
     });
     var unpairBtn = $('unpair-btn');
     if (unpairBtn) unpairBtn.addEventListener('click', async function () {

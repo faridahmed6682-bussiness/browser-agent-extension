@@ -20,7 +20,7 @@ test('chrome manifest: MV3 service worker + side panel', () => {
 test('firefox manifest: event page, sidebar, gecko + android, data collection', () => {
   const m = firefoxManifest('1.0.0');
   assert.equal(m.manifest_version, 3);
-  assert.deepEqual(m.background.scripts, ['logic.js', 'background.js']);
+  assert.deepEqual(m.background.scripts, ['logic.js', 'github-client.js', 'background.js']);
   assert.equal(m.sidebar_action.default_panel, 'panel.html');
   assert.equal(m.browser_specific_settings.gecko.id, 'agent@farid.browseragent');
   assert.equal(m.browser_specific_settings.gecko.strict_min_version, '140.0');

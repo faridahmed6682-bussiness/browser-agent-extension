@@ -1,0 +1,61 @@
+# CodeRabbit: free for public repositories. This file alone does
+# nothing until the CodeRabbit GitHub App is installed on the repo
+# (github.com/apps/coderabbitai -> install -> select this repo);
+# after that it reviews every PR, including auto-fix/ PRs, which is
+# the independent second pair of eyes on LLM-written patches.
+# Docs: https://docs.coderabbit.ai/reference/configuration
+language: bn
+tone_instructions: >-
+  Explain findings simply and concretely, with the exact file and
+  line. The maintainer reads Bengali first; keep technical terms in
+  English where that is clearer.
+early_access: false
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  high_level_summary_placeholder: '@coderabbitai summary'
+  auto_title_placeholder: '@coderabbitai'
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    # Review draft PRs too: auto-fix PRs open as drafts and
+    # still need this second pair of eyes before ready/merge.
+    drafts: true
+    base_branches:
+      - main
+    # Never review generated output or the auto-fix machinery's
+    # test fixtures as if they were product code.
+    path_filters:
+      - '!dist/**'
+      - '!**/*.zip'
+      - '!**/*.crx'
+  path_instructions:
+    - path: 'src/**'
+      instructions: >-
+        Browser extension code (Chrome/Firefox/Lemur). Flag anything
+        that could leak an API key into logs, storage, or a page;
+        anything that weakens the secret gate; and DOM/agent actions
+        that run without a user-visible stop path.
+    - path: 'scripts/auto-fix/**'
+      instructions: >-
+        This is the CI auto-fix loop. Any change that widens the
+        patch allowlist, prints a secret, lets patched code run with
+        keys in its environment, or lets the loop push to main is a
+        blocking finding.
+    - path: '.github/workflows/**'
+      instructions: >-
+        Flag added permissions, pull_request_target with checkout of
+        PR code, unpinned third-party actions, and any step that
+        could print a secret. Exact failing error lines must stay in
+        the job summary.
+# No drive-by chat commands on public PRs: any commenter could
+# invoke the bot otherwise. Review-only.
+chat:
+  auto_reply: false
+# Opt out of knowledge-base learning/retention.
+knowledge_base:
+  opt_out: true

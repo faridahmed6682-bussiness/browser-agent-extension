@@ -77,7 +77,7 @@
 
   /* Build sorted collapsible folder/file tree from flat file records. */
   function buildFileTree(files) {
-    var root = { name: '', path: '', type: 'dir', children: {} };
+    var root = { name: '', path: '', type: 'dir', children: Object.create(null) };
     var list = Array.isArray(files) ? files : [];
     for (var i = 0; i < list.length; i++) {
       var raw = typeof list[i] === 'string' ? list[i] : (list[i] && list[i].path);
@@ -95,7 +95,7 @@
             path: acc,
             type: isFile ? 'file' : 'dir',
             size: isFile && list[i] && list[i].size || 0,
-            children: {}
+            children: Object.create(null)
           };
         }
         node = node.children[name];

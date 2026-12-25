@@ -1,0 +1,547 @@
+# Auto bug-fix loop for CI failures (browser-agent-extension).
+#
+# Flow: CI ("CI" workflow) finishes red on main -> this workflow
+# pulls the EXACT failing lines from the failed job logs with `gh`,
+# asks ONE dedicated free-lane LLM for a patch, retests it, and —
+# only if tests+build go green — opens a DRAFT PR from a fresh
+# auto-fix/ branch. It NEVER pushes to main, never merges, and
+# never auto-approves. Merging the PR publishes a release, so the
+# owner reads every line first.
+#
+# Job separation (the core safety rule): the job that holds
+# secrets/write permission never executes LLM-written code, and
+# the job that executes LLM-written code holds no secrets and no
+# write permission.
+#   propose  provider key + read-only token; reads source as DATA,
+#            calls the model, validates the diff, uploads it as an
+#            artifact. Applies nothing, executes no repo code.
+#            persist-credentials: false.
+#   retest   NO secrets, contents: read only,
+#            persist-credentials: false. Applies the validated
+#            patch, runs tests + build with a scrubbed env.
+#   open-pr  contents/pull-requests write, the ONLY job with
+#            persist-credentials: true. Re-validates the patch,
+#            applies it as DATA (git apply), secret-scans the
+#            staged diff, commits, opens a DRAFT PR. Executes no
+#            patched code, no tests, no build, no npm.
+#
+# Dry run: manual dispatch with dry_run=true runs the FULL loop
+# (extract -> propose -> retest, summaries included) but the
+# open-pr job is skipped, so no branch/PR is created. A dry run
+# may be dispatched before AUTO_FIX_ENABLED is set — that is the
+# point: observe propose+retest on a real failure first, then arm
+# deliberately. Caps still apply and a provider key is still
+# needed for propose. Automatic (workflow_run) triggers can never
+# be dry runs and stay fully gated by the kill switch.
+#
+# One-time setup (repo Settings -> Secrets and variables -> Actions):
+#   1. Variable AUTO_FIX_ENABLED = true   (kill switch; unset or
+#      anything else = automatic loop fully off. This is the
+#      default. Manual dry_run dispatch is the only exception,
+#      and it never opens a PR.)
+#   2. ONE dedicated, revocable, rate-capped free key as a secret
+#      (never a personal key-pool key); first present wins:
+#        FREE_LANE_API_KEY  (+ variables FREE_LANE_BASE_URL — host
+#                            must be on the allowlist in
+#                            fix-loop.mjs — and FREE_LANE_MODEL)
+#        OPENROUTER_API_KEY (+ optional variable OPENROUTER_MODEL)
+#        GROQ_API_KEY       (+ optional variable GROQ_MODEL)
+#        GEMINI_API_KEY     (+ optional variable GEMINI_MODEL)
+#      Repository secret (the propose job declares no
+#      environment:, so an environment secret would not be seen).
+#      The key slots are mapped into the single propose STEP's
+#      env only, never the job env, so checkout/setup/artifact
+#      actions never see them.
+#   3. Create a label named `auto-fix` (loop-guard marker).
+#   Optional: secret AUTO_FIX_PAT, a fine-grained PAT scoped to
+#   this repo with Contents + Pull requests write only (used ONLY
+#   in open-pr). Without it the default GITHUB_TOKEN is used, and
+#   GitHub does not trigger CI on PRs opened with that token
+#   (close/reopen the PR, or push to its branch, to start CI).
+#   Never a classic PAT. No key configured = propose exits cleanly.
+#
+# Caps: main-branch failures only (fork PRs and other branches are
+# never auto-fixed); max 3 attempts per failed CI run; max 5
+# auto-fix runs per day; at most 1 open auto-fix PR; one run at a
+# time (global concurrency group); job timeouts. Patch allowlist
+# (top-level src/*.js and src/*.css only — manifest.json,
+# server.js, src/*.html, tests/ and build.mjs are human-PR-only)
+# and size/content limits live in
+# scripts/auto-fix/fix-loop.mjs and are enforced mechanically in
+# every job. Error lines pasted into summaries/PR bodies are
+# sanitised (secrets redacted, code fences escaped, mentions
+# defused); raw logs stay in the Actions run.
+
+name: Auto-fix CI failure
+
+# Source run id in the title lets the caps step count attempts
+# per failed CI run across separate auto-fix runs.
+run-name: >-
+  Auto-fix CI run ${{ github.event.workflow_run.id || inputs.run_id || 'latest' }} (attempt)
+
+"on":
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Failed CI run id to fix (blank = latest failed CI run on main)'
+        required: false
+        type: string
+      dry_run:
+        description: 'Full dry run: extract, propose and retest, but do not open a PR (works before AUTO_FIX_ENABLED is set)'
+        required: false
+        type: boolean
+        default: true
+
+# No permissions at all by default; each job opts in below.
+permissions: {}
+
+# One auto-fix run at a time, globally; never cancel a run that
+# may be mid-push of its PR branch. Extra triggers queue, and the
+# caps step drops them if budgets are exhausted.
+concurrency:
+  group: auto-fix
+  cancel-in-progress: false
+
+jobs:
+  propose:
+    name: Extract errors and propose patch (secrets, no execution)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Kill switch first: AUTO_FIX_ENABLED must be exactly 'true'
+    # (default off) — with one deliberate exception: a manual
+    # workflow_dispatch with dry_run=true (write access required
+    # to dispatch) may run propose+retest before arming, and the
+    # open-pr job is skipped for it. workflow_run triggers have
+    # no dry_run input, so automatic runs stay fully gated.
+    # Then: failed CI on main in THIS repo only — never a fork,
+    # never another branch, never a bot run. Manual dispatch's
+    # target run is re-verified in the resolve step.
+    if: >-
+      (vars.AUTO_FIX_ENABLED == 'true' ||
+       (github.event_name == 'workflow_dispatch' && inputs.dry_run)) &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'failure' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.actor.login != 'github-actions[bot]'))
+    permissions:
+      contents: read
+      actions: read # read the failed CI run's logs + count runs for caps
+    outputs:
+      skip: ${{ steps.src.outputs.skip }}
+      run_id: ${{ steps.src.outputs.run_id }}
+      head_sha: ${{ steps.src.outputs.head_sha }}
+      patch_ready: ${{ steps.loop.outputs.patch_ready }}
+      dry_run: ${{ steps.src.outputs.dry_run }}
+    env:
+      # Read-only token for gh log/run queries. The write token
+      # (AUTO_FIX_PAT) is deliberately NOT present in this job.
+      # Provider keys are NOT job env either: they are mapped
+      # into the single propose step below, so checkout /
+      # setup-node / upload-artifact never see them.
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Resolve failed run and enforce caps
+        id: src
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          WR_RUN_ID: ${{ github.event.workflow_run.id }}
+          WR_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WR_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          MAX_DAILY_RUNS: '5'
+          MAX_ATTEMPTS_PER_FAILURE: '3'
+          MAX_OPEN_AUTO_FIX_PRS: '1'
+        run: |
+          set -euo pipefail
+          # Thread dry_run to downstream jobs as an output (the
+          # inputs context is dispatch-only). Written before any
+          # skip() so open-pr always sees an explicit value.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_DRY_RUN" = "true" ]; then
+            echo "dry_run=true" >> "$GITHUB_OUTPUT"
+            echo "Full dry run: propose + retest will run; open-pr will be skipped."
+          else
+            echo "dry_run=false" >> "$GITHUB_OUTPUT"
+          fi
+          skip() {
+            echo "$1"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            RUN_ID="$WR_RUN_ID"
+            HEAD_BRANCH="$WR_HEAD_BRANCH"
+            HEAD_SHA="$WR_HEAD_SHA"
+          else
+            RUN_ID="$INPUT_RUN_ID"
+            if [ -z "$RUN_ID" ]; then
+              RUN_ID="$(gh run list --workflow CI --branch main --status failure \
+                --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            fi
+            [ -n "$RUN_ID" ] || skip "No failed CI run found on main; nothing to fix."
+            # Manual dispatch: read branch/sha/conclusion from the
+            # run itself and apply the same guards as workflow_run.
+            HEAD_REPO="$(gh run view "$RUN_ID" --json headRepository --jq '.headRepository.nameWithOwner // empty')"
+            [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] || skip "Refusing: run $RUN_ID head repo is not this repo (fork safety)."
+            HEAD_BRANCH="$(gh run view "$RUN_ID" --json headBranch --jq '.headBranch')"
+            HEAD_SHA="$(gh run view "$RUN_ID" --json headSha --jq '.headSha')"
+            CONCLUSION="$(gh run view "$RUN_ID" --json conclusion --jq '.conclusion')"
+            [ "$CONCLUSION" = "failure" ] || skip "Refusing: run $RUN_ID did not fail (conclusion: $CONCLUSION)."
+            CREATED="$(gh run view "$RUN_ID" --json createdAt --jq '.createdAt')"
+            AGE_DAYS=$(( ( $(date -u +%s) - $(date -u -d "$CREATED" +%s) ) / 86400 ))
+            [ "$AGE_DAYS" -le 7 ] || skip "Refusing: run $RUN_ID is $AGE_DAYS days old (stale failure)."
+          fi
+          # v1 is main-only: auto-fix/dependabot/other branches and
+          # fork heads never reach the model.
+          [ "$HEAD_BRANCH" = "main" ] || skip "Loop guard: only main failures are auto-fixed (got $HEAD_BRANCH)."
+          # The patch must be based on the current main tip; if main
+          # moved, its own CI result will trigger a fresh attempt.
+          MAIN_SHA="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq '.commit.sha')"
+          [ "$HEAD_SHA" = "$MAIN_SHA" ] || skip "Main has moved since run $RUN_ID; skipping stale base."
+          # Caps. Counts include this run.
+          RUNS_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/auto-fix.yml/runs?per_page=100")"
+          TODAY="$(date -u +%F)"
+          DAILY="$(printf '%s' "$RUNS_JSON" | jq --arg today "$TODAY" \
+            '[.workflow_runs[] | select(.created_at | startswith($today))] | length')"
+          [ "$DAILY" -le "$MAX_DAILY_RUNS" ] || skip "Daily cap reached ($DAILY auto-fix runs today, max $MAX_DAILY_RUNS)."
+          ATTEMPTS="$(printf '%s' "$RUNS_JSON" | jq --arg marker "Auto-fix CI run $RUN_ID " \
+            '[.workflow_runs[] | select(.display_title | contains($marker))] | length')"
+          [ "$ATTEMPTS" -le "$MAX_ATTEMPTS_PER_FAILURE" ] || skip "Attempt cap reached for CI run $RUN_ID ($ATTEMPTS attempts, max $MAX_ATTEMPTS_PER_FAILURE)."
+          OPEN_PRS="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            | jq '[.[] | select(.head.ref | startswith("auto-fix/"))] | length')"
+          [ "$OPEN_PRS" -lt "$MAX_OPEN_AUTO_FIX_PRS" ] || skip "An auto-fix PR is already open; review/close it before another is created."
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "Fixing CI run $RUN_ID on main @ $HEAD_SHA (attempt $ATTEMPTS/$MAX_ATTEMPTS_PER_FAILURE, $DAILY/$MAX_DAILY_RUNS today)"
+
+      # Checkout the failing commit to READ referenced source files
+      # as prompt context. Nothing from this tree is executed in
+      # this job, and no credential is persisted.
+      - name: Checkout failing commit (read-only context)
+        if: steps.src.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.src.outputs.head_sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        if: steps.src.outputs.skip != 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+
+      # Run the loop code from main, not from the failing commit:
+      # a branch must never be able to weaken the loop that
+      # patches it. Exported outside the tree so it can never be
+      # staged/committed. (Public repo: unauthenticated fetch.)
+      - name: Fetch trusted auto-fix scripts from main
+        if: steps.src.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          mkdir -p "$RUNNER_TEMP/auto-fix"
+          git archive origin/main scripts/auto-fix | tar -x -C "$RUNNER_TEMP/auto-fix"
+          echo "AUTO_FIX_DIR=$RUNNER_TEMP/auto-fix/scripts/auto-fix" >> "$GITHUB_ENV"
+          ls "$RUNNER_TEMP/auto-fix/scripts/auto-fix"
+
+      - name: Extract exact failing lines from CI logs
+        if: steps.src.outputs.skip != 'true'
+        shell: bash
+        env:
+          RUN_ID: ${{ steps.src.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          # Exact lines from the failed jobs only; fall back to the
+          # full log if --log-failed is empty (e.g. a uses: step died
+          # before any run: step produced output).
+          gh run view "$RUN_ID" --log-failed > failed.log || true
+          if [ ! -s failed.log ]; then
+            gh run view "$RUN_ID" --log > failed.log || true
+          fi
+          node "$AUTO_FIX_DIR/extract-errors.mjs" failed.log > errors.json
+          # Sanitised form (redacted, fence-escaped) is the only
+          # version ever pasted into summaries or the PR body.
+          node "$AUTO_FIX_DIR/extract-errors.mjs" --text failed.log > errors-sanitized.txt
+          {
+            echo "## Auto-fix: exact failing lines (CI run $RUN_ID)"
+            echo '```'
+            head -n 60 errors-sanitized.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dry run notice
+        if: steps.src.outputs.skip != 'true' && steps.src.outputs.dry_run == 'true'
+        shell: bash
+        run: |
+          echo "Full dry run: propose and retest run as normal; the open-pr job is skipped, so no branch or PR will be created."
+          echo "## Auto-fix DRY RUN — propose + retest only, no PR will be opened" >> "$GITHUB_STEP_SUMMARY"
+
+      # Propose only: call the model, validate the diff, write
+      # patch.diff + meta.json. The patch is NOT applied here and
+      # no repo code is executed in this secret-holding job.
+      # Runs in dry runs too (that is the point of the full dry
+      # run); only open-pr is gated off.
+      - name: Propose patch (model call + validation, no execution)
+        id: loop
+        if: steps.src.outputs.skip != 'true'
+        shell: bash
+        env:
+          # Dedicated provider key: secret NAMES only, mapped
+          # into THIS step only (never job env), so no other
+          # step/action in the job sees a key. Values never
+          # appear in this file, in logs, or in the PR. Exactly
+          # one provider is used per run (see fix-loop.mjs);
+          # configure exactly one secret.
+          FREE_LANE_API_KEY: ${{ secrets.FREE_LANE_API_KEY }}
+          FREE_LANE_BASE_URL: ${{ vars.FREE_LANE_BASE_URL }}
+          FREE_LANE_MODEL: ${{ vars.FREE_LANE_MODEL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_MODEL: ${{ vars.GROQ_MODEL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+        run: |
+          set -uo pipefail
+          set +e
+          node "$AUTO_FIX_DIR/fix-loop.mjs" --mode propose \
+            --errors errors.json --out patch.diff --meta meta.json 2>&1 | tee propose.log
+          CODE="${PIPESTATUS[0]}"
+          set -e
+          if [ "$CODE" = "0" ] && [ -s patch.diff ]; then
+            echo "patch_ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "patch_ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Auto-fix did not produce a valid patch (exit $CODE). See summary."
+          fi
+          {
+            echo "## Auto-fix propose result (exit $CODE)"
+            echo '```'
+            tail -n 40 propose.log | node "$AUTO_FIX_DIR/extract-errors.mjs" --sanitize -
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload patch artifact for retest/PR jobs
+        if: steps.loop.outputs.patch_ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: auto-fix-proposal
+          path: |
+            patch.diff
+            meta.json
+            errors-sanitized.txt
+          retention-days: 7
+          if-no-files-found: error
+
+  retest:
+    name: Retest patch (no secrets, no write)
+    needs: propose
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Runs for a full dry run even before AUTO_FIX_ENABLED is set
+    # (dry_run threaded from propose); a non-dry run still stops
+    # here if the kill switch was turned off mid-run.
+    if: >-
+      (vars.AUTO_FIX_ENABLED == 'true' ||
+       needs.propose.outputs.dry_run == 'true') &&
+      needs.propose.outputs.patch_ready == 'true'
+    # This job EXECUTES LLM-written code (tests + build), so it
+    # holds no secrets and read-only permissions, and checkout
+    # persists no credential for patched code to read.
+    permissions:
+      contents: read
+    outputs:
+      green: ${{ steps.retest.outputs.green }}
+    steps:
+      - name: Checkout base commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.propose.outputs.head_sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+
+      - name: Fetch trusted auto-fix scripts from main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          mkdir -p "$RUNNER_TEMP/auto-fix"
+          git archive origin/main scripts/auto-fix | tar -x -C "$RUNNER_TEMP/auto-fix"
+          echo "AUTO_FIX_DIR=$RUNNER_TEMP/auto-fix/scripts/auto-fix" >> "$GITHUB_ENV"
+
+      - name: Download patch artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: auto-fix-proposal
+
+      # Re-validate, apply, run fixed test/build commands with a
+      # scrubbed environment. No GH_TOKEN / provider key exists in
+      # this job's environment at all.
+      - name: Apply patch and run tests + build
+        id: retest
+        shell: bash
+        env:
+          DRY_RUN: ${{ needs.propose.outputs.dry_run }}
+        run: |
+          set -uo pipefail
+          set +e
+          node "$AUTO_FIX_DIR/fix-loop.mjs" --mode retest --patch patch.diff 2>&1 | tee retest.log
+          CODE="${PIPESTATUS[0]}"
+          set -e
+          if [ "$CODE" = "0" ]; then
+            echo "green=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "green=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Auto-fix patch did not go green on retest (exit $CODE). No PR will be opened."
+          fi
+          {
+            echo "## Auto-fix retest result (exit $CODE)"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "DRY RUN: open-pr is skipped; no branch or PR will be created from this result."
+            fi
+            echo '```'
+            tail -n 60 retest.log | node "$AUTO_FIX_DIR/extract-errors.mjs" --sanitize -
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  open-pr:
+    name: Open draft PR (write, executes no patched code)
+    needs: [propose, retest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Full dry run stops before this job: dry_run (threaded from
+    # propose outputs) skips open-pr even when AUTO_FIX_ENABLED
+    # is true, and the kill switch independently blocks it when
+    # a dry run was dispatched before arming.
+    if: >-
+      vars.AUTO_FIX_ENABLED == 'true' &&
+      needs.propose.outputs.dry_run != 'true' &&
+      needs.retest.outputs.green == 'true'
+    # The ONLY job with write permission and persisted credentials.
+    # It applies the validated patch as data and never runs tests,
+    # build, npm, or any patched file.
+    permissions:
+      contents: write # push the auto-fix/ branch (never main)
+      pull-requests: write # open the draft fix PR
+    env:
+      GH_TOKEN: ${{ secrets.AUTO_FIX_PAT || github.token }}
+    steps:
+      - name: Checkout base commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.propose.outputs.head_sha }}
+          token: ${{ secrets.AUTO_FIX_PAT || github.token }}
+          persist-credentials: true
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+
+      - name: Fetch trusted auto-fix scripts from main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          mkdir -p "$RUNNER_TEMP/auto-fix"
+          git archive origin/main scripts/auto-fix | tar -x -C "$RUNNER_TEMP/auto-fix"
+          echo "AUTO_FIX_DIR=$RUNNER_TEMP/auto-fix/scripts/auto-fix" >> "$GITHUB_ENV"
+
+      - name: Download patch artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: auto-fix-proposal
+
+      # Validate again, apply as data, stage only allowlisted
+      # paths, verify the staged set mechanically, and secret-scan
+      # the staged diff content before committing anything.
+      - name: Apply patch as data and push auto-fix branch
+        shell: bash
+        env:
+          RUN_ID: ${{ needs.propose.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          BRANCH="auto-fix/ci-$RUN_ID"
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            echo "Branch $BRANCH already exists; an earlier auto-fix run owns this failure. Skipping."
+            echo "branch_exists=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          node "$AUTO_FIX_DIR/fix-loop.mjs" --mode validate --patch patch.diff
+          git apply --check patch.diff
+          git apply --whitespace=nowarn patch.diff
+          # Stage ONLY the patch allowlist (top-level src/*.js and
+          # src/*.css). :(glob) keeps * from crossing directories,
+          # so src/sub/x.js, src/panel.html, manifest.json and
+          # server.js can never be staged by this job.
+          git add -A -- ':(glob)src/*.js' ':(glob)src/*.css'
+          STAGED="$(git diff --cached --name-only)"
+          if [ -z "$STAGED" ]; then
+            echo "Patch applied but produced no staged change; nothing to PR."
+            echo "branch_exists=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "Staged files:"
+          echo "$STAGED"
+          while IFS= read -r f; do
+            if ! [[ "$f" =~ ^src/[^/]+\.(js|css)$ ]]; then
+              echo "Refusing: staged path outside allowlist: $f"
+              exit 1
+            fi
+          done <<< "$STAGED"
+          # Content scan of exactly what will be committed.
+          git diff --cached > staged.diff
+          node "$AUTO_FIX_DIR/fix-loop.mjs" --mode validate --patch staged.diff
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git commit -m "auto-fix: fix CI run $RUN_ID failure"
+          git push origin "$BRANCH"
+
+      - name: Open draft PR
+        if: env.branch_exists != 'true'
+        shell: bash
+        env:
+          RUN_ID: ${{ needs.propose.outputs.run_id }}
+          HEAD_SHA: ${{ needs.propose.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          BRANCH="auto-fix/ci-$RUN_ID"
+          PROVIDER="$(jq -r '.provider // "unknown"' meta.json)"
+          MODEL="$(jq -r '.model // "unknown"' meta.json)"
+          FILES="$(jq -r '.paths[]' meta.json)"
+          {
+            echo "Automated fix for failed CI run $RUN_ID on \`main\` @ \`$HEAD_SHA\`."
+            echo
+            echo "- Provider/model: $PROVIDER / $MODEL (LLM-generated patch — review every line)"
+            echo "- Files changed:"
+            printf '%s\n' "$FILES" | sed 's/^/  - /'
+            echo "- Retest: \`node --test tests/*.test.mjs\` and \`node build.mjs\` passed in the secretless retest job."
+            echo "- Patch allowlist: top-level src/*.js and src/*.css only (manifest.json, server.js, src/*.html, tests/ and build.mjs cannot be edited by this loop)."
+            echo
+            echo "Exact failing lines that were fixed (sanitised; raw log is in the CI run):"
+            echo '```'
+            head -n 60 errors-sanitized.txt
+            echo '```'
+            echo "**Merging this PR publishes a release.** It is a draft on purpose and is never auto-merged; mark it ready only after reading the full diff. If this PR was opened with the default GITHUB_TOKEN (no AUTO_FIX_PAT secret), CI does not auto-start: close/reopen the PR or push to its branch to trigger it."
+          } > pr-body.md
+          ARGS=(--draft --base main --head "$BRANCH"
+            --title "auto-fix: fix CI run $RUN_ID failure"
+            --body-file pr-body.md
+            --assignee "$GITHUB_REPOSITORY_OWNER")
+          # Label is a loop-guard marker; add it only if it exists.
+          if gh label list --limit 100 --json name --jq '.[].name' | grep -qx 'auto-fix'; then
+            ARGS+=(--label auto-fix)
+          fi
+          gh pr create "${ARGS[@]}"

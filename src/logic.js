@@ -112,6 +112,7 @@ var Logic = (function () {
   function redactKeyShaped(text) {
     var t = String(text == null ? '' : text);
     t = t.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[ইমেইল গোপন]');
+    t = t.replace(/\bext_[0-9a-fA-F]{16,}\b/g, '[গোপন]');
     t = t.replace(/\bBearer\s+[A-Za-z0-9._~+\/-]{8,}=*/gi, 'Bearer [গোপন]');
     t = t.replace(/\bBasic\s+([A-Za-z0-9+/]{8,}={0,2})/gi, function (m, v) {
       return !/^[a-z]+$/.test(v) ? 'Basic [গোপন]' : m;

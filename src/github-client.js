@@ -8,6 +8,8 @@
   var GITHUB_ORIGIN = 'https://github.com';
   var API_ORIGIN = 'https://api.github.com';
   var DEVICE_VERIFY_URL = 'https://github.com/login/device';
+  /* Public OAuth App client_id (device flow, no client_secret). */
+  var DEFAULT_CLIENT_ID = 'Ov23lijyGxPIk4IApC26';
   var MAX_AUTO_FIX_ATTEMPTS = 3;
   var MAX_TREE_FILES = 200;
 
@@ -61,6 +63,7 @@
     var m = String(method || 'GET').toUpperCase();
     var p = String(path || '');
     if (!p.startsWith('/') || p.indexOf('..') !== -1 || p.indexOf('\\') !== -1) return false;
+    if (/%(2e|5c)/i.test(p)) return false;
     if (p.indexOf('//') !== -1) return false;
     return ALLOWED_API_PATTERNS.some(function (rule) {
       return rule.method === m && rule.re.test(p);
@@ -225,6 +228,7 @@
     GITHUB_ORIGIN: GITHUB_ORIGIN,
     API_ORIGIN: API_ORIGIN,
     DEVICE_VERIFY_URL: DEVICE_VERIFY_URL,
+    DEFAULT_CLIENT_ID: DEFAULT_CLIENT_ID,
     MAX_AUTO_FIX_ATTEMPTS: MAX_AUTO_FIX_ATTEMPTS,
     MAX_TREE_FILES: MAX_TREE_FILES,
     isValidClientId: isValidClientId,
