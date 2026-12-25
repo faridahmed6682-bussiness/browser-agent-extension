@@ -14,7 +14,8 @@
     lanes: [],
     maxSteps: Logic.DEFAULT_MAX_STEPS,
     siteModes: {},
-    currentOrigin: ''
+    currentOrigin: '',
+    lastTabId: null
   };
 
   /* ---------- storage ---------- */
@@ -230,6 +231,17 @@
     }
   }
 
+  /* Best-effort: hide the visible cursor when a run ends or is stopped.
+   * Direct sendMessage (no injection) — if the content script is gone,
+   * there is no cursor to hide. */
+  function hideCursor() {
+    if (state.lastTabId == null) return;
+    try {
+      var p = api.tabs.sendMessage(state.lastTabId, { type: 'cursor-hide' });
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+
   async function refreshSiteMode() {
     var tab = await targetTab().catch(function () { return null; });
     state.currentOrigin = tab ? Logic.originOf(tab.url) : '';
@@ -352,6 +364,7 @@
 
         var tab = await targetTab();
         if (!tab) { log('কোনো ওয়েব পেজ খোলা নেই। আগে একটা সাইট খুলুন।', 'err'); return; }
+        state.lastTabId = tab.id;
         var origin = Logic.originOf(tab.url);
         state.currentOrigin = origin;
         var mode = Logic.siteModeFor(state.siteModes, origin);
@@ -475,6 +488,7 @@
     } catch (err) {
       log('ভুল হয়েছে: ' + String(err && err.message || err), 'err');
     } finally {
+      hideCursor();
       state.running = false;
       $('start').disabled = false;
       setStatus('প্রস্তুত');
@@ -494,6 +508,7 @@
   });
   $('stop').addEventListener('click', function () {
     state.stopRequested = true;
+    hideCursor();
     if (state.abort) state.abort.abort();
     log('থামার নির্দেশ দেওয়া হয়েছে।', 'step');
   });

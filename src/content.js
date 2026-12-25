@@ -17,6 +17,208 @@
 
   var state = { snapshotId: 0, refs: new Map() };
 
+  /* ---------- visible cursor overlay ----------
+   * Closed shadow root on a pointer-events:none host appended to
+   * <html> (never <body>): page CSS cannot restyle it, snapshots and
+   * body innerText never see it, elementFromPoint passes through it,
+   * and shadow-internal mutations do not trip the settle observer.
+   * Animation is transform-only rAF, one loop at a time (Galaxy A07). */
+  var cursor = {
+    host: null, root: null, el: null, label: null, ring: null, ripple: null,
+    pos: null, state: 'hidden', animToken: 0, hideTimer: null
+  };
+
+  function reducedMotion() {
+    try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
+    catch (e) { return false; }
+  }
+
+  function isOverlayNode(el) {
+    if (!el) return false;
+    if (cursor.host && (el === cursor.host || cursor.host.contains(el))) return true;
+    return Logic.isCursorOverlayNode(el);
+  }
+
+  function ensureOverlay() {
+    if (cursor.host && cursor.host.isConnected) return cursor;
+    var host = document.createElement('div');
+    host.id = 'browser-agent-cursor-host';
+    host.dataset.browserAgentCursor = '1';
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;' +
+      'z-index:2147483647;margin:0;padding:0;border:0;background:transparent;';
+    var root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML =
+      '<style>' +
+      '*{pointer-events:none;box-sizing:border-box}' +
+      '.wrap{position:fixed;inset:0;opacity:0;transition:opacity .25s ease}' +
+      '.wrap.on{opacity:1}' +
+      '.ring{position:fixed;left:0;top:0;border:2px solid #1a73e8;border-radius:10px;' +
+      'box-shadow:0 0 0 3px rgba(26,115,232,.25);opacity:0;transition:opacity .2s ease}' +
+      '.ring.on{opacity:1}' +
+      '.cur{position:fixed;left:0;top:0;will-change:transform;' +
+      'filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}' +
+      '.cur svg{display:block;transition:transform .12s ease}' +
+      '.cur.pressing svg{transform:scale(.78)}' +
+      '.tag{position:absolute;left:16px;top:14px;white-space:nowrap;' +
+      'background:#1a73e8;color:#fff;font:600 12px/1.4 system-ui,sans-serif;' +
+      'padding:2px 8px;border-radius:999px}' +
+      '.cur[data-state="clicking"] .tag{background:#d93025}' +
+      '.cur[data-state="typing"] .tag{background:#188038}' +
+      '.cur[data-state="waiting"] .tag{background:#5f6368}' +
+      '.ripple{position:fixed;left:0;top:0;width:44px;height:44px;margin:-22px 0 0 -22px;' +
+      'border:3px solid rgba(217,48,37,.8);border-radius:50%;opacity:0}' +
+      '.ripple.go{animation:ba-ripple .45s ease-out}' +
+      '@keyframes ba-ripple{from{transform:scale(.25);opacity:.85}to{transform:scale(1);opacity:0}}' +
+      '@media (prefers-reduced-motion: reduce){.wrap,.ring,.cur svg{transition:none}' +
+      '.ripple.go{animation-duration:.01s}}' +
+      '</style>' +
+      '<div class="wrap"><div class="ring"></div><div class="ripple"></div>' +
+      '<div class="cur" data-state="hidden">' +
+      '<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path d="M4 2 L20 12 L12.5 13.5 L9 21 Z" fill="#1a73e8" stroke="#fff" stroke-width="1.6"/></svg>' +
+      '<span class="tag"></span></div></div>';
+    document.documentElement.appendChild(host);
+    cursor.host = host;
+    cursor.root = root;
+    cursor.el = root.querySelector('.cur');
+    cursor.label = root.querySelector('.tag');
+    cursor.ring = root.querySelector('.ring');
+    cursor.ripple = root.querySelector('.ripple');
+    if (!cursor.pos) {
+      cursor.pos = { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2) };
+    }
+    placeCursor(cursor.pos);
+    return cursor;
+  }
+
+  function placeCursor(p) {
+    cursor.pos = { x: p.x, y: p.y };
+    if (cursor.el) {
+      cursor.el.style.transform = 'translate3d(' + p.x + 'px,' + p.y + 'px,0)';
+    }
+  }
+
+  function setCursorState(event) {
+    ensureOverlay();
+    cursor.state = Logic.nextCursorState(cursor.state, event);
+    cursor.el.dataset.state = cursor.state;
+    cursor.label.textContent = Logic.cursorLabel(cursor.state);
+    var wrap = cursor.root.querySelector('.wrap');
+    wrap.classList.toggle('on', cursor.state !== 'hidden');
+    if (cursor.state === 'hidden') cursor.ring.classList.remove('on');
+    return cursor.state;
+  }
+
+  function scheduleCursorHide() {
+    clearTimeout(cursor.hideTimer);
+    cursor.hideTimer = setTimeout(function () { setCursorState('idle'); },
+      Logic.CURSOR_IDLE_HIDE_MS);
+  }
+
+  function hideCursorNow() {
+    clearTimeout(cursor.hideTimer);
+    cursor.animToken += 1; /* cancel any in-flight glide */
+    if (cursor.host) setCursorState('stop');
+  }
+
+  function showRing(el) {
+    ensureOverlay();
+    var r = el.getBoundingClientRect();
+    var pad = 5;
+    cursor.ring.style.width = Math.max(0, r.width + pad * 2) + 'px';
+    cursor.ring.style.height = Math.max(0, r.height + pad * 2) + 'px';
+    cursor.ring.style.transform =
+      'translate3d(' + (r.left - pad) + 'px,' + (r.top - pad) + 'px,0)';
+    cursor.ring.classList.add('on');
+  }
+
+  /* Eased glide from the persisted position to (x, y). Resolves true on
+   * arrival, false if superseded by a newer glide / hide. */
+  function glideTo(x, y) {
+    ensureOverlay();
+    clearTimeout(cursor.hideTimer);
+    setCursorState('move');
+    var from = { x: cursor.pos.x, y: cursor.pos.y };
+    var to = { x: x, y: y };
+    var duration = Logic.cursorDuration(Logic.pointDistance(from, to), reducedMotion());
+    var token = ++cursor.animToken;
+    if (duration === 0) { placeCursor(to); return Promise.resolve(true); }
+    return new Promise(function (resolve) {
+      var start = null;
+      /* Background tab (Firefox Android panel is its own tab): rAF may
+       * never fire, so a timer guarantees arrival instead of hanging. */
+      setTimeout(function () {
+        if (token === cursor.animToken) { placeCursor(to); resolve(true); }
+      }, duration + 300);
+      var frame = function (now) {
+        if (token !== cursor.animToken) { resolve(false); return; }
+        if (start === null) start = now;
+        var t = Math.min(1, (now - start) / duration);
+        placeCursor(Logic.interpolatePoint(from, to, t));
+        if (t < 1) requestAnimationFrame(frame);
+        else resolve(true);
+      };
+      requestAnimationFrame(frame);
+    });
+  }
+
+  function pressEffect(x, y) {
+    ensureOverlay();
+    cursor.ripple.style.left = x + 'px';
+    cursor.ripple.style.top = y + 'px';
+    cursor.ripple.classList.remove('go');
+    void cursor.ripple.offsetWidth; /* restart the CSS animation */
+    cursor.ripple.classList.add('go');
+    cursor.el.classList.add('pressing');
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        if (cursor.el) cursor.el.classList.remove('pressing');
+        resolve();
+      }, reducedMotion() ? 30 : 140);
+    });
+  }
+
+  function elementCenter(el) {
+    var r = el.getBoundingClientRect();
+    return {
+      x: Math.min(Math.max(r.left + r.width / 2, 0), window.innerWidth - 1),
+      y: Math.min(Math.max(r.top + r.height / 2, 0), window.innerHeight - 1)
+    };
+  }
+
+  /* Wait until scrolling (window or nested scroller) stops moving the
+   * element, bounded so a busy page cannot stall the agent. */
+  function waitScrollSettle(el) {
+    var deadline = Date.now() + (reducedMotion() ? 120 : 800);
+    return new Promise(function (resolve) {
+      setTimeout(resolve, (reducedMotion() ? 120 : 800) + 200); /* rAF may not fire in a background tab */
+      var lastTop = null, stable = 0;
+      var check = function () {
+        var top = el && el.isConnected ? el.getBoundingClientRect().top : window.scrollY;
+        if (lastTop !== null && Math.abs(top - lastTop) < 0.5) stable++;
+        else stable = 0;
+        lastTop = top;
+        if (stable >= 2 || Date.now() > deadline) resolve();
+        else requestAnimationFrame(check);
+      };
+      requestAnimationFrame(check);
+    });
+  }
+
+  async function ensureVisible(el) {
+    var r = el.getBoundingClientRect();
+    var inView = r.bottom > 0 && r.top < window.innerHeight &&
+      r.right > 0 && r.left < window.innerWidth &&
+      r.top >= 0 && r.bottom <= window.innerHeight;
+    if (inView) return;
+    el.scrollIntoView({
+      block: 'center', inline: 'center',
+      behavior: Logic.scrollBehavior(reducedMotion())
+    });
+    await waitScrollSettle(el);
+  }
+
   function isVisible(el) {
     if (!el || !el.isConnected) return false;
     var style = getComputedStyle(el);
@@ -124,6 +326,7 @@
     var omitted = 0;
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
+      if (isOverlayNode(el)) continue;
       if (seen.has(el)) continue;
       seen.add(el);
       var ti = el.getAttribute && el.getAttribute('tabindex');
@@ -187,7 +390,8 @@
       url: location.href,
       scrollY: window.scrollY,
       textHash: Logic.hashString(text.slice(0, 4000) + '|' + text.length),
-      domHash: Logic.hashString(String(document.documentElement.innerHTML.length))
+      domHash: Logic.hashString(String(document.documentElement.innerHTML.length -
+        (cursor.host ? cursor.host.outerHTML.length : 0)))
     };
   }
 
@@ -197,7 +401,7 @@
     var y = Math.min(Math.max(r.top + r.height / 2, 0), window.innerHeight - 1);
     if (r.bottom < 0 || r.top > window.innerHeight) return false;
     var top = document.elementFromPoint(x, y);
-    if (!top || top === el || el.contains(top) || top.contains(el)) return false;
+    if (!top || isOverlayNode(top) || top === el || el.contains(top) || top.contains(el)) return false;
     return true;
   }
 
@@ -219,7 +423,7 @@
     if (current.fingerprint !== expected.fingerprint || !current.connected) {
       var nodes = document.querySelectorAll(SELECTOR);
       for (var i = 0; i < nodes.length && candidates.length < 5; i++) {
-        if (!isVisible(nodes[i])) continue;
+        if (isOverlayNode(nodes[i]) || !isVisible(nodes[i])) continue;
         var info = describe(nodes[i], 0);
         if (info.fingerprint === expected.fingerprint) {
           candidates.push({ ref: 0, fingerprint: info.fingerprint, visible: true, disabled: info.disabled, el: nodes[i] });
@@ -246,7 +450,6 @@
   }
 
   function nativeClick(el) {
-    el.scrollIntoView({ block: 'center', behavior: 'instant' });
     var tag = el.tagName.toLowerCase();
     var native = /^(a|button|input|select|summary|label)$/.test(tag);
     if (native && typeof el.click === 'function') { el.click(); return; }
@@ -259,7 +462,6 @@
   }
 
   function typeInto(el, text, submit) {
-    el.scrollIntoView({ block: 'center', behavior: 'instant' });
     el.focus();
     if (el.isContentEditable) {
       document.execCommand('selectAll', false, null);
@@ -308,15 +510,29 @@
         if (action.ref) {
           var rv = revalidate(action, snapshotId);
           if (rv.decision === 'stale') return { ok: false, stale: true, reason: rv.reason };
-          rv.el.scrollIntoView({ block: 'center' });
+          await ensureVisible(rv.el);
+          var sc = elementCenter(rv.el);
+          showRing(rv.el);
+          await glideTo(sc.x, sc.y);
+          setCursorState('wait');
         } else {
-          window.scrollBy(0, (action.dir === 'up' ? -1 : 1) * Math.round(window.innerHeight * 0.8));
+          ensureOverlay();
+          setCursorState('wait');
+          window.scrollBy({
+            top: (action.dir === 'up' ? -1 : 1) * Math.round(window.innerHeight * 0.8),
+            behavior: Logic.scrollBehavior(reducedMotion())
+          });
+          await waitScrollSettle(null);
         }
         await settle();
+        scheduleCursorHide();
         return { ok: true, change: Logic.classifyChange(before, pageState()) };
       }
       if (action.a === 'wait') {
+        ensureOverlay();
+        setCursorState('wait');
         await new Promise(function (r) { setTimeout(r, action.ms || 1000); });
+        scheduleCursorHide();
         return { ok: true, change: Logic.classifyChange(before, pageState()) };
       }
       if (action.a === 'click' || action.a === 'type') {
@@ -331,13 +547,44 @@
         if (Logic.isSecretElement(liveInfo)) {
           return { ok: false, blocked: 'secret-field', change: 'error' };
         }
+        /* Visible approach: smooth-scroll if needed, ring the target,
+         * glide the cursor to its centre — then re-validate, because
+         * the page may have changed during the glide. One remap retry
+         * glides to the replacement element instead of acting blind. */
+        for (var attempt = 0; attempt < 2; attempt++) {
+          await ensureVisible(el);
+          if (!el.isConnected) return { ok: false, stale: true, reason: 'disconnected' };
+          showRing(el);
+          var center = elementCenter(el);
+          await glideTo(center.x, center.y);
+          var again = revalidate(action, snapshotId);
+          if (again.decision === 'stale') {
+            hideCursorNow();
+            return { ok: false, stale: true, reason: again.reason };
+          }
+          if (again.el === el) break;
+          el = again.el;
+          if (Logic.isSecretElement(describe(el, action.ref))) {
+            hideCursorNow();
+            return { ok: false, blocked: 'secret-field', change: 'error' };
+          }
+        }
+        showRing(el);
+        var point = elementCenter(el);
+        placeCursor(point);
         if (action.a === 'click') {
+          setCursorState('arrive-click');
+          await pressEffect(point.x, point.y);
           nativeClick(el);
           await settle();
+          scheduleCursorHide();
           return { ok: true, change: Logic.classifyChange(before, pageState()) };
         }
+        setCursorState('arrive-type');
         var typed = typeInto(el, action.text || '', !!action.submit);
+        await new Promise(function (r) { setTimeout(r, reducedMotion() ? 60 : 300); });
         await settle();
+        scheduleCursorHide();
         var after = pageState();
         after.valueSet = typed;
         return { ok: typed, change: typed ? Logic.classifyChange(before, after) : 'error' };
@@ -351,6 +598,11 @@
   api.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'ping') { sendResponse({ ok: true }); return; }
+    if (msg.type === 'cursor-hide' || msg.type === 'stop') {
+      hideCursorNow();
+      sendResponse({ ok: true });
+      return;
+    }
     if (msg.type === 'snapshot') {
       try { sendResponse({ ok: true, snapshot: takeSnapshot() }); }
       catch (err) { sendResponse({ ok: false, error: String(err && err.message || err) }); }

@@ -402,8 +402,91 @@ var Logic = (function () {
     return 'no_change';
   }
 
+  /* ---------- visible cursor (pure helpers; DOM lives in content.js) ---------- */
+
+  var CURSOR_MIN_MS = 300;
+  var CURSOR_MAX_MS = 500;
+  var CURSOR_IDLE_HIDE_MS = 2500;
+
+  var CURSOR_LABELS = {
+    hidden: '',
+    moving: 'যাচ্ছে…',
+    clicking: 'ক্লিক',
+    typing: 'লিখছে…',
+    waiting: 'অপেক্ষা…'
+  };
+
+  /* Glide time grows with distance but stays inside 300–500ms so a short
+   * hop is still visible and a long one never feels slow. Reduced motion
+   * (or a non-finite distance) means no glide at all. */
+  function cursorDuration(distance, reducedMotion) {
+    if (reducedMotion) return 0;
+    var d = Number(distance);
+    if (!isFinite(d) || d <= 0) return CURSOR_MIN_MS;
+    return Math.round(Math.max(CURSOR_MIN_MS, Math.min(CURSOR_MAX_MS, CURSOR_MIN_MS + d * 0.35)));
+  }
+
+  function easeInOutCubic(t) {
+    var x = Number(t);
+    if (!isFinite(x)) return 0;
+    x = Math.max(0, Math.min(1, x));
+    return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  }
+
+  function interpolatePoint(from, to, t) {
+    var e = easeInOutCubic(t);
+    return {
+      x: from.x + (to.x - from.x) * e,
+      y: from.y + (to.y - from.y) * e
+    };
+  }
+
+  function pointDistance(a, b) {
+    var dx = b.x - a.x, dy = b.y - a.y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  /* Cursor state machine. Events: move, arrive-click, arrive-type, wait,
+   * idle, done, stop. Unknown events keep the current state. */
+  function nextCursorState(current, event) {
+    switch (event) {
+      case 'move': return 'moving';
+      case 'arrive-click': return 'clicking';
+      case 'arrive-type': return 'typing';
+      case 'wait': return 'waiting';
+      case 'idle':
+      case 'done':
+      case 'stop': return 'hidden';
+      default: return CURSOR_LABELS.hasOwnProperty(current) ? current : 'hidden';
+    }
+  }
+
+  function cursorLabel(state) {
+    return CURSOR_LABELS[state] || '';
+  }
+
+  function scrollBehavior(reducedMotion) {
+    return reducedMotion ? 'auto' : 'smooth';
+  }
+
+  /* True when a node description belongs to our own cursor overlay, so
+   * snapshots / occlusion checks can exclude it. Accepts a plain
+   * {id, dataset} shape (unit-testable) as well as a DOM element. */
+  function isCursorOverlayNode(node) {
+    if (!node) return false;
+    if (node.id === 'browser-agent-cursor-host') return true;
+    var ds = node.dataset || {};
+    return ds.browserAgentCursor === '1';
+  }
+
   return {
     MAX_REFS: MAX_REFS, MAX_LABEL: MAX_LABEL, MAX_EXCERPT: MAX_EXCERPT,
+    CURSOR_MIN_MS: CURSOR_MIN_MS, CURSOR_MAX_MS: CURSOR_MAX_MS,
+    CURSOR_IDLE_HIDE_MS: CURSOR_IDLE_HIDE_MS, CURSOR_LABELS: CURSOR_LABELS,
+    cursorDuration: cursorDuration, easeInOutCubic: easeInOutCubic,
+    interpolatePoint: interpolatePoint, pointDistance: pointDistance,
+    nextCursorState: nextCursorState, cursorLabel: cursorLabel,
+    scrollBehavior: scrollBehavior, isCursorOverlayNode: isCursorOverlayNode,
     DEFAULT_MAX_STEPS: DEFAULT_MAX_STEPS, MIN_MAX_STEPS: MIN_MAX_STEPS,
     HARD_MAX_STEPS: HARD_MAX_STEPS, WALL_MS: WALL_MS,
     PRESETS: PRESETS,
