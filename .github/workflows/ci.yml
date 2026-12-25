@@ -5,11 +5,28 @@ on:
     branches: [main]
   pull_request:
 
+# One run per ref at a time. Pushes to main are SERIALISED, never
+# cancelled mid-release (cancel-in-progress is pull_request-only),
+# so two pushes cannot race to create tags/releases out of order;
+# a superseded pending main run may be replaced by the newer push,
+# whose tree already contains it. Superseded PR runs are cancelled.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Read-only by default. Only the release job below may write, and only
 # to create the tag/release for this run.
 # NOTE: actions are referenced by major tag (v4), not pinned to a full
 # commit SHA. Pinning to verified SHAs is a later hardening step; do
-# not invent SHAs here. No npm install / network dependencies in CI.
+# not invent SHAs here. No npm install / package.json dependencies in
+# CI; the ONE network fetch is `npx --yes web-ext@10.10.0` for the
+# Firefox lint below (free, no key). The version is pinned EXACTLY
+# (10.10.0, verified locally 2026-12-25: 0 errors, 0 warnings on
+# dist/firefox) so a new web-ext release cannot change lint rules
+# under an unrelated push; bump the pin deliberately, after a local
+# lint run, in its own change. An npm registry outage still fails
+# CI loudly instead of silently skipping the lint, which is what
+# the old "only if already available" step did on every runner.
 permissions:
   contents: read
 
@@ -19,10 +36,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - name: Setup Node
+        id: setup-node
+        uses: actions/setup-node@v4
         with:
           node-version: '20'
 
@@ -59,7 +80,12 @@ jobs:
         run: |
           set -o pipefail
           node build.mjs --version "1.0.${{ github.run_number }}" 2>&1 | tee build.log
-          node -e "for (const d of ['chrome','firefox','android']) JSON.parse(require('fs').readFileSync('dist/'+d+'/manifest.json','utf8')); console.log('manifest JSON ok')"
+          # Manifest JSON parses AND every manifest version equals the
+          # release version 1.0.<run_number> (one version story: tag,
+          # manifest and asset names must agree). Output is captured
+          # to build.log so the failure summary can show the exact
+          # line; pipefail above makes a mismatch fail the step.
+          node -e "const want='1.0.${{ github.run_number }}'; for (const d of ['chrome','firefox','android']) { const m=JSON.parse(require('fs').readFileSync('dist/'+d+'/manifest.json','utf8')); if (m.version!==want) { console.error('FAIL: dist/'+d+'/manifest.json version '+m.version+' !== '+want); process.exit(1); } } console.log('manifest JSON + version ok ('+want+')')" 2>&1 | tee -a build.log
 
       - name: Secret-pattern gate (dist, after build)
         shell: bash
@@ -76,16 +102,21 @@ jobs:
             echo "FAIL: key-shaped string found (lines not printed)" | tee -a secret.log
             exit 1
           fi
-          echo "secret gate ok" | tee secret.log
+          echo "secret gate ok (dist)" | tee -a secret.log
 
-      - name: web-ext lint (only if already available; no npm install)
+      # Real Firefox lint, not a silent skip: web-ext is never
+      # preinstalled on the runner, so the old "only if available"
+      # step skipped on every run and proved nothing. npx fetches it
+      # free (no key); web-ext exits non-zero on lint ERRORS (warnings
+      # do not fail), and pipefail + tee keep that failure while
+      # capturing the exact lines to lint.log for the failure summary.
+      # Verified locally 2026-12-25 with web-ext 10.10.0: 0 errors,
+      # 0 warnings on dist/firefox.
+      - name: web-ext lint (Firefox build; lint errors fail CI)
         shell: bash
         run: |
-          if command -v web-ext >/dev/null 2>&1; then
-            web-ext lint --source-dir dist/firefox
-          else
-            echo "web-ext not available; skipping (documented, no network deps in CI)"
-          fi
+          set -o pipefail
+          npx --yes web-ext@10.10.0 lint --source-dir dist/firefox 2>&1 | tee lint.log
 
       # One naming story: browser-agent-extension-{chrome,firefox-unsigned,android-lemur}-v1.0.<run>.zip
       # The Firefox zip is UNSIGNED (AMO submission package), never a
@@ -98,15 +129,24 @@ jobs:
           FIREFOX_ZIP="browser-agent-extension-firefox-unsigned-v1.0.${{ github.run_number }}.zip"
           ANDROID_ZIP="browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.zip"
           ANDROID_CRX="browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.crx"
-          (cd dist/chrome && zip -qr "../../$CHROME_ZIP" .)
-          (cd dist/firefox && zip -qr "../../$FIREFOX_ZIP" .)
-          (cd dist/android && zip -qr "../../$ANDROID_ZIP" .)
+          # Every packaging command is captured to zip.log (pipefail
+          # keeps a zip failure fatal) so the failure summary shows
+          # the exact failing line instead of an empty section.
+          (cd dist/chrome && zip -qr "../../$CHROME_ZIP" .) 2>&1 | tee -a zip.log
+          (cd dist/firefox && zip -qr "../../$FIREFOX_ZIP" .) 2>&1 | tee -a zip.log
+          (cd dist/android && zip -qr "../../$ANDROID_ZIP" .) 2>&1 | tee -a zip.log
           # Packed .crx for Lemur import. The RSA key is generated
           # ephemerally inside the script, never committed/logged;
           # the extension ID therefore changes every release (no
           # update continuity — see README).
-          node scripts/pack-crx.mjs "$ANDROID_ZIP" "$ANDROID_CRX" | tee crx.log
+          node scripts/pack-crx.mjs "$ANDROID_ZIP" "$ANDROID_CRX" 2>&1 | tee crx.log
+          # Assets must exist and be non-empty before checksums, and
+          # the sums must verify against the files just written.
+          for f in "$CHROME_ZIP" "$FIREFOX_ZIP" "$ANDROID_ZIP" "$ANDROID_CRX"; do
+            if [ ! -s "$f" ]; then echo "FAIL: asset missing or empty: $f" | tee -a zip.log; exit 1; fi
+          done
           sha256sum "$CHROME_ZIP" "$FIREFOX_ZIP" "$ANDROID_ZIP" "$ANDROID_CRX" | tee SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt 2>&1 | tee -a zip.log
           cp SHA256SUMS.txt sha256.log
           {
             echo "## Browser Agent build v1.0.${{ github.run_number }}"
@@ -116,9 +156,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload artifacts
+        id: upload-artifact
         uses: actions/upload-artifact@v4
         with:
           name: browser-agent-dist
+          # Default is warn: a missing asset would pass CI and only
+          # surface in the release job. Missing files must fail here.
+          if-no-files-found: error
           path: |
             browser-agent-extension-chrome-v1.0.${{ github.run_number }}.zip
             browser-agent-extension-firefox-unsigned-v1.0.${{ github.run_number }}.zip
@@ -126,6 +170,13 @@ jobs:
             browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.crx
             SHA256SUMS.txt
 
+      # Job summary must show the EXACT failing error lines, not just
+      # "job failed": every step above captures its output to a .log
+      # (secret/test/build/lint/zip/crx/sha256), and this step copies
+      # the fail/error lines plus the tail of each into the summary.
+      # Runs on failure() even when an earlier step failed and the
+      # rest were skipped; logs that were never created are named as
+      # missing instead of silently omitted.
       - name: Failure summary (exact failing lines)
         if: failure()
         shell: bash
@@ -133,14 +184,30 @@ jobs:
           {
             echo "## CI failure — exact failing lines"
             echo '```'
-            for f in test.log build.log secret.log sha256.log crx.log; do
+            # uses: steps cannot be tee-captured, so their exact
+            # error lines live only in that step's own log above;
+            # name each one's outcome here so the summary still
+            # points at the failing step (incl. upload-artifact)
+            # instead of showing only missing .log files.
+            echo "--- uses: step outcomes (exact lines in that step's log above) ---"
+            echo "actions/checkout: ${{ steps.checkout.outcome }}"
+            echo "actions/setup-node: ${{ steps.setup-node.outcome }}"
+            echo "actions/upload-artifact: ${{ steps.upload-artifact.outcome }}"
+            found=0
+            for f in secret.log test.log build.log lint.log zip.log crx.log sha256.log; do
               if [ -f "$f" ]; then
+                found=1
                 echo "--- $f (fail/error lines) ---"
-                grep -inE 'fail|error|not ok' "$f" | head -n 100 || true
+                grep -inE 'fail|error|not ok|✖|AssertionError|ERR_|exception|denied|missing' "$f" | head -n 100 || true
                 echo "--- $f (tail) ---"
-                tail -n 50 "$f" || true
+                tail -n 80 "$f" || true
+              else
+                echo "--- $f (not created; its step did not run or failed before capture) ---"
               fi
             done
+            if [ "$found" = "0" ]; then
+              echo "No step logs were captured; see the failing step log above."
+            fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -152,11 +219,13 @@ jobs:
       contents: write
     steps:
       - name: Download build artifacts
+        id: download-artifact
         uses: actions/download-artifact@v4
         with:
           name: browser-agent-dist
 
       - name: Create release (fail loudly if it already exists)
+        id: create-release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -168,10 +237,68 @@ jobs:
           FIREFOX_ZIP="browser-agent-extension-firefox-unsigned-v1.0.${{ github.run_number }}.zip"
           ANDROID_ZIP="browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.zip"
           ANDROID_CRX="browser-agent-extension-android-lemur-v1.0.${{ github.run_number }}.crx"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "FAIL: release $TAG already exists — refusing to overwrite published assets." >&2
+          # Version story: TAG/manifest/assets are all 1.0.<run_number>.
+          # A re-run of the same run keeps the same run_number, so it
+          # targets the same TAG and must refuse below rather than
+          # overwrite published assets; a NEW push gets a new
+          # run_number and therefore a bumped version.
+          # Verify the downloaded assets before publishing: all five
+          # files present, non-empty, and matching SHA256SUMS.txt.
+          for f in "$CHROME_ZIP" "$FIREFOX_ZIP" "$ANDROID_ZIP" "$ANDROID_CRX" SHA256SUMS.txt; do
+            if [ ! -s "$f" ]; then echo "FAIL: release asset missing or empty: $f" | tee -a release.log; exit 1; fi
+          done
+          sha256sum -c SHA256SUMS.txt 2>&1 | tee -a release.log
+          # Refuse reuse of EITHER an existing release or a bare
+          # existing tag (e.g. release deleted, tag left behind):
+          # gh release create would otherwise attach the release to
+          # that old tag and ignore --target, publishing assets
+          # built from $GITHUB_SHA under a tag pointing elsewhere.
+          # The tag is unique per run (run_number); a re-run keeps
+          # the same number, so it must refuse here, and only a new
+          # push (new run_number) mints a new tag. A check that
+          # fails for any reason other than "not found" also fails
+          # the step — never publish on an unverified tag state.
+          if RELEASE_OUT="$(gh release view "$TAG" 2>&1)"; then
+            echo "FAIL: release $TAG already exists — refusing to overwrite published assets." | tee -a release.log >&2
+            exit 1
+          elif ! printf '%s' "$RELEASE_OUT" | grep -qi 'release not found'; then
+            echo "FAIL: could not verify release $TAG does not exist: $RELEASE_OUT" | tee -a release.log >&2
             exit 1
           fi
+          if TAG_OUT="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" 2>&1)"; then
+            echo "FAIL: tag $TAG already exists — refusing to reuse an existing tag." | tee -a release.log >&2
+            exit 1
+          elif ! printf '%s' "$TAG_OUT" | grep -q 'HTTP 404'; then
+            echo "FAIL: could not verify tag $TAG is unused: $TAG_OUT" | tee -a release.log >&2
+            exit 1
+          fi
+          # --target pins the new tag to the exact commit this run
+          # built ($GITHUB_SHA), not wherever main has moved to by
+          # the time the release job runs.
           gh release create "$TAG" "$CHROME_ZIP" "$FIREFOX_ZIP" "$ANDROID_ZIP" "$ANDROID_CRX" SHA256SUMS.txt \
+            --target "$GITHUB_SHA" \
             --title "Browser Agent $TAG" \
-            --notes "Chrome: unzip, then Load unpacked the extracted folder (manifest.json at its root), Chrome 121+. Firefox: the firefox-unsigned zip is NOT installable as-is — it is the AMO submission package; a signed XPI from AMO (unlisted) is required for persistent install (see README/docs). Android: browser-agent-extension-android-lemur .zip and packed .crx for Lemur Browser (Quetta fallback), panel opens as a tab, phone proof owed. The .crx is signed with an ephemeral CI key, so its extension ID changes every release (no update continuity; remove the old one before installing a new .crx). SHA256SUMS.txt has checksums for all assets."
+            --notes "Chrome: unzip, then Load unpacked the extracted folder (manifest.json at its root), Chrome 121+. Firefox: the firefox-unsigned zip is NOT installable as-is — it is the AMO submission package; a signed XPI from AMO (unlisted) is required for persistent install (see README/docs). Android: browser-agent-extension-android-lemur .zip and packed .crx for Lemur Browser (Quetta fallback), panel opens as a tab, phone proof owed. The .crx is signed with an ephemeral CI key, so its extension ID changes every release (no update continuity; remove the old one before installing a new .crx). SHA256SUMS.txt has checksums for all assets." 2>&1 | tee -a release.log
+
+      - name: Release failure summary (exact failing lines)
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## Release failure — exact failing lines"
+            echo '```'
+            # uses: steps cannot be tee-captured; name their
+            # outcomes so a download-artifact failure is visible
+            # here, with its exact lines in that step's log above.
+            echo "--- step outcomes (exact lines in that step's log above) ---"
+            echo "actions/download-artifact: ${{ steps.download-artifact.outcome }}"
+            echo "create release: ${{ steps.create-release.outcome }}"
+            if [ -f release.log ]; then
+              grep -inE 'fail|error|not ok|✖|AssertionError|ERR_|exception|denied|missing|already exists' release.log | head -n 100 || true
+              echo "--- release.log (tail) ---"
+              tail -n 80 release.log || true
+            else
+              echo "release.log was not created; see the failing step log above."
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

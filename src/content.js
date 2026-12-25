@@ -18,6 +18,22 @@
 
   var state = { snapshotId: 0, refs: new Map(), stoppedRunId: null, activeRunId: null };
 
+  /* Password-ness memory: once an element is seen as
+   * type=password (or password autocomplete), it stays
+   * password-like even after a show-password toggle flips it
+   * to type=text and strips its signals. WeakSet: no leak. */
+  var passwordLikeEls = new WeakSet();
+  function rememberPasswordLike(el) {
+    try {
+      var ac = el.getAttribute ? (el.getAttribute('autocomplete') || '') : '';
+      if ((el.type || '').toLowerCase() === 'password' ||
+          /(current-password|new-password|one-time-code)/.test(ac)) {
+        passwordLikeEls.add(el);
+      }
+      return passwordLikeEls.has(el);
+    } catch (e) { return false; }
+  }
+
   /* Stop flag consulted inside execute: a stop message for the active
    * run (or a passed deadline) means click/type must NOT happen, even
    * if the glide/press animation already finished. */
@@ -37,7 +53,19 @@
    * Animation is transform-only rAF, one loop at a time (Galaxy A07). */
   var cursor = {
     host: null, root: null, el: null, label: null, ring: null, ripple: null,
-    pos: null, state: 'hidden', animToken: 0, hideTimer: null
+    pos: null, state: 'hidden', animToken: 0, hideTimer: null,
+    watchdog: null, guard: null
+  };
+  var CURSOR_WATCHDOG_MS = 8000;
+
+  /* Floating mini panel (bubble + live step + stop/mic/expand).
+   * Same closed-shadow, pointer-events:none host pattern as the
+   * cursor; only its own controls take pointer events. */
+  var mini = {
+    host: null, root: null, box: null, bubble: null, panel: null,
+    step: null, micBtn: null, guard: null, visible: false,
+    userHidden: false, pos: null, drag: null, suppressClick: false,
+    recognition: null, listening: false
   };
 
   function reducedMotion() {
@@ -48,18 +76,256 @@
   function isOverlayNode(el) {
     /* Identity only: page-settable id/data attributes are spoofable
      * and are never trusted to hide a real control. */
-    if (!el || !cursor.host) return false;
-    return el === cursor.host || cursor.host.contains(el);
+    if (!el) return false;
+    if (cursor.host && (el === cursor.host || cursor.host.contains(el))) return true;
+    if (mini.host && (el === mini.host || mini.host.contains(el))) return true;
+    return false;
+  }
+
+  /* Top layer / fullscreen: a modal <dialog>, an open popover
+   * and the fullscreen element render in the browser top layer,
+   * ABOVE any z-index — a cursor/mini host left on <html> is
+   * covered there and its Stop button unreachable exactly when
+   * a payment/login modal or a fullscreen video is up. Best
+   * effort: move BOTH hosts inside the topmost such element
+   * (modal dialog / popover / fullscreen container), and back
+   * to <html> when it closes/exits. Reattach is driven by
+   * fullscreenchange + toggle/close (capture) + the guards'
+   * open-attribute watch + every ensure* call. Limits: a
+   * fullscreen <video>/<canvas> (replaced element) cannot
+   * contain rendered DOM, and a dialog inside a closed shadow
+   * root is invisible to querySelectorAll — in those cases the
+   * hosts stay on <html> and the panel Stop remains the route. */
+  /* Opening order of top-layer elements, last = topmost. DOM
+   * order is NOT stack order: a dialog earlier in the DOM but
+   * opened later (showModal) renders above a later-DOM dialog
+   * opened first, and hosts left in the lower dialog are
+   * covered/inert. toggle/close/fullscreenchange record the
+   * real order; discovery appends already-open elements in
+   * DOM order as the best-effort fallback. */
+  var topLayerStack = [];
+  function isTopLayerCandidate(c) {
+    if (!c || isOverlayNode(c) || !c.isConnected) return false;
+    var fs = document.fullscreenElement ||
+      document.webkitFullscreenElement || null;
+    if (c === fs) {
+      return !/^(VIDEO|CANVAS|IMG|IFRAME|EMBED|OBJECT)$/.test(c.tagName || '');
+    }
+    try {
+      if (c.tagName === 'DIALOG') {
+        if (!c.open) return false;
+        /* Non-modal dialog (show()) is not top layer; the
+         * z-index-max host already covers it. :modal is the
+         * test; where unsupported, an open dialog counts
+         * (best effort). */
+        try { return c.matches(':modal'); } catch (e) { return true; }
+      }
+      if (c.hasAttribute && c.hasAttribute('popover')) {
+        return c.matches(':popover-open');
+      }
+    } catch (e) { /* :popover-open unsupported: skip */ }
+    return false;
+  }
+  function noteTopLayer(el) {
+    if (!el || isOverlayNode(el)) return;
+    var i = topLayerStack.indexOf(el);
+    if (i !== -1) topLayerStack.splice(i, 1);
+    topLayerStack.push(el);
+  }
+  function forgetTopLayer(el) {
+    var i = topLayerStack.indexOf(el);
+    if (i !== -1) topLayerStack.splice(i, 1);
+  }
+  function syncTopLayer(el) {
+    if (isTopLayerCandidate(el)) noteTopLayer(el);
+    else forgetTopLayer(el);
+  }
+  function overlayParent() {
+    var cands = [];
+    try {
+      var found = document.querySelectorAll('dialog[open], [popover]');
+      for (var i = 0; i < found.length; i++) {
+        if (isTopLayerCandidate(found[i])) cands.push(found[i]);
+      }
+    } catch (e) { cands = []; }
+    var fs = document.fullscreenElement ||
+      document.webkitFullscreenElement || null;
+    if (fs && isTopLayerCandidate(fs) && cands.indexOf(fs) === -1) {
+      cands.push(fs);
+    }
+    /* Prune closed/removed, append newly discovered (already
+     * open when first seen) after the known stack. */
+    topLayerStack = topLayerStack.filter(function (c) {
+      return cands.indexOf(c) !== -1;
+    });
+    cands.forEach(function (c) {
+      if (topLayerStack.indexOf(c) === -1) topLayerStack.push(c);
+    });
+    return topLayerStack.length
+      ? topLayerStack[topLayerStack.length - 1]
+      : document.documentElement;
+  }
+  /* Transformed dialog coords: a modal dialog commonly carries
+   * transform: translate(-50%,-50%) scale(.9) etc. The host
+   * (position:fixed, inset:0) then takes the DIALOG box as its
+   * containing block, not the viewport, and every shadow-fixed
+   * child inherits that offset+scale — a cursor translated by
+   * viewport pixels lands shifted/scaled away from its target.
+   * Convert viewport points to host-local points through the
+   * host's rendered rect vs layout size (axis-aligned
+   * translate+scale, the dialog case), and counter-scale the
+   * drawn elements so they keep their readable size. */
+  function overlayLocalPoint(host, x, y) {
+    if (!host || !host.getBoundingClientRect) {
+      return { x: x, y: y, scaleX: 1, scaleY: 1 };
+    }
+    var r = host.getBoundingClientRect();
+    var w = host.offsetWidth || r.width;
+    var h = host.offsetHeight || r.height;
+    var sx = w ? r.width / w : 1;
+    var sy = h ? r.height / h : 1;
+    if (!sx || !isFinite(sx)) sx = 1;
+    if (!sy || !isFinite(sy)) sy = 1;
+    return { x: (x - r.left) / sx, y: (y - r.top) / sy,
+      scaleX: sx, scaleY: sy };
+  }
+  function reattachOverlays() {
+    var parent = overlayParent();
+    if (!parent) return;
+    [cursor.host, mini.host].forEach(function (host) {
+      if (!host) return;
+      if (host.parentNode !== parent) {
+        try { parent.appendChild(host); }
+        catch (e) {
+          /* Top-layer parent refused (tearing down): <html> is
+           * still better than disconnected. */
+          try {
+            if (host === cursor.host) {
+              document.documentElement.appendChild(cursor.host);
+            } else if (host === mini.host) {
+              document.documentElement.appendChild(mini.host);
+            } else {
+              document.documentElement.appendChild(host);
+            }
+          } catch (e2) { /* page tearing down */ }
+        }
+      }
+      assertOverlayStyle(host);
+    });
+    /* The new parent may be a transformed dialog: re-place in
+     * its local coords so cursor/mini do not jump or shrink. */
+    if (cursor.host && cursor.el && cursor.pos) placeCursor(cursor.pos);
+    if (mini.host && mini.box && mini.visible) {
+      if (mini.pos) placeMini(mini.pos.x, mini.pos.y);
+      else placeMini(window.innerWidth - (mini.box.offsetWidth || 52) - 12,
+        window.innerHeight - (mini.box.offsetHeight || 52) - 12);
+    }
+  }
+  /* Shared guard callback: reattach only on records that can
+   * change the top layer or remove a host (open attribute,
+   * dialog/popover insertion, host disconnect), restyle only
+   * when the host itself was touched — a busy SPA must not
+   * make the guard scan the DOM on every mutation batch. */
+  function overlayGuardCallback(host) {
+    return function (records) {
+      var need = false, style = false;
+      (records || []).forEach(function (r) {
+        if (r.target === host) { style = true; return; }
+        if (r.attributeName === 'open') { need = true; return; }
+        if (r.type === 'childList') {
+          if (!host.isConnected) need = true;
+          Array.prototype.forEach.call(r.addedNodes || [], function (n) {
+            if (n.nodeType === 1 && (n.tagName === 'DIALOG' ||
+                (n.hasAttribute && n.hasAttribute('popover')) ||
+                (n.querySelector && n.querySelector('dialog, [popover]')))) {
+              need = true;
+            }
+          });
+        }
+      });
+      if (need) reattachOverlays();
+      else if (style) assertOverlayStyle(host);
+    };
+  }
+  document.addEventListener('fullscreenchange', function () {
+    if (document.fullscreenElement) noteTopLayer(document.fullscreenElement);
+    reattachOverlays();
+  });
+  document.addEventListener('webkitfullscreenchange', function () {
+    if (document.webkitFullscreenElement) {
+      noteTopLayer(document.webkitFullscreenElement);
+    }
+    reattachOverlays();
+  });
+  /* toggle (dialog/popover open+close) and close do not bubble;
+   * capture on document still sees them. The event target's
+   * place in the stack is its opening order. */
+  document.addEventListener('toggle', function (ev) {
+    syncTopLayer(ev.target);
+    reattachOverlays();
+  }, true);
+  document.addEventListener('close', function (ev) {
+    forgetTopLayer(ev.target);
+    reattachOverlays();
+  }, true);
+
+  /* The host lives in the page DOM, so the page can remove it or
+   * restyle it (display:none, opacity:0, pointer-events:auto).
+   * Critical properties are asserted with !important on every
+   * ensure, a MutationObserver re-attaches/restores it, and a
+   * watchdog hides a cursor stuck visible after a failed action. */
+  var OVERLAY_STYLE = {
+    position: 'fixed', inset: '0', top: '0', left: '0',
+    right: '0', bottom: '0', width: '100%', height: '100%',
+    'min-width': '100%', 'min-height': '100%',
+    'max-width': 'none', 'max-height': 'none',
+    overflow: 'visible', 'overflow-x': 'visible',
+    'overflow-y': 'visible', 'pointer-events': 'none',
+    'z-index': '2147483647', margin: '0', padding: '0', border: '0',
+    background: 'transparent', display: 'block',
+    visibility: 'visible', opacity: '1', transform: 'none',
+    scale: 'none', translate: 'none', rotate: 'none',
+    clip: 'auto', 'clip-path': 'none', filter: 'none',
+    'content-visibility': 'visible', contain: 'none'
+  };
+  function assertOverlayStyle(host) {
+    Object.keys(OVERLAY_STYLE).forEach(function (prop) {
+      if (host.style.getPropertyValue(prop) !== OVERLAY_STYLE[prop] ||
+          host.style.getPropertyPriority(prop) !== 'important') {
+        host.style.setProperty(prop, OVERLAY_STYLE[prop], 'important');
+      }
+    });
+  }
+  function guardOverlay() {
+    if (!cursor.host || cursor.guard) return;
+    try {
+      cursor.guard = new MutationObserver(
+        overlayGuardCallback(cursor.host));
+      cursor.guard.observe(document.documentElement,
+        { childList: true, subtree: true, attributes: true,
+          attributeFilter: ['open'] });
+      cursor.guard.observe(cursor.host,
+        { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+    } catch (e) { cursor.guard = null; }
+  }
+  function armCursorWatchdog() {
+    clearTimeout(cursor.watchdog);
+    cursor.watchdog = setTimeout(function () {
+      if (cursor.state !== 'hidden') hideCursorNow();
+    }, CURSOR_WATCHDOG_MS);
   }
 
   function ensureOverlay() {
-    if (cursor.host && cursor.host.isConnected) return cursor;
+    if (cursor.host) {
+      reattachOverlays(); /* modal/fullscreen may have opened */
+      guardOverlay();
+      return cursor;
+    }
     var host = document.createElement('div');
     host.id = 'browser-agent-cursor-host';
     host.dataset.browserAgentCursor = '1';
     host.setAttribute('aria-hidden', 'true');
-    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;' +
-      'z-index:2147483647;margin:0;padding:0;border:0;background:transparent;';
+    assertOverlayStyle(host);
     var root = host.attachShadow({ mode: 'closed' });
     root.innerHTML =
       '<style>' +
@@ -94,8 +360,9 @@
       '<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">' +
       '<path d="M4 2 L20 12 L12.5 13.5 L9 21 Z" fill="#1a73e8" stroke="#fff" stroke-width="1.6"/></svg>' +
       '<span class="tag"></span></div></div>';
-    document.documentElement.appendChild(host);
+    overlayParent().appendChild(host);
     cursor.host = host;
+    guardOverlay();
     cursor.root = root;
     cursor.el = root.querySelector('.cur');
     cursor.label = root.querySelector('.tag');
@@ -111,7 +378,11 @@
   function placeCursor(p) {
     cursor.pos = { x: p.x, y: p.y };
     if (cursor.el) {
-      cursor.el.style.transform = 'translate3d(' + p.x + 'px,' + p.y + 'px,0)';
+      var local = overlayLocalPoint(cursor.host, p.x, p.y);
+      cursor.el.style.transformOrigin = '0 0';
+      cursor.el.style.transform = 'translate3d(' + local.x + 'px,' +
+        local.y + 'px,0) scale(' + (1 / local.scaleX) + ',' +
+        (1 / local.scaleY) + ')';
     }
   }
 
@@ -122,7 +393,12 @@
     cursor.label.textContent = Logic.cursorLabel(cursor.state);
     var wrap = cursor.root.querySelector('.wrap');
     wrap.classList.toggle('on', cursor.state !== 'hidden');
-    if (cursor.state === 'hidden') cursor.ring.classList.remove('on');
+    if (cursor.state === 'hidden') {
+      cursor.ring.classList.remove('on');
+      clearTimeout(cursor.watchdog);
+    } else {
+      armCursorWatchdog();
+    }
     return cursor.state;
   }
 
@@ -135,17 +411,362 @@
   function hideCursorNow() {
     hideBadges();
     clearTimeout(cursor.hideTimer);
+    clearTimeout(cursor.watchdog);
     cursor.animToken += 1; /* cancel any in-flight glide */
     if (cursor.host) setCursorState('stop');
   }
 
+  /* ---------- floating mini panel overlay ----------
+   * Collapsible bubble bottom-right; expanded it shows the live
+   * step text plus Stop / mic / expand. The host is the same
+   * fullscreen pointer-events:none layer as the cursor (z-index
+   * max), and inside the closed shadow root the wrapper is also
+   * pointer-events:none — only the panel/bubble controls take
+   * events, so page clicks are never blocked outside the small
+   * panel itself. Identity-excluded from snapshot/safety/occlusion
+   * via isOverlayNode, stripped from pageState, and guarded like
+   * the cursor so page DOM changes cannot remove/restyle it.
+   * Dragging moves only shadow-internal styles, so it never trips
+   * the settle observer. Panel drives it with mini-show/mini-step/
+   * mini-hide; its buttons report mini-stop/mini-mic/mini-expand
+   * (plus a CustomEvent fallback) and voice results go out as
+   * voice-command. */
+  function sendMini(type, text, extra) {
+    var msg = { type: type };
+    if (text != null) msg.text = text;
+    if (extra) {
+      Object.keys(extra).forEach(function (k) { msg[k] = extra[k]; });
+    }
+    try {
+      var p = api.runtime.sendMessage(msg);
+      if (p && typeof p.catch === 'function') p.catch(function () {});
+    } catch (e) { /* panel closed: nothing to notify */ }
+    /* Fallback for a listener in the page context. Never carries
+     * a voice transcript: spoken commands stay inside the
+     * extension, page scripts must not hear them. */
+    if (type !== 'voice-command') {
+      try {
+        window.dispatchEvent(new CustomEvent('browser-agent-mini',
+          { detail: msg }));
+      } catch (e) {}
+    }
+  }
+
+  function guardMini() {
+    if (!mini.host || mini.guard) return;
+    try {
+      mini.guard = new MutationObserver(
+        overlayGuardCallback(mini.host));
+      mini.guard.observe(document.documentElement,
+        { childList: true, subtree: true, attributes: true,
+          attributeFilter: ['open'] });
+      mini.guard.observe(mini.host,
+        { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+    } catch (e) { mini.guard = null; }
+  }
+
+  function setMiniStepText(text) {
+    if (mini.step && text != null) {
+      mini.step.textContent = String(text).slice(0, 300);
+    }
+  }
+
+  function placeMini(left, top) {
+    if (!mini.box) return;
+    /* left/top are viewport coords; the box is counter-scaled
+     * below, so its viewport size is its layout size even
+     * inside a transformed dialog. */
+    var w = mini.box.offsetWidth || 52;
+    var h = mini.box.offsetHeight || 52;
+    var x = Math.min(Math.max(left, 4),
+      Math.max(4, window.innerWidth - w - 4));
+    var y = Math.min(Math.max(top, 4),
+      Math.max(4, window.innerHeight - h - 4));
+    mini.pos = { x: x, y: y };
+    var local = overlayLocalPoint(mini.host, x, y);
+    mini.box.style.left = local.x + 'px';
+    mini.box.style.top = local.y + 'px';
+    mini.box.style.right = 'auto';
+    mini.box.style.bottom = 'auto';
+    mini.box.style.transformOrigin = '0 0';
+    mini.box.style.transform = 'scale(' + (1 / local.scaleX) + ',' +
+      (1 / local.scaleY) + ')';
+  }
+
+  function clampMini() {
+    if (mini.pos && mini.visible) placeMini(mini.pos.x, mini.pos.y);
+  }
+
+  /* Tell the panel the overlay state the user left it in, so a
+   * navigation resend restores collapse/expand/hidden as-is. */
+  function reportMiniState() {
+    if (!mini.box) return;
+    sendMini('mini-state', null, {
+      collapsed: mini.box.classList.contains('collapsed'),
+      visible: !!mini.visible,
+      userHidden: !!mini.userHidden
+    });
+  }
+
+  function setMiniCollapsed(collapsed) {
+    if (!mini.box) return;
+    mini.box.classList.toggle('collapsed', !!collapsed);
+    clampMini();
+    reportMiniState();
+  }
+
+  /* collapsed: true = bubble, false = expanded panel, omitted =
+   * keep whatever state the overlay is already in. */
+  function showMini(text, collapsed) {
+    ensureMini();
+    mini.visible = true;
+    mini.userHidden = false;
+    mini.box.classList.remove('off');
+    if (typeof collapsed === 'boolean') setMiniCollapsed(collapsed);
+    if (text != null) setMiniStepText(text);
+    clampMini();
+    reportMiniState();
+  }
+
+  function hideMini(byUser) {
+    stopMiniVoice();
+    mini.visible = false;
+    if (byUser) mini.userHidden = true;
+    if (mini.box) mini.box.classList.add('off');
+    reportMiniState();
+  }
+
+  /* Drag by the bubble or the panel header (pointer events, so
+   * touch works on a 360px phone). A real drag suppresses the
+   * click that follows it, so dragging the bubble never also
+   * expands it. */
+  function makeMiniDraggable(handle) {
+    handle.addEventListener('pointerdown', function (ev) {
+      if (ev.button != null && ev.button > 0) return;
+      if (ev.target !== handle && ev.target.closest &&
+          ev.target.closest('button')) return;
+      var rect = mini.box.getBoundingClientRect();
+      mini.drag = {
+        id: ev.pointerId, startX: ev.clientX, startY: ev.clientY,
+        left: rect.left, top: rect.top, moved: false
+      };
+      try { handle.setPointerCapture(ev.pointerId); } catch (e) {}
+    });
+    handle.addEventListener('pointermove', function (ev) {
+      var d = mini.drag;
+      if (!d || ev.pointerId !== d.id) return;
+      var dx = ev.clientX - d.startX;
+      var dy = ev.clientY - d.startY;
+      if (!d.moved && Math.abs(dx) + Math.abs(dy) <= 6) return;
+      d.moved = true;
+      placeMini(d.left + dx, d.top + dy);
+    });
+    var end = function (ev) {
+      if (mini.drag && ev.pointerId === mini.drag.id) {
+        mini.suppressClick = mini.drag.moved;
+        mini.drag = null;
+      }
+    };
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  }
+
+  function stopMiniVoice() {
+    if (mini.recognition) {
+      try { mini.recognition.stop(); } catch (e) {}
+    }
+  }
+
+  function resetMiniMic() {
+    mini.listening = false;
+    mini.recognition = null;
+    if (mini.micBtn) {
+      mini.micBtn.classList.remove('listening');
+      mini.micBtn.textContent = '🎤 বলুন';
+    }
+  }
+
+  /* Voice in the page context when the browser offers it
+   * (bn-BD). "থামো" stops the run; anything else is sent to the
+   * panel as a voice-command. Unsupported browsers say so in
+   * Bengali in the step line instead of failing silently. */
+  function startMiniVoice() {
+    if (mini.listening) { stopMiniVoice(); return; }
+    sendMini('mini-mic');
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      /* No page-context mic: route to the panel's recognition /
+       * Live instead of failing on the page. */
+      setMiniCollapsed(false);
+      setMiniStepText('প্যানেলের মাইকে শুনছি… বাংলায় বলুন');
+      sendMini('mini-mic', null, { fallback: true });
+      return;
+    }
+    var rec;
+    try { rec = new SR(); } catch (e) {
+      setMiniCollapsed(false);
+      setMiniStepText('প্যানেলের মাইকে শুনছি… বাংলায় বলুন');
+      sendMini('mini-mic', null, { fallback: true });
+      return;
+    }
+    rec.lang = 'bn-BD';
+    rec.interimResults = false;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+    mini.recognition = rec;
+    mini.listening = true;
+    if (mini.micBtn) {
+      mini.micBtn.classList.add('listening');
+      mini.micBtn.textContent = '🎤 শুনছি…';
+    }
+    setMiniStepText('শুনছি… বলুন');
+    rec.onresult = function (ev) {
+      var text = '';
+      try { text = ev.results[0][0].transcript || ''; } catch (e) {}
+      text = String(text).trim();
+      if (!text) return;
+      /* Mid-run voice is an interrupt: থামো safe-stops (fast path),
+       * থামুন pauses, সংশোধন replans, নতুন কাজ asks — everything
+       * else goes to the panel as a voice-command for classifying. */
+      if ((/থামো|থামুন/.test(text) ||
+           /(বন্ধ করে দাও|বন্ধ করো|বন্ধ করুন|\bstop\b)/i.test(text)) &&
+          Logic.classifyInterrupt(text, { status: 'running' }).intent === 'stop') {
+        setMiniStepText('থামানো হচ্ছে…');
+        sendMini('mini-stop');
+      } else {
+        setMiniStepText('শুনলাম: ' + text.slice(0, 120));
+        sendMini('voice-command', text);
+      }
+    };
+    rec.onerror = function (ev) {
+      var err = ev && ev.error;
+      /* Permission/service failures fall back to the panel mic;
+       * a plain no-speech just asks again here. */
+      if (err === 'not-allowed' || err === 'service-not-allowed') {
+        setMiniStepText('প্যানেলের মাইকে শুনছি… বাংলায় বলুন');
+        sendMini('mini-mic', null, { fallback: true });
+      } else setMiniStepText('ভয়েস শোনা যায়নি, আবার চেষ্টা করুন');
+      /* Mic must never stick in "listening" if onend never fires. */
+      resetMiniMic();
+    };
+    rec.onend = resetMiniMic;
+    try { rec.start(); } catch (e) {
+      resetMiniMic();
+      setMiniStepText('প্যানেলের মাইকে শুনছি… বাংলায় বলুন');
+      sendMini('mini-mic', null, { fallback: true });
+    }
+  }
+
+  function ensureMini() {
+    if (mini.host) {
+      reattachOverlays(); /* modal/fullscreen may have opened */
+      guardMini();
+      return mini;
+    }
+    var host = document.createElement('div');
+    host.id = 'browser-agent-mini-host';
+    host.dataset.browserAgentMini = '1';
+    assertOverlayStyle(host);
+    var root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML =
+      '<style>' +
+      '*{box-sizing:border-box;font-family:system-ui,"Noto Sans Bengali",sans-serif}' +
+      '.mini{position:fixed;right:12px;bottom:12px;pointer-events:none;' +
+      'z-index:2147483647}' +
+      '.mini.off{display:none}' +
+      '.panel{pointer-events:auto;width:min(260px,calc(100vw - 24px));' +
+      'background:#fff;color:#1a1a1a;border:1px solid #ccc;border-radius:14px;' +
+      'box-shadow:0 4px 18px rgba(0,0,0,.28);padding:10px}' +
+      '.mini.collapsed .panel{display:none}' +
+      '.bubble{display:none;pointer-events:auto;width:52px;height:52px;' +
+      'border-radius:50%;border:1px solid #1e6eff;background:#1e6eff;' +
+      'color:#fff;font-size:22px;cursor:grab;touch-action:none;' +
+      'box-shadow:0 4px 14px rgba(0,0,0,.3)}' +
+      '.mini.collapsed .bubble{display:block}' +
+      '.head{display:flex;align-items:center;gap:4px;cursor:grab;' +
+      'touch-action:none}' +
+      '.title{flex:1;font-size:13px;font-weight:700}' +
+      '.icon{pointer-events:auto;width:36px;height:36px;border:0;' +
+      'background:transparent;color:inherit;font-size:17px;cursor:pointer;' +
+      'border-radius:8px}' +
+      '.step{margin:4px 0 8px;font-size:13px;line-height:1.45;' +
+      'overflow-wrap:anywhere;max-height:74px;overflow:auto}' +
+      '.row{display:flex;gap:6px}' +
+      '.row button{pointer-events:auto;flex:1;min-height:40px;' +
+      'border-radius:9px;border:1px solid #888;background:transparent;' +
+      'color:inherit;font-size:13px;padding:6px 2px;cursor:pointer}' +
+      '.row .stop{background:#b3261e;border-color:#b3261e;color:#fff;' +
+      'font-weight:700}' +
+      '.row .mic.listening{background:#1e6eff;border-color:#1e6eff;color:#fff}' +
+      '@media (prefers-color-scheme:dark){.panel{background:#17181c;' +
+      'color:#ececec;border-color:#444}}' +
+      '@media (max-width:400px){.mini{right:8px;bottom:8px}' +
+      '.panel{width:min(232px,calc(100vw - 16px));padding:8px}' +
+      '.step{font-size:12.5px}.bubble{width:48px;height:48px}}' +
+      '</style>' +
+      '<div class="mini collapsed off">' +
+      '<button class="bubble" type="button" ' +
+      'aria-label="ব্রাউজার এজেন্ট মিনি প্যানেল খুলুন">🤖</button>' +
+      '<div class="panel" role="group" aria-label="ব্রাউজার এজেন্ট মিনি প্যানেল">' +
+      '<div class="head"><span class="title">ব্রাউজার এজেন্ট</span>' +
+      '<button class="icon collapse" type="button" aria-label="ছোট করুন">–</button>' +
+      '<button class="icon hide" type="button" aria-label="লুকান">×</button></div>' +
+      '<p class="step" role="status" aria-live="polite">প্রস্তুত</p>' +
+      '<div class="row">' +
+      '<button class="stop" type="button" aria-label="কাজ বন্ধ করুন">বন্ধ</button>' +
+      '<button class="mic" type="button" aria-label="ভয়েসে বলুন">🎤 বলুন</button>' +
+      '<button class="expand" type="button" aria-label="বড় প্যানেল খুলুন">⛶ বড় করুন</button>' +
+      '</div></div></div>';
+    overlayParent().appendChild(host);
+    mini.host = host;
+    mini.root = root;
+    mini.box = root.querySelector('.mini');
+    mini.bubble = root.querySelector('.bubble');
+    mini.panel = root.querySelector('.panel');
+    mini.step = root.querySelector('.step');
+    mini.micBtn = root.querySelector('.mic');
+    guardMini();
+    makeMiniDraggable(mini.bubble);
+    makeMiniDraggable(root.querySelector('.head'));
+    mini.bubble.addEventListener('click', function () {
+      if (mini.suppressClick) { mini.suppressClick = false; return; }
+      setMiniCollapsed(false);
+    });
+    root.querySelector('.collapse').addEventListener('click', function () {
+      setMiniCollapsed(true);
+    });
+    root.querySelector('.hide').addEventListener('click', function () {
+      hideMini(true);
+    });
+    root.querySelector('.stop').addEventListener('click', function () {
+      stopMiniVoice();
+      setMiniStepText('থামানো হচ্ছে…');
+      sendMini('mini-stop');
+    });
+    mini.micBtn.addEventListener('click', startMiniVoice);
+    root.querySelector('.expand').addEventListener('click', function () {
+      sendMini('mini-expand');
+    });
+    window.addEventListener('resize', clampMini, { passive: true });
+    return mini;
+  }
+
   var badgeTimer = null;
+  var BADGE_WATCHDOG_MS = 30000;
   var badgeElements = null;
   var badgeScrollHandler = null;
   var badgeResizeHandler = null;
+  /* Badge watchdog: badges never outlive BADGE_WATCHDOG_MS, even
+   * if the cursor state is hidden (cursor watchdog not armed)
+   * or a scroll/resize handler never fires. */
+  function armBadgeWatchdog() {
+    clearTimeout(badgeTimer);
+    badgeTimer = setTimeout(hideBadges, BADGE_WATCHDOG_MS);
+  }
   function hideBadges() {
     badgeElements = null;
     clearTimeout(badgeTimer);
+    badgeTimer = null;
     if (badgeScrollHandler) {
       window.removeEventListener('scroll', badgeScrollHandler);
       badgeScrollHandler = null;
@@ -182,12 +803,15 @@
       var d = document.createElement('div');
       d.className = 'badge';
       d.textContent = String(b.ref);
-      d.style.transform = 'translate3d(' + b.x + 'px,' + b.y + 'px,0)';
+      var bl = overlayLocalPoint(cursor.host, b.x, b.y);
+      d.style.transformOrigin = '0 0';
+      d.style.transform = 'translate3d(' + bl.x + 'px,' + bl.y +
+        'px,0) scale(' + (1 / bl.scaleX) + ',' + (1 / bl.scaleY) + ')';
       layer.appendChild(d);
     });
     if (positions.length) {
       cursor.root.querySelector('.wrap').classList.add('on');
-      badgeTimer = setTimeout(hideBadges, 30000);
+      armBadgeWatchdog();
       badgeScrollHandler = function () { hideBadges(); };
       badgeResizeHandler = function () {
         var els = badgeElements;
@@ -203,10 +827,13 @@
     ensureOverlay();
     var r = el.getBoundingClientRect();
     var pad = 5;
-    cursor.ring.style.width = Math.max(0, r.width + pad * 2) + 'px';
-    cursor.ring.style.height = Math.max(0, r.height + pad * 2) + 'px';
+    var local = overlayLocalPoint(cursor.host, r.left - pad, r.top - pad);
+    cursor.ring.style.width =
+      Math.max(0, (r.width + pad * 2) / local.scaleX) + 'px';
+    cursor.ring.style.height =
+      Math.max(0, (r.height + pad * 2) / local.scaleY) + 'px';
     cursor.ring.style.transform =
-      'translate3d(' + (r.left - pad) + 'px,' + (r.top - pad) + 'px,0)';
+      'translate3d(' + local.x + 'px,' + local.y + 'px,0)';
     cursor.ring.classList.add('on');
   }
 
@@ -249,8 +876,13 @@
 
   function pressEffect(x, y) {
     ensureOverlay();
-    cursor.ripple.style.left = x + 'px';
-    cursor.ripple.style.top = y + 'px';
+    var local = overlayLocalPoint(cursor.host, x, y);
+    cursor.ripple.style.left = local.x + 'px';
+    cursor.ripple.style.top = local.y + 'px';
+    cursor.ripple.style.width = (44 / local.scaleX) + 'px';
+    cursor.ripple.style.height = (44 / local.scaleY) + 'px';
+    cursor.ripple.style.margin =
+      (-22 / local.scaleY) + 'px 0 0 ' + (-22 / local.scaleX) + 'px';
     cursor.ripple.classList.remove('go');
     void cursor.ripple.offsetWidth; /* restart the CSS animation */
     cursor.ripple.classList.add('go');
@@ -476,7 +1108,9 @@
 
   function roleOf(el) {
     var explicit = el.getAttribute && el.getAttribute('role');
-    if (explicit) return explicit;
+    /* Page-set role is untrusted text: allowlist it so it can
+     * never inject fake lines into the model snapshot. */
+    if (explicit) return Logic.sanitizeRole(explicit, el.tagName);
     var tag = el.tagName.toLowerCase();
     if (tag === 'a') return 'link';
     if (tag === 'button' || tag === 'summary') return 'button';
@@ -495,6 +1129,26 @@
     return tag;
   }
 
+  /* Button/span/label inside <a href>: clicking it also navigates
+   * to the ancestor link, so the gate needs that href/target. */
+  function ancestorLinkOf(el) {
+    var a = el.closest && el.closest('a[href]');
+    if (!a || a === el) return { href: '', target: '' };
+    return {
+      href: a.getAttribute('href') || '',
+      target: a.getAttribute('target') || ''
+    };
+  }
+  /* Submitter name=value (name=action value=delete): capture the
+   * value only for action-like names, short and word-shaped. */
+  function submitValueOf(el) {
+    if (!/^(action|_method|method|op|operation|cmd|command|do|task)$/i
+        .test(el.name || '')) return '';
+    var v = el.getAttribute && el.getAttribute('value');
+    if (!v || !/^[A-Za-z][A-Za-z0-9 _-]{0,40}$/.test(v)) return '';
+    return v;
+  }
+
   function formContextOf(el) {
     var form = el.form || (el.closest && el.closest('form'));
     if (!form) return null;
@@ -509,7 +1163,88 @@
       ? form.querySelector('input[type="submit"], input[type="image"],' +
           'button[type="submit"], button:not([type])')
       : null;
+    /* A password/OTP field anywhere in the form makes every field
+     * value in it sensitive (show-password type=text included).
+     * Hidden action fields decide what a GET form really does;
+     * only a destructive vocab token is captured, never raw
+     * hidden values (CSRF tokens stay in the page). */
+    var hasPasswordField = false;
+    var hiddenAction = '';
+    try {
+      hasPasswordField = !!form.querySelector(
+        'input[type="password"], input[autocomplete="current-password"],' +
+        'input[autocomplete="new-password"], input[autocomplete="one-time-code"],' +
+        'input[name*="password" i], input[id*="password" i],' +
+        'input[name*="passwd" i], input[name*="otp" i], input[name*="cvv" i]');
+      /* Flipped sole field: remembered password-ness, or a
+       * show/hide-password toggle in the form, still counts. */
+      if (!hasPasswordField) {
+        var formInputs = form.querySelectorAll('input');
+        for (var pi = 0; pi < formInputs.length && pi < 200; pi++) {
+          if (rememberPasswordLike(formInputs[pi])) {
+            hasPasswordField = true;
+            break;
+          }
+        }
+      }
+      if (!hasPasswordField) {
+        var toggles = form.querySelectorAll(
+          'button, [role="button"], input[type="button"]');
+        for (var toi = 0; toi < toggles.length && toi < 30; toi++) {
+          var tEl = toggles[toi];
+          var tText = [tEl.getAttribute && tEl.getAttribute('aria-label'),
+            tEl.title, tEl.innerText, tEl.value, tEl.id,
+            typeof tEl.className === 'string' ? tEl.className : '']
+            .join(' ');
+          if (/(show|hide|reveal)[-_ ]?password|password[-_ ]?(toggle|visibility)|পাসওয়ার্ড (দেখান|দেখুন|লুকান|লুকুন)/i
+              .test(tText)) {
+            hasPasswordField = true;
+            break;
+          }
+        }
+      }
+      var hidden = form.querySelectorAll('input[type="hidden"]');
+      for (var hi = 0; hi < hidden.length && hi < 50 && !hiddenAction; hi++) {
+        var hname = hidden[hi].name || '';
+        var hval = hidden[hi].value || '';
+        if (!/^(action|_method|method|op|operation|cmd|command|do|task)$/i
+            .test(hname)) continue;
+        var tokens = hval.replace(/([a-z])([A-Z])/g, '$1 $2')
+          .toLowerCase().split(/[^a-z]+/).filter(Boolean);
+        /* Compounds first (placeBid, startLive, clearAll,
+         * changePassword, endMembership…): capturing only one
+         * half ('live', 'all', 'password') would lose the
+         * action. Only the vocab token is captured, never the
+         * raw hidden value. */
+        var compounds = ['placebid', 'makebid', 'submitbid', 'bidnow',
+          'golive', 'startlive', 'startstreaming', 'clearall',
+          'changepassword', 'endmembership', 'endsubscription',
+          'stopsubscription', 'stopmembership', 'exitgroup',
+          'movetotrash', 'emptytrash'];
+        var joined = tokens.join('');
+        for (var ci2 = 0; ci2 < compounds.length; ci2++) {
+          if (joined.indexOf(compounds[ci2]) !== -1) {
+            hiddenAction = compounds[ci2];
+            break;
+          }
+        }
+        var vocab = ['delete', 'remove', 'erase', 'destroy', 'pay',
+          'payment', 'checkout', 'buy', 'purchase', 'cancel', 'transfer',
+          'withdraw', 'subscribe', 'unsubscribe', 'deactivate', 'disable',
+          'revoke', 'terminate', 'refund', 'charge', 'donate', 'send',
+          'post', 'publish', 'confirm', 'approve', 'reject', 'block',
+          'unfollow', 'logout', 'signout', 'update', 'put', 'patch',
+          'trash', 'upgrade', 'renew', 'downgrade', 'unfriend', 'exit',
+          'end', 'stop', 'bid', 'archive', 'report', 'ban', 'kick',
+          'donation'];
+        for (var ti = 0; !hiddenAction && ti < tokens.length; ti++) {
+          if (vocab.indexOf(tokens[ti]) !== -1) { hiddenAction = tokens[ti]; break; }
+        }
+      }
+    } catch (e) {}
     return {
+      hasPasswordField: hasPasswordField,
+      hiddenAction: hiddenAction,
       id: form.id || '',
       name: form.getAttribute ? (form.getAttribute('name') || '') : '',
       label: Logic.cleanText(label, 120),
@@ -549,6 +1284,7 @@
       }
     });
     var formContext = formContextOf(el);
+    var ancestorLink = ancestorLinkOf(el);
     var info = {
       ref: ref,
       tag: tag,
@@ -556,6 +1292,9 @@
       role: roleOf(el),
       label: Logic.cleanText(fullLabel, Logic.MAX_LABEL),
       labelFull: Logic.cleanText(fullLabel, 10000), /* classification: untruncated, cap high */
+      /* Raw attribute text for classification; label/labelFull
+       * are whitespace-collapsed and Logic.formatSnapshot escapes
+       * quoted fields, so aria/title text cannot forge lines. */
       ariaLabel: el.getAttribute ? (el.getAttribute('aria-label') || '') : '',
       placeholder: el.placeholder || '',
       title: el.title || '',
@@ -564,11 +1303,15 @@
       name: el.name || '',
       /* className is a classification signal (robot-check,
        * verify-code, delete-btn); never shown to the model. */
-      className: typeof el.className === 'string' ? el.className : '',
+      className: typeof el.className === 'string' ? Logic.cleanText(el.className, 500) : '',
       maxLength: typeof el.maxLength === 'number' && el.maxLength > 0 ? el.maxLength : undefined,
       autocomplete: el.getAttribute ? (el.getAttribute('autocomplete') || '') : '',
       inputMode: el.getAttribute ? (el.getAttribute('inputmode') || '') : '',
       href: tag === 'a' ? (el.getAttribute('href') || '') : '',
+      ancestorHref: ancestorLink.href,
+      ancestorTargetAttr: ancestorLink.target,
+      passwordLike: rememberPasswordLike(el),
+      submitValue: submitValueOf(el),
       targetAttr: el.getAttribute ? (el.getAttribute('target') || '') : '',
       contextText: contextTextOf(el),
       contextHash: light ? '' : ancestorContextHash(el),
@@ -599,7 +1342,12 @@
         (el.querySelector ? el.querySelector('input, button, select, textarea') : null);
       if (control && control !== el) {
         var controlOwnLabel = ownLabelOf(control);
+        var controlAncestor = ancestorLinkOf(control);
         info.labelledControl = {
+          ancestorHref: controlAncestor.href,
+          ancestorTargetAttr: controlAncestor.target,
+          passwordLike: rememberPasswordLike(control),
+          submitValue: submitValueOf(control),
           tag: control.tagName.toLowerCase(),
           type: (control.type || '').toLowerCase(),
           role: roleOf(control),
@@ -664,15 +1412,195 @@
     return info;
   }
 
+  var CAPTCHA_SELECTOR = '.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey],' +
+      'div[class*="recaptcha"], div[class*="turnstile"], div[class*="hcaptcha"],' +
+      '[id*="notrobot" i], [name*="notrobot" i],' +
+      '[id*="robot-check" i], [name*="robot-check" i],' +
+      '[id*="robotcheck" i], [name*="robotcheck" i],' +
+      '[id*="not-robot" i], [name*="not-robot" i], [class*="not-robot" i],' +
+      '[id*="not_robot" i], [name*="not_robot" i], [class*="not_robot" i],' +
+      '[id*="verifyhuman" i], [name*="verifyhuman" i], [class*="verifyhuman" i],' +
+      '[id*="humanverify" i], [name*="humanverify" i], [class*="humanverify" i],' +
+      '[id*="verify-human" i], [name*="verify-human" i], [class*="verify-human" i],' +
+      '[id*="human-verify" i], [name*="human-verify" i], [class*="human-verify" i],' +
+      '[id*="humancheck" i], [name*="humancheck" i], [class*="humancheck" i],' +
+      '[id*="human-check" i], [name*="human-check" i], [class*="human-check" i],' +
+      '[id*="human_check" i], [name*="human_check" i], [class*="human_check" i],' +
+      '[id*="checkhuman" i], [name*="checkhuman" i], [class*="checkhuman" i],' +
+      '[id*="check-human" i], [name*="check-human" i], [class*="check-human" i],' +
+      '[id*="check_human" i], [name*="check_human" i], [class*="check_human" i],' +
+      '[id*="botcheck" i], [name*="botcheck" i], [class*="botcheck" i],' +
+      '[id*="bot-check" i], [name*="bot-check" i], [class*="bot-check" i],' +
+      '[id*="bot_check" i], [name*="bot_check" i], [class*="bot_check" i],' +
+      '[id*="notabot" i], [name*="notabot" i], [class*="notabot" i],' +
+      '[id*="not-a-bot" i], [name*="not-a-bot" i], [class*="not-a-bot" i],' +
+      '[id*="not_a_bot" i], [name*="not_a_bot" i], [class*="not_a_bot" i],' +
+      '[id*="ishuman" i], [name*="ishuman" i], [class*="ishuman" i],' +
+      '[id*="is-human" i], [name*="is-human" i], [class*="is-human" i],' +
+      '[id*="is_human" i], [name*="is_human" i], [class*="is_human" i]';
+
+  /* Safety inside open shadow roots and same-origin iframes:
+   * querySelectorAll on the document never sees those fields, so
+   * a password/OTP/payment field there was invisible to the pause
+   * gate. Bounded walk (roots/elements/time); truncation pauses
+   * instead of guessing. Closed shadow roots cannot be inspected
+   * from a content script at all. Descriptors carry no values. */
+  function nestedVisible(el) {
+    try {
+      var view = el.ownerDocument && el.ownerDocument.defaultView;
+      if (!view) return true;
+      var style = view.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' ||
+          Number(style.opacity) === 0) return false;
+      var r = el.getBoundingClientRect();
+      return !(r.width === 0 && r.height === 0);
+    } catch (e) { return true; }
+  }
+  function nestedFieldInfo(el) {
+    var tag = el.tagName.toLowerCase();
+    var label = '';
+    try {
+      label = (el.getAttribute && el.getAttribute('aria-label')) ||
+        (el.labels && el.labels[0] && el.labels[0].innerText) ||
+        el.placeholder || el.title || el.alt || el.name || el.id || '';
+    } catch (e) {}
+    var fieldset = el.closest && el.closest('fieldset');
+    var legend = fieldset && fieldset.querySelector
+      ? fieldset.querySelector('legend') : null;
+    var ancestor = ancestorLinkOf(el);
+    var info = {
+      ref: 0, tag: tag, type: (el.type || '').toLowerCase(),
+      role: roleOf(el),
+      label: Logic.cleanText(label, Logic.MAX_LABEL),
+      labelFull: Logic.cleanText(label, 10000),
+      ariaLabel: Logic.cleanText(el.getAttribute ? (el.getAttribute('aria-label') || '') : '', 10000),
+      placeholder: Logic.cleanText(el.placeholder || '', 1000),
+      title: Logic.cleanText(el.title || '', 1000),
+      alt: Logic.cleanText(el.alt || '', 1000),
+      id: Logic.cleanText(el.id || '', 200),
+      name: Logic.cleanText(el.name || '', 200),
+      className: typeof el.className === 'string' ? Logic.cleanText(el.className, 500) : '',
+      maxLength: typeof el.maxLength === 'number' && el.maxLength > 0 ? el.maxLength : undefined,
+      autocomplete: el.getAttribute ? (el.getAttribute('autocomplete') || '') : '',
+      inputMode: el.getAttribute ? (el.getAttribute('inputmode') || '') : '',
+      href: tag === 'a' ? (el.getAttribute('href') || '') : '',
+      ancestorHref: ancestor.href, ancestorTargetAttr: ancestor.target,
+      passwordLike: rememberPasswordLike(el),
+      contextText: Logic.cleanText(legend ? (legend.innerText || '') : '', 1000),
+      formContext: formContextOf(el),
+      value: null
+    };
+    info.secret = Logic.isSecretElement(info);
+    info.sensitiveValue = Logic.isSensitiveValueElement(info);
+    info.fingerprint = Logic.fingerprint(info);
+    return info;
+  }
+  function collectNestedSafety() {
+    var out = { elements: [], captcha: [], iframes: [], truncated: false };
+    var start = Date.now();
+    var queue = [];
+    var scanned = 0;
+    var enqueueRoot = function (root, depth) {
+      if (root && depth <= 4 && queue.length < 50) {
+        queue.push({ root: root, depth: depth });
+      } else if (root) out.truncated = true;
+    };
+    /* Discover shadow hosts + iframes in a root (bounded). */
+    var discover = function (root, depth) {
+      var all;
+      try { all = root.querySelectorAll('*'); } catch (e) { return; }
+      for (var i = 0; i < all.length; i++) {
+        /* Time cap only for ordinary nodes: a big page (>3000
+         * plain nodes, no shadow/iframe) must not truncate and
+         * pause. Only shadow hosts / iframes count toward the
+         * scanned cap. */
+        if (i % 50 === 49 && Date.now() - start > 250) {
+          out.truncated = true;
+          return;
+        }
+        var node = all[i];
+        if (node === cursor.host || node === mini.host) continue;
+        var isFrame = !!(node.tagName &&
+          node.tagName.toLowerCase() === 'iframe');
+        if (node.shadowRoot || isFrame) {
+          scanned++;
+          if (scanned >= 3000) {
+            out.truncated = true;
+            return;
+          }
+        }
+        if (node.shadowRoot) enqueueRoot(node.shadowRoot, depth + 1);
+        if (isFrame) {
+          var cross = false;
+          var doc = null;
+          try { doc = node.contentDocument; if (!doc) cross = true; }
+          catch (e) { cross = true; }
+          if (depth > 0 || root !== document) {
+            var r = node.getBoundingClientRect();
+            out.iframes.push({
+              src: node.getAttribute('src') || '', title: node.title || '',
+              crossOrigin: cross,
+              visible: r.width > 0 && r.height > 0 && nestedVisible(node)
+            });
+          }
+          if (!cross && doc) enqueueRoot(doc, depth + 1);
+        }
+      }
+    };
+    discover(document, 0);
+    while (queue.length) {
+      if (Date.now() - start > 400) { out.truncated = true; break; }
+      var item = queue.shift();
+      var root = item.root;
+      try {
+        var fields = root.querySelectorAll(
+          'input, textarea, select, [role="textbox"], [role="searchbox"],' +
+          '[role="checkbox"], [contenteditable="true"], [contenteditable=""],' +
+          '[contenteditable="plaintext-only"]');
+        for (var f = 0; f < fields.length && f < 500; f++) {
+          if (fields[f].type === 'hidden') continue;
+          if (!nestedVisible(fields[f])) continue;
+          out.elements.push(nestedFieldInfo(fields[f]));
+        }
+        if (fields.length > 500) out.truncated = true;
+        var caps = root.querySelectorAll(CAPTCHA_SELECTOR);
+        for (var c = 0; c < caps.length && c < 10; c++) {
+          out.captcha.push({
+            tag: caps[c].tagName.toLowerCase(),
+            className: String(caps[c].className || ''),
+            id: caps[c].id || '', name: caps[c].name || '',
+            title: caps[c].title || '', alt: caps[c].alt || '',
+            placeholder: caps[c].placeholder || '',
+            ariaLabel: caps[c].getAttribute
+              ? (caps[c].getAttribute('aria-label') || '') : '',
+            dataSitekey: !!(caps[c].getAttribute &&
+              caps[c].getAttribute('data-sitekey'))
+          });
+        }
+      } catch (e) {}
+      discover(root, item.depth);
+    }
+    return out;
+  }
+
   function takeSnapshot() {
     state.snapshotId += 1;
     var snapshotId = state.snapshotId;
     state.refs = new Map();
 
+    /* Topmost dialog wins: top-layer stack order first (a
+     * dialog opened later is above even if earlier in the DOM),
+     * then later DOM order for non-top-layer role dialogs. The
+     * first dialog in DOM order may be covered/inert under a
+     * second modal — snapshotting it would offer dead refs. */
     var dialog = null;
+    var dialogScore = -1;
     var dialogs = document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"]');
     for (var d = 0; d < dialogs.length; d++) {
-      if (isVisible(dialogs[d])) { dialog = dialogs[d]; break; }
+      if (!isVisible(dialogs[d])) continue;
+      var stackIdx = topLayerStack.indexOf(dialogs[d]);
+      var score = stackIdx === -1 ? d : 1000 + stackIdx;
+      if (score > dialogScore) { dialogScore = score; dialog = dialogs[d]; }
     }
     var root = dialog || document.body;
     var nodes = root ? Array.prototype.slice.call(root.querySelectorAll(SELECTOR)) : [];
@@ -727,7 +1655,10 @@
       var cross = false;
       try { void f.contentDocument; if (!f.contentDocument) cross = true; }
       catch (e) { cross = true; }
-      return { src: f.getAttribute('src') || '', title: f.title || '', crossOrigin: cross };
+      var fr = f.getBoundingClientRect();
+      return { src: f.getAttribute('src') || '', title: f.title || '',
+        crossOrigin: cross,
+        visible: fr.width > 0 && fr.height > 0 && isVisible(f) };
     });
 
     var excerptRoot = dialog || document.querySelector('main') || document.body;
@@ -758,33 +1689,7 @@
       safetyElements.push(finfo);
     }
     /* Div-based CAPTCHA widgets. */
-    var allCaptcha = document.querySelectorAll(
-      '.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey],' +
-      'div[class*="recaptcha"], div[class*="turnstile"], div[class*="hcaptcha"],' +
-      '[id*="notrobot" i], [name*="notrobot" i],' +
-      '[id*="robot-check" i], [name*="robot-check" i],' +
-      '[id*="robotcheck" i], [name*="robotcheck" i],' +
-      '[id*="not-robot" i], [name*="not-robot" i], [class*="not-robot" i],' +
-      '[id*="not_robot" i], [name*="not_robot" i], [class*="not_robot" i],' +
-      '[id*="verifyhuman" i], [name*="verifyhuman" i], [class*="verifyhuman" i],' +
-      '[id*="humanverify" i], [name*="humanverify" i], [class*="humanverify" i],' +
-      '[id*="verify-human" i], [name*="verify-human" i], [class*="verify-human" i],' +
-      '[id*="human-verify" i], [name*="human-verify" i], [class*="human-verify" i],' +
-      '[id*="humancheck" i], [name*="humancheck" i], [class*="humancheck" i],' +
-      '[id*="human-check" i], [name*="human-check" i], [class*="human-check" i],' +
-      '[id*="human_check" i], [name*="human_check" i], [class*="human_check" i],' +
-      '[id*="checkhuman" i], [name*="checkhuman" i], [class*="checkhuman" i],' +
-      '[id*="check-human" i], [name*="check-human" i], [class*="check-human" i],' +
-      '[id*="check_human" i], [name*="check_human" i], [class*="check_human" i],' +
-      '[id*="botcheck" i], [name*="botcheck" i], [class*="botcheck" i],' +
-      '[id*="bot-check" i], [name*="bot-check" i], [class*="bot-check" i],' +
-      '[id*="bot_check" i], [name*="bot_check" i], [class*="bot_check" i],' +
-      '[id*="notabot" i], [name*="notabot" i], [class*="notabot" i],' +
-      '[id*="not-a-bot" i], [name*="not-a-bot" i], [class*="not-a-bot" i],' +
-      '[id*="not_a_bot" i], [name*="not_a_bot" i], [class*="not_a_bot" i],' +
-      '[id*="ishuman" i], [name*="ishuman" i], [class*="ishuman" i],' +
-      '[id*="is-human" i], [name*="is-human" i], [class*="is-human" i],' +
-      '[id*="is_human" i], [name*="is_human" i], [class*="is_human" i]');
+    var allCaptcha = document.querySelectorAll(CAPTCHA_SELECTOR);
     var captchaTruncated = allCaptcha.length > 10;
     var captchaElements = Array.prototype.slice.call(allCaptcha)
     .slice(0, 10).filter(function (n) { return !isOverlayNode(n); }).map(function (n) {
@@ -798,6 +1703,17 @@
       };
     });
 
+    /* Open shadow roots + same-origin iframes: secret/payment/
+     * captcha fields there join the safety scan; nested
+     * cross-origin frames join the iframe list as unknown. */
+    var nested = collectNestedSafety();
+    safetyElements = safetyElements.concat(nested.elements);
+    captchaElements = captchaElements.concat(nested.captcha);
+    if (nested.iframes.length) {
+      iframes = iframes.concat(nested.iframes.slice(0, 10));
+      if (nested.iframes.length > 10) iframesTruncated = true;
+    }
+
     showBadges(elements);
     var ps = pageState();
     return {
@@ -810,6 +1726,7 @@
       safetyTruncated: safetyTruncated,
       captchaElements: captchaElements,
       captchaTruncated: captchaTruncated,
+      nestedScanTruncated: nested.truncated,
       iframesTruncated: iframesTruncated,
       domHash: ps.domHash,
       textHash: ps.textHash,
@@ -851,6 +1768,7 @@
     var text = document.body ? (document.body.innerText || '') : '';
     var html = document.documentElement ? document.documentElement.innerHTML : '';
     if (cursor.host) html = html.replace(cursor.host.outerHTML, '');
+    if (mini.host) html = html.replace(mini.host.outerHTML, '');
     return {
       url: location.href,
       scrollY: window.scrollY,
@@ -913,8 +1831,55 @@
     });
   }
 
-  function typeInto(el, text, submit) {
+  /* Typing into a readonly field or a checkbox/radio/file/
+   * button input is never a success: the native value setter
+   * happily writes el.value on all of them (readonly included)
+   * and an immediate verify then "passes" while checked/state
+   * never changed and no real user could have typed there.
+   * Only text-like inputs, textarea, select and genuinely
+   * contenteditable elements are typable. */
+  function isTypable(el) {
+    if (!el || el.disabled) return false;
+    if (el.readOnly) return false;
+    if (el.getAttribute && el.getAttribute('aria-readonly') === 'true') {
+      return false;
+    }
+    if (el.isContentEditable) return true;
+    var tag = (el.tagName || '').toLowerCase();
+    if (tag === 'textarea' || tag === 'select') return true;
+    if (tag !== 'input') return false;
+    var type = (el.type || 'text').toLowerCase();
+    return /^(text|search|email|url|tel|password|number|date|time|month|week|datetime-local)$/
+      .test(type);
+  }
+
+  /* Async verify: frameworks/masks apply or revert the value on
+   * a later tick (controlled-component re-render, debounced
+   * formatter, async validation clearing the field). An
+   * immediate verify both false-fails a value that lands a
+   * tick later and false-passes one reverted a tick later, so
+   * wait and recheck BEFORE any submit: pass only if the value
+   * is still there after the wait; fail (no submit) if it
+   * never lands or is taken away. A stop during the wait also
+   * blocks the submit. */
+  async function typeInto(el, text, submit, stoppedFn) {
+    if (!isTypable(el)) return false;
+    var stopped = typeof stoppedFn === 'function'
+      ? stoppedFn : function () { return false; };
+    var readBack = function () {
+      if (el.isContentEditable) {
+        return Logic.verifyTypedValue(text,
+          el.innerText || el.textContent || '');
+      }
+      if ((el.tagName || '').toLowerCase() === 'select') {
+        var sel = el.selectedOptions && el.selectedOptions[0];
+        return !!sel && (sel.text.trim().toLowerCase() ===
+            text.trim().toLowerCase() || sel.value === text);
+      }
+      return Logic.verifyTypedValue(text, el.value);
+    };
     el.focus();
+    if (!isTypable(el)) return false; /* focus handler swapped state */
     if (el.isContentEditable) {
       document.execCommand('selectAll', false, null);
       var ok = document.execCommand('insertText', false, text);
@@ -941,6 +1906,23 @@
       el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     }
+    /* Wait/recheck: two checkpoints (~90ms, ~240ms) so a value
+     * applied asynchronously gets its chance and a value
+     * reverted asynchronously is caught. Still wrong at the
+     * last checkpoint = failure, never a success, no submit. */
+    var landed = readBack();
+    var waits = [90, 150];
+    for (var w = 0; w < waits.length; w++) {
+      await new Promise(function (r) { setTimeout(r, waits[w]); });
+      if (stopped()) return false;
+      /* Disconnect = value gone. Becoming readonly/disabled
+       * AFTER entry can mean the page accepted and locked the
+       * field, so that alone is not a failure here. */
+      if (!el.isConnected) return false;
+      landed = readBack();
+    }
+    if (!landed) return false;
+    if (stopped()) return false;
     if (submit) {
       /* Enter XOR requestSubmit, never both (double submit): a real
        * form is submitted via requestSubmit(defaultSubmitter) —
@@ -1095,13 +2077,20 @@
           hideCursorNow();
           return { ok: false, blocked: 'secret-field', change: 'error' };
         }
-        var typed = typeInto(el, action.text || '', !!action.submit);
+        var typed = typeInto(el, action.text || '', !!action.submit, stopped);
+        typed = await typed;
+        if (!typed && stopped()) {
+          hideCursorNow();
+          return { ok: false, stopped: true, change: 'error' };
+        }
         await new Promise(function (r) { setTimeout(r, reducedMotion() ? 60 : 300); });
         await settle();
         scheduleCursorHide();
         var after = pageState();
         after.valueSet = typed;
-        return { ok: typed, change: typed ? Logic.classifyChange(before, after) : 'error' };
+        return typed
+          ? { ok: true, change: Logic.classifyChange(before, after) }
+          : { ok: false, reason: 'value-not-set', change: 'error' };
       }
       return { ok: false, error: 'unsupported-in-content:' + action.a };
     } catch (err) {
@@ -1121,6 +2110,34 @@
     if (!msg || typeof msg !== 'object') return;
     if (!trustedSender(sender)) return;
     if (msg.type === 'ping') { sendResponse({ ok: true }); return; }
+    if (msg.type === 'mini-show') {
+      /* Restore the panel-remembered collapse/expand state
+       * (default expanded for a first show). */
+      showMini(typeof msg.text === 'string' ? msg.text : null,
+        typeof msg.collapsed === 'boolean' ? msg.collapsed : false);
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg.type === 'mini-step') {
+      ensureMini();
+      if (typeof msg.text === 'string') setMiniStepText(msg.text);
+      /* Live steps keep the bubble/panel up, but never resurrect
+       * one the user hid with × (mini-show clears that). The mic
+       * stays available: collapsed bubble is one tap from it. */
+      if (!mini.visible && !mini.userHidden) showMini(null,
+        typeof msg.collapsed === 'boolean' ? msg.collapsed : true);
+      if (msg.collapse && mini.visible) setMiniCollapsed(true);
+      else if (msg.collapsed === true && mini.visible) {
+        setMiniCollapsed(true);
+      }
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg.type === 'mini-hide') {
+      hideMini(false);
+      sendResponse({ ok: true });
+      return;
+    }
     if (msg.type === 'cursor-hide' || msg.type === 'stop') {
       if (msg.type === 'stop') {
         state.stoppedRunId = msg.runId != null ? msg.runId : state.activeRunId;

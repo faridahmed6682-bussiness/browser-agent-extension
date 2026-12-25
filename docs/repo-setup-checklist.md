@@ -176,6 +176,15 @@ these are the v1 systems (see README "v1 vs later" table):
 - [ ] Manifest: no unused permissions (no `alarms`); data-collection
       declaration matches the privacy policy; reviewer notes
       (`docs/reviewer-notes.md`) current for `<all_urls>`.
+- [ ] Voice declaration: Gemini Live mic audio (Google,
+      `wss://generativelanguage.googleapis.com`) + Web Speech `bn-BD`
+      (browser speech service) disclosed in privacy/listing/reviewer
+      notes; `personalCommunications` + `personallyIdentifyingInfo`
+      added to the manifest as `optional` with runtime
+      `permissions.request`/`getAll` gate (or `required` if no gate)
+      before any AMO submission — currently absent, submission
+      blocked on this. Keys `storage.local` only; Live preset names
+      editable, no GA/availability claim.
 - [ ] CI: read-only default, release job alone has `contents: write`,
       existing release is never overwritten, secret gate covers
       `dist/` and Groq-shaped keys, asset names carry `-unsigned-`.

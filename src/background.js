@@ -6,7 +6,90 @@
  * Tab pinning: Firefox Android tabs have no lastAccessed and the panel
  * is itself a tab, so "most recent web tab" guessing picks the wrong
  * page. Instead we capture the source tab on the action click and
- * track tab activation order; the panel pins exactly one tab per run. */
+ * track tab activation order; the panel pins exactly one tab per run.
+ *
+ * Single-run lease: duplicate panels (sidePanel + panel-as-tab, or
+ * two panel tabs) must not run the agent concurrently. The
+ * background owns one global lease {owner, tabId, acquiredAt,
+ * expiresAt}; the holding panel heartbeats to extend it, and expiry
+ * frees it if that panel closes/crashes. Pure decision logic is
+ * exported for Node tests; the IIFE no-ops without extension APIs. */
+var BrowserAgentRunLease = (function () {
+  var LEASE_TTL_MS = 45 * 1000;
+
+  function isActive(lease, now) {
+    return !!(lease && lease.owner && lease.expiresAt > now);
+  }
+  function pruneLease(lease, now) {
+    return isActive(lease, now) ? lease : null;
+  }
+  /* req: {action: acquire|heartbeat|release|status, owner, tabId}.
+   * Returns {granted, active, mine, released, lease} where lease is
+   * the lease to store after this decision (null when free). */
+  function leaseDecision(current, req, now, ttlMs) {
+    req = req || {};
+    now = now == null ? Date.now() : now;
+    var ttl = ttlMs || LEASE_TTL_MS;
+    var active = isActive(current, now);
+    var mine = active && !!req.owner && current.owner === req.owner;
+    if (req.action === 'status') {
+      return { granted: mine, active: active, mine: mine,
+        released: false, lease: active ? current : null };
+    }
+    if (req.action === 'release') {
+      if (current && req.owner && current.owner === req.owner) {
+        return { granted: false, active: false, mine: false,
+          released: true, lease: null };
+      }
+      return { granted: false, active: active, mine: mine,
+        released: false, lease: active ? current : null };
+    }
+    if (req.action === 'acquire' || req.action === 'heartbeat') {
+      if (!req.owner) {
+        return { granted: false, active: active, mine: false,
+          released: false, lease: active ? current : null };
+      }
+      if (active && !mine) {
+        return { granted: false, active: true, mine: false,
+          released: false, lease: current };
+      }
+      if (req.action === 'heartbeat' && !mine) {
+        /* A heartbeat alone never grants: one landing after a
+         * release (or after expiry while the panel slept) must
+         * not resurrect the lease. The panel stops fail-closed
+         * and re-acquires explicitly for a new run. */
+        return { granted: false, active: active, mine: false,
+          released: false, lease: active ? current : null };
+      }
+      /* Free/expired acquire, or our own heartbeat: grant/extend. */
+      var lease = {
+        owner: req.owner,
+        tabId: req.tabId != null ? req.tabId
+          : (mine ? current.tabId : null),
+        acquiredAt: mine ? current.acquiredAt : now,
+        expiresAt: now + ttl
+      };
+      return { granted: true, active: true, mine: true,
+        released: false, lease: lease };
+    }
+    return { granted: false, active: active, mine: mine,
+      released: false, lease: active ? current : null };
+  }
+
+  return {
+    LEASE_TTL_MS: LEASE_TTL_MS,
+    isActive: isActive,
+    pruneLease: pruneLease,
+    leaseDecision: leaseDecision
+  };
+})();
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = BrowserAgentRunLease;
+}
+if (typeof globalThis !== 'undefined') {
+  globalThis.BrowserAgentRunLease = BrowserAgentRunLease;
+}
+
 (function () {
   var api = globalThis.browser ?? globalThis.chrome;
   if (!api) return;
@@ -16,6 +99,9 @@
 
   var captured = null;      /* {id, url, title, windowId, at} from action click */
   var activatedIds = [];    /* most-recent-first web tab ids */
+  var runLease = null;      /* single-run lease, see BrowserAgentRunLease */
+  var leaseRestored = false;
+  var leaseRestoreFailed = false;
 
   function isWeb(tab) { return !!tab && /^https?:\/\//.test(tab.url || ''); }
 
@@ -36,11 +122,38 @@
     } catch (e) {}
   }
 
+  /* Returns a promise that settles when the lease write lands
+   * (or fails): callers await it BEFORE answering, so a granted
+   * lease is durable before the panel acts on it — a background
+   * restart right after the reply cannot lose it. */
+  var leasePersistChain = Promise.resolve();
+  function persistLease() {
+    var store = (api.storage && (api.storage.session || api.storage.local)) || null;
+    if (!store) return Promise.resolve(true);
+    /* Capture the lease at decision time and serialize writes:
+     * an acquire write landing after a later release write
+     * would resurrect the lease in storage. Resolves false on
+     * failure so a grant that is not durable is not answered
+     * as granted. */
+    var runLeaseSnapshot = runLease;
+    var write = leasePersistChain.then(function () {
+      return (function (runLease) {
+        return Promise.resolve(store.set({ baRunLease: runLease }));
+      })(runLeaseSnapshot)
+        .then(function () { return true; },
+          function () { return false; });
+    });
+    leasePersistChain = write.then(function () {},
+      function () {});
+    return write;
+  }
+
   function restore() {
     var store = (api.storage && (api.storage.session || api.storage.local)) || null;
     if (!store) return Promise.resolve();
-    return Promise.resolve(store.get(['baCapturedTab', 'baActivatedIds']))
+    return Promise.resolve(store.get(['baCapturedTab', 'baActivatedIds', 'baRunLease']))
       .then(function (data) {
+        leaseRestoreFailed = false;
         if (data && data.baCapturedTab && !captured) {
           /* Expired captures are dropped, never revived. */
           var at = data.baCapturedTab.at;
@@ -49,7 +162,19 @@
         if (data && Array.isArray(data.baActivatedIds) && !activatedIds.length) {
           activatedIds = data.baActivatedIds;
         }
-      }).catch(function () {});
+        if (!leaseRestored) {
+          /* First restore only, so a later restore cannot resurrect
+           * a lease that was released in the meantime. Expired
+           * leases are dropped, never revived. */
+          leaseRestored = true;
+          runLease = BrowserAgentRunLease.pruneLease(
+            data && data.baRunLease, Date.now());
+        }
+      }).catch(function () {
+        /* Lease state unknown: lease decisions fail closed
+         * (and retry the restore) instead of assuming free. */
+        if (!leaseRestored) leaseRestoreFailed = true;
+      });
   }
 
   function openPanel(tab) {
@@ -115,15 +240,59 @@
       persist();
     });
   }
+  /* Lease decisions wait for the initial restore, then run one at a
+   * time in message order: each check-and-set is synchronous, so two
+   * panels acquiring at once cannot both be granted. */
+  var initialRestore = restore();
+  var LEASE_ACTIONS = {
+    'run-lease-acquire': 'acquire',
+    'run-lease-heartbeat': 'heartbeat',
+    'run-lease-release': 'release',
+    'run-lease-status': 'status'
+  };
   if (api.runtime && api.runtime.onMessage) {
     api.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
-      if (!msg || msg.type !== 'get-source-tab') return;
+      if (!msg || typeof msg.type !== 'string') return;
       if (!sender || sender.id !== api.runtime.id) return;
-      restore().then(function () {
-        sendResponse({ ok: true, captured: captured, activatedIds: activatedIds.slice() });
+      if (msg.type === 'get-source-tab') {
+        restore().then(function () {
+          sendResponse({ ok: true, captured: captured, activatedIds: activatedIds.slice() });
+        });
+        return true;
+      }
+      var action = LEASE_ACTIONS[msg.type];
+      if (!action) return;
+      initialRestore.then(function () {
+        if (leaseRestoreFailed) { restore(); sendResponse({ ok: false, granted: false, active: false, lease: null }); return; }
+        var decision = BrowserAgentRunLease.leaseDecision(runLease, {
+          action: action,
+          owner: typeof msg.owner === 'string' ? msg.owner : '',
+          tabId: msg.tabId == null ? null : msg.tabId
+        }, Date.now());
+        runLease = decision.lease;
+        var respond = function (persistOk) {
+          if (persistOk === false && decision.granted) {
+            /* Grant is not durable: a background restart could
+             * lose it and admit a second panel. Fail closed. */
+            if (runLease === decision.lease) runLease = null;
+            sendResponse({ ok: false, granted: false,
+              active: false, mine: false, released: false,
+              lease: null });
+            return;
+          }
+          sendResponse({
+            ok: true, granted: decision.granted, active: decision.active,
+            mine: decision.mine, released: decision.released,
+            lease: decision.lease
+          });
+        };
+        /* Persist first, answer after (status writes nothing). */
+        if (action !== 'status') persistLease().then(respond, respond);
+        else respond();
+      }).catch(function () {
+        sendResponse({ ok: false, granted: false, active: false, lease: null });
       });
       return true;
     });
   }
-  restore();
 })();

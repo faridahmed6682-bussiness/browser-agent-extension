@@ -11,6 +11,23 @@ own API key**, and performs the model's step-by-step actions
 (click/type/scroll/navigate) in that tab. There is no developer
 server; the developer collects nothing.
 
+Voice is optional and tap-to-start only. The panel mic and the
+floating mini overlay's mic button use the browser's Web Speech
+`SpeechRecognition` with `bn-BD`; depending on the browser, that
+audio may go to the browser vendor's speech service (e.g. Google's
+in Chrome/Chromium; Firefox support is limited) and the extension
+receives only the transcript. The **🔴 Live বলুন** button starts a
+Gemini Live session: microphone audio streams over a WebSocket to
+Google (`wss://generativelanguage.googleapis.com`,
+`BidiGenerateContent`) using the user's saved bulk Gemini keys from
+`storage.local`, and the input transcription fills the task box
+through the same path as a typed instruction. During a run a
+floating mini overlay bubble stays on the work page (live step
+text, Stop / mic / expand, draggable); tapping its mic mid-run is
+an interrupt (e.g. "থামো" safe-stops at the next step boundary),
+and if page-context recognition is unavailable the tap falls back
+to the panel's recognition/Live.
+
 ## Why `<all_urls>` host permission
 
 The user can ask the agent to work on any site they visit, so the
@@ -53,14 +70,57 @@ agents request broad host access. Mitigations:
   not run.
 - No remote code, no eval, no telemetry/tracking/analytics/ads SDKs. All JS is
   in the package, unminified plain JavaScript.
+- Microphone: there is no microphone permission in the manifest.
+  The mic is requested only from an explicit user tap (panel mic,
+  **🔴 Live বলুন**, or the mini overlay mic) via
+  `getUserMedia`/`SpeechRecognition`, so the browser's own
+  microphone permission prompt gates it; denying it leaves typed
+  instructions fully working. Live and Web Speech stop each other
+  so they never listen at once, and stopping Live closes the mic
+  stream and the socket. The only WebSocket host is
+  `generativelanguage.googleapis.com` (Google Gemini Live,
+  `BidiGenerateContent`); the user's Gemini key travels in that
+  wss URL query to Google only and is never logged or shown, and
+  server error text is classified, not echoed. No page content is
+  sent over the Live socket — only mic audio, the model name and
+  the key; the transcript then behaves like a typed instruction.
+  Live model presets in settings are editable preset names with a
+  custom-name field; availability/GA status of any preset name is
+  Google's to change and is not guaranteed — a failing preset
+  rotates to the next key/model and finally falls back to Web
+  Speech `bn-BD` with a Bengali notice.
 
 ## Data collection declaration
 
+Currently declared in the manifest (`build.mjs`, required):
 `websiteContent`, `browsingActivity`, `websiteActivity`,
-`searchTerms`, `authenticationInfo` — all transmitted only to the
+`searchTerms`, `authenticationInfo` — transmitted only to the
 user's chosen provider, only while a user-started task runs, as
 described in the privacy policy:
 https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
+
+**Known gap, stated plainly:** voice is not yet covered by that
+declaration. Microphone audio sent to Google Gemini Live (and,
+depending on the browser, to the browser vendor's Web Speech
+service) plus the spoken instruction fall under Mozilla's
+`personallyIdentifyingInfo` (voice recordings) and
+`personalCommunications` (call/chat-like data) categories, and
+neither is in the manifest today, with no `optional` list either.
+A manifest change is needed before AMO submission. Recommendation:
+declare both as **optional**, because voice is opt-in (tap +
+browser mic permission) and the extension works fully by typing —
+`required` would force typed-only users to accept voice-data
+collection at install with no opt-out. Optional is only honest
+together with a runtime gate that does not exist yet: before the
+mic/Live starts, call
+`permissions.request({ data_collection: ["personalCommunications", "personallyIdentifyingInfo"] })`
+from the tap handler and check `permissions.getAll()`, refusing
+to start voice if not granted (Firefox does not grant optional
+data collection by default, and users can turn it off in
+`about:addons` → Permissions and data). If that gate is not
+built, the fallback is to add both categories to `required` so
+install-time consent covers voice. Do not submit with the current
+five-category declaration while voice ships.
 
 ## How to test
 
@@ -73,7 +133,28 @@ https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/do
    an API key.
 4. Give a simple instruction, e.g. "find the price on this page".
    Watch the numbered badges/cursor, the step log, and try Stop.
-5. Open a login page and start a task: the agent must pause on the
+   During the run, expand the floating mini bubble (bottom-right
+   of the page): it shows the live step with Stop / mic / expand.
+5. Voice (Web Speech, `bn-BD`): tap the panel mic (🎤 বলুন) — the
+   browser asks for microphone permission; allow it and speak a
+   Bengali instruction, or deny it and confirm the Bengali notice
+   and that typing still works. Repeat from the mini overlay mic
+   during a run and say "থামো" (stop). Note: recognition is the
+   browser's `SpeechRecognition`; on Firefox it may be unavailable,
+   in which case the tap falls back to the panel/Live with a notice.
+6. Gemini Live: in Settings, paste one or more of **your own**
+   Gemini API keys into the Gemini lane (bulk, one per line), Save,
+   then "test all keys". Tap **🔴 Live বলুন**, allow the microphone,
+   and speak Bengali: status shows Live listening, the transcript
+   fills the task box (and starts the task if "বললেই শুরু" is on),
+   and the model answers in audio. Tap Live again (or say "থামো")
+   to stop; mic stream and WebSocket close. With no saved Gemini
+   key, Live must say so in Bengali and fall back to Web Speech
+   `bn-BD`. The Live model selector holds editable preset names
+   plus a custom-name field — if a preset name is unavailable on
+   your key, rotation moves to the next key/model; that is
+   expected behaviour, not a hang (10s connect/setup timeout).
+7. Open a login page and start a task: the agent must pause on the
    password step instead of typing.
 
 ## Source code and build

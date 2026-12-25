@@ -189,9 +189,9 @@ test('key clear, preset clear and lane delete persist immediately', () => {
   assert.match(panel, /Persist the deletion itself/);
   assert.match(panel, /cleared state is PERSISTED at once/);
   const clearIdx = panel.indexOf('clearBtn.addEventListener');
-  assert.ok(panel.indexOf('storageSet({ lanes: state.lanes', clearIdx) > clearIdx);
+  assert.ok(panel.indexOf("persistSettings('clear'", clearIdx) > clearIdx);
   const delIdx = panel.indexOf('del.addEventListener');
-  assert.ok(panel.indexOf('storageSet({ lanes: state.lanes', delIdx) > delIdx);
+  assert.ok(panel.indexOf("persistSettings('delete'", delIdx) > delIdx);
 });
 
 /* Minors */

@@ -62,6 +62,8 @@ Firefox-এর নতুন নিয়মে ডেটা সংগ্রহ�
 - কোনো ডেটাই সংগ্রহ না হলে `required: ["none"]` দিতে হয় — আমাদের ক্ষেত্রে প্রযোজ্য নয়, কারণ পেজের লেখা প্রোভাইডারের কাছে যায়।
 - সঠিক সিনট্যাক্স/ক্যাটাগরির তালিকা জমা দেওয়ার সময় AMO-র ডকুমেন্টেশন থেকে যাচাই করে নিন — নিয়ম হালনাগাদ হতে পারে।
 
+**ভয়েসের ক্যাটাগরি — manifest বদল বাকি (জমার আগে অবশ্যই):** উপরের পাঁচটি ক্যাটাগরিই এখন `build.mjs`-এর manifest-এ `required`; `optional` তালিকা নেই। কিন্তু Gemini Live-এ মাইকের শব্দ Google-এ যায়, আর Web Speech (`bn-BD`)-এ শব্দ ব্রাউজারের speech service-এ যেতে পারে — Mozilla-র taxonomy-তে কণ্ঠস্বরের recording = `personallyIdentifyingInfo`, বলা/কল-জাতীয় যোগাযোগ = `personalCommunications`। এই দুটি এখন ঘোষিত নয়, তাই **এই অবস্থায় AMO-তে জমা দিলে ঘোষণা অসম্পূর্ণ**। সিদ্ধান্ত: ভয়েস ঐচ্ছিক (লিখে সব কাজ চলে, মাইক শুধু চাপে চালু), তাই সুপারিশ **`optional: ["personalCommunications", "personallyIdentifyingInfo"]`** — required হলে ভয়েস-না-ব্যবহারকারীদেরও ইনস্টলের শর্তে মেনে নিতে হবে। তবে optional একা যথেষ্ট নয়: Firefox optional ডেটা-অনুমতি নিজে থেকে দেয় না, তাই কোডে মাইক/Live শুরুর আগে `permissions.request({ data_collection: [...] })` + `permissions.getAll()` যাচাইয়ের runtime gate বানাতে হবে (এখন কোডে নেই; ব্যবহারকারী `about:addons`-এর *Permissions and data* থেকে বন্ধও করতে পারবেন)। gate না বানালে বিকল্প: দুটিকে `required`-এ যোগ করা। কোন পথ নেওয়া হলো তা ঠিক করে `build.mjs` + `privacy-policy.md` + `reviewer-notes.md` একসঙ্গে হালনাগাদ করতে হবে — এই ডকস-ট্র্যাক manifest ছোঁয়নি।
+
 ### (গ) Version — প্রতিটি signed বিল্ডে বাড়াতে হবে
 
 - প্রতিবার সাইন করাতে গেলে `manifest.json`-এর `"version"` আগের signed সংস্করণের চেয়ে **বেশি** হতে হবে (যেমন `1.0.0` → `1.0.1` → `1.0.2`)।
@@ -107,6 +109,7 @@ Firefox-এর নতুন নিয়মে ডেটা সংগ্রহ�
 - [ ] `gecko.id` অপরিবর্তিত (`agent@farid.browseragent`)
 - [ ] `gecko_android` ঘোষণা আছে (desktop `140.0` / Android `142.0`)
 - [ ] `data_collection_permissions` = `websiteContent` + `browsingActivity` + `websiteActivity` + `searchTerms` + `authenticationInfo`, privacy policy-র সঙ্গে মিলিয়ে
+- [ ] **ভয়েসের ঘোষণা ঠিক করা হয়েছে** — `personalCommunications` + `personallyIdentifyingInfo` হয় `optional` + runtime `permissions.request`/`getAll` gateসহ, নয়তো `required`-এ; বর্তমান পাঁচ-ক্যাটাগরির manifest দিয়ে জমা নয় (উপরে §৩খ দেখুন)
 - [ ] Privacy policy URL: https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
 - [ ] Reviewer নোট `docs/reviewer-notes.md` থেকে হুবহু; source ZIP + build নির্দেশনা হাতের কাছে
 - [ ] ZIP-এর root-এ `manifest.json`; কোনো key/.env/গোপন ফাইল নেই

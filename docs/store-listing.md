@@ -13,7 +13,20 @@ holds store-specific fields. Real screenshots are later
 - Categories: Privacy & Security / Other (confirm at submission).
 - Privacy policy: https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
 - Data collection: websiteContent, browsingActivity, websiteActivity,
-  searchTerms, authenticationInfo (matches manifest + privacy policy).
+  searchTerms, authenticationInfo (matches current manifest +
+  privacy policy). **Before submitting:** voice (Gemini Live mic
+  audio to Google; Web Speech `bn-BD` audio may go to the browser
+  vendor's speech service) also needs `personalCommunications` +
+  `personallyIdentifyingInfo` — recommended `optional` with a
+  runtime `permissions.request({ data_collection: [...] })` /
+  `permissions.getAll()` gate before mic/Live, else `required`.
+  Not in the manifest yet; do not submit until fixed (see
+  `docs/privacy-policy.md` §3 and `docs/reviewer-notes.md`).
+- Voice in listing copy: tap-to-start only, browser microphone
+  permission required; Live uses the user's saved bulk Gemini keys
+  (`storage.local`) over `wss://generativelanguage.googleapis.com`;
+  Live model presets are editable names, availability not
+  guaranteed, custom name supported.
 - Reviewer notes: `docs/reviewer-notes.md` verbatim.
 - Package: exact published `browser-agent-extension-firefox-unsigned-*.zip`.
 
@@ -33,7 +46,14 @@ holds store-specific fields. Real screenshots are later
   (agent works on the site the user chooses; Ask/Allow/Block modes,
   secret pause, confirmation cards — see reviewer notes).
 - Privacy: no data sold, no telemetry; page data only to the user's
-  chosen provider while a task runs.
+  chosen provider while a task runs. Voice disclosure (Chrome Web
+  Store data-use form): microphone audio only on user tap +
+  permission — Gemini Live sends it to Google, Web Speech `bn-BD`
+  may send it to the browser vendor's speech service; transcript
+  then acts as the typed instruction. Keys in `storage.local` only.
+  No microphone permission in the manifest (browser prompt gates
+  `getUserMedia`/`SpeechRecognition`); sole WebSocket host
+  `generativelanguage.googleapis.com`.
 - Package: `browser-agent-extension-chrome-*.zip`.
 
 ## Later (not v1)

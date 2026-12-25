@@ -14,7 +14,132 @@ asset names always agree).
 > below is that base, not a separate published release — everything
 > under Unreleased ships in the next `v1.0.<run>` release.
 
+### Changed
+- Safety behaviour: a control inside an ancestor link is judged by
+  the link's real destination (confirmation card / stop for
+  consequential, cross-origin or Blocked destinations), not by the
+  control's own label alone. Shadow DOM / iframe content the scan
+  detects but cannot fully read (open shadow content, iframe
+  internals, truncated scans) is treated as an incomplete scan —
+  the agent pauses/asks instead of guessing past a possibly
+  hidden secret/consequential step. Closed shadow roots are
+  undetectable from outside the page (a documented limit): their
+  content is invisible to the scan, so no pause can be promised
+  for a step hidden inside one — do such a step by hand.
+- Run lease: only one run at a time — starting from another
+  panel/tab while a run holds the lease is refused with a notice;
+  the lease is released when the run finishes or Stop is pressed.
+- Bulk keys: if pasted keys exceed the count/length limit, the
+  truncated remainder is reported with a warning (how many were
+  taken, how many dropped) instead of being silently dropped.
+- Route cache is verified-only: only a route that completed with
+  every step verified is cached; partial/failed routes are never
+  saved, and a replay mismatch discards the cached route and falls
+  back to the model.
+- CI: `web-ext lint` now really runs on the Firefox build
+  (`npx --yes web-ext@10.10.0 lint --source-dir dist/firefox`, free,
+  no key; lint errors fail CI instead of the old silent skip when
+  web-ext was absent from the runner). Every CI step captures its
+  output to a log and the failure job summary shows the exact
+  failing error lines plus each log's tail (test/build/secret/lint/
+  zip/crx/sha256, and release.log in the release job). Build asserts
+  every manifest version equals `1.0.<run_number>`; packaging and
+  the release job verify all assets (chrome zip, firefox-unsigned
+  zip, android-lemur zip + .crx, `SHA256SUMS.txt`) exist, are
+  non-empty and match `sha256sum -c` before publishing. A re-run
+  keeps the same run number/version, so it refuses to overwrite the
+  existing release — a new push bumps the version.
+- CI hardening: `web-ext` is pinned to exactly `10.10.0` (verified
+  locally 2026-12-25, 0 errors/0 warnings) instead of `@latest`, so
+  lint rules cannot change under an unrelated push. Runs are
+  serialised per ref by a concurrency group (`main` pushes queue,
+  never cancel mid-release; superseded PR runs cancel). The release
+  tag is pinned to the built commit (`--target "$GITHUB_SHA"`) and
+  an already-existing tag is refused even when no release exists,
+  so a leftover tag can never be silently reused; a tag/release
+  existence check that fails for any reason other than "not found"
+  also fails the step. Failure summaries now name the outcome of
+  every `uses:` step (checkout/setup-node/upload-artifact in
+  test-build, download-artifact in release — their exact lines stay
+  in that step's own log), and upload-artifact uses
+  `if-no-files-found: error` instead of the default warning.
+
 ### Added
+- Mid-run interrupt: voice/text during a run (panel task box +
+  **পাঠান**/Enter, panel mic, Gemini Live transcript, mini-overlay
+  mic/stop) routes to a Bengali intent classifier
+  (`Logic.classifyInterrupt`) + pure state machine
+  (`Logic.interruptTransition`) instead of starting a duplicate
+  run — থামো/বন্ধ safe-stops at the next step boundary (queued
+  during click/type or a confirmation/payment gate, never
+  mid-action), থামুন/অপেক্ষা pauses, আবার শুরু/চালাও resumes,
+  না/ভুল/বরং corrections replan the next step (goal+history
+  appended, route cache for the task cleared), কতদূর answers
+  progress, and a new task asks one card — আগেরটা থামিয়ে নতুনটা /
+  আগেরটা শেষ করে নতুনটা (queued, auto-starts after the run,
+  single lease re-acquired) / বাতিল. The mini overlay is now
+  driven by the panel for the whole run (`mini-show` + live
+  `mini-step` updates, collapsed bubble after) so its mic is
+  always available; panel **থামুন** remains the emergency stop
+  and also cancels the queue.
+- Gemini Live voice lane (panel **🔴 Live বলুন**): WebSocket
+  `BidiGenerateContent` client using only the saved bulk Gemini
+  lane keys re-read from `storage.local` (key in the wss query to
+  Google only, never logged/shown; server error text is classified,
+  not echoed). Mic streams 16 kHz PCM16, model audio plays at
+  24 kHz, input transcription fills the task box through the same
+  voice-command path (`#voiceAutoStart` honoured, থামো stops run +
+  Live). Model presets in failover order `gemini-4-live` →
+  `gemini-3.8-live` → `gemini-live-1` →
+  `gemini-live-2.5-flash-native-audio`, plus an editable custom
+  model id in settings (choice persisted in `storage.local`).
+  Presets are editable names only — no GA/availability guarantee
+  for any preset name; an unavailable name rotates onward.
+  Rotation: quota/session error → next key ("quota শেষ, পরের key
+  ধরছি"), keys exhausted → next model, auth → key dead for all
+  models, model error → next model same key; everything exhausted
+  → Web Speech `bn-BD` fallback with a Bengali notice. Models that
+  reject transcription fields are retried once without them (task
+  box then stays manual, said in the panel). Pure helpers
+  (`liveFailoverPlan`, `nextLiveAttempt`, `classifyLiveError`, PCM,
+  message shapes) unit-tested with mocks, no real socket. Not yet
+  phone-proven (Lemur/Firefox Android mic + AudioContext untested).
+- Restricted-page handling: on a browser store/system (restricted)
+  tab the agent explains in Bengali without injecting or calling a
+  model; a local open command such as "ফেসবুক চালাও" from such a
+  tab (or with no web tab open) opens the destination in a NEW
+  active tab, which becomes the pinned work tab — the restricted
+  page is never scripted or replaced, and destination safety gates
+  (cross-origin/private/Block) still apply.
+- Work-tab auto-switch: starting a run (and navigating) brings the
+  pinned work tab to the front so the work is visible.
+- Voice mic (Bengali, `bn-BD`) in the panel and the overlay:
+  interim speech fills the task box, auto-start is optional in the
+  panel, an overlay voice command starts at once, and saying
+  "থামো" (or "থামুন"/"বন্ধ করো") stops the run locally with no
+  model call. Unsupported browsers / denied mic permission are
+  explained in Bengali; transcripts never reach page scripts.
+- Floating mini overlay on the work page: collapsible bubble
+  (bottom-right) expanding to the live step text with Stop / mic /
+  expand controls, draggable by the bubble or panel header
+  (pointer events, touch included; a drag does not trigger the
+  expand click). It never blocks page clicks outside its own
+  controls and is excluded from the snapshot/safety scan.
+- Phone proof owed: restricted-page new-tab flow, `bn-BD` voice,
+  mini overlay bubble/Stop/drag, work-tab auto-switch and Gemini
+  Live are not yet verified on a phone (Galaxy A07 Lemur/Firefox).
+- Docs/AMO honesty: privacy policy, listing, install guide and
+  reviewer notes now disclose voice data flows (Gemini Live mic
+  audio to Google over `wss://generativelanguage.googleapis.com`;
+  Web Speech `bn-BD` audio may go to the browser vendor's speech
+  service; keys in `storage.local`; page content to the chosen
+  provider). The Firefox manifest still declares only the five
+  required categories — `personalCommunications` +
+  `personallyIdentifyingInfo` for voice are not yet declared;
+  recommended `optional` with a runtime
+  `permissions.request({ data_collection: [...] })` /
+  `permissions.getAll()` gate before mic/Live, else `required`.
+  Manifest change needed before AMO submission.
 - Android Lemur/Quetta variant (`dist/android`, no sidePanel, panel
   opens as a full tab — no action popup, so secret-step
   pause/resume survives tapping the page), CI assets
@@ -32,6 +157,23 @@ asset names always agree).
   per-step timing receipt with p50/p95.
 
 ### Fixed
+- Cards/mini/Live (round 10): choice/confirmation/pause cards and
+  mini-expand bring the panel to the front (panel tab activated +
+  window focused, or side panel/sidebar re-opened) instead of
+  timing out unseen behind the work tab. The mini overlay is
+  re-sent after navigation/new tab and on load-complete
+  (content injected when there is no receiver, never into
+  restricted pages), preserving collapse/expand/hidden state.
+  Ancestor-link confirmation cards show ALL destinations (own +
+  ancestor) with a Bengali warning. Live: transcription-retry
+  counts toward the 12-attempt cap with backoff, goAway budget
+  resets on `setupComplete`, 10s connect/setup timeout fails
+  over, Live and Web Speech stop each other. "বললেই শুরু"
+  defaults ON unless stored off; mini-mic falls back to panel
+  recognition/Live; previous-task history joins correction/replan
+  context; the run lease is persisted before the background
+  answers; mini stop is labelled **বন্ধ** (hard stop, not থামুন
+  pause).
 - Stated secrets redact with `=>`, `:>`, `:->`, `::`, `:=` and bare
   `->` / `>` punctuation (English and Bengali), for cvv/cvc/totp/2fa,
   auth/security/backup/secret code, one-time dash forms, "ওটিপি:" and

@@ -41,7 +41,8 @@ var Logic = (function () {
    * Devanagari + fullwidth digits, plus mathematical digits
    * (U+1D7CE-U+1D7FF: bold / double-struck / sans / sans-bold /
    * monospace, all surrogate pair D835 DFCE-DFFF). */
-  var DIGIT_CHARS = '0-9\u09E6-\u09EF\u0660-\u0669\u06F0-\u06F9\u0966-\u096F\uFF10-\uFF19';
+  var DIGIT_CHARS = '0-9\u09E6-\u09EF\u0660-\u0669\u06F0-\u06F9\u0966-\u096F\uFF10-\uFF19' +
+    '\u2460-\u2468\u24EA\u00B9\u00B2\u00B3\u2070-\u2079\u2080-\u2089';
   var DIGIT_UNIT_SRC = '(?:[' + DIGIT_CHARS + ']|\\uD835[\\uDFCE-\\uDFFF])';
   var DIGIT_RE = new RegExp(DIGIT_UNIT_SRC, 'g');
   function digitCount(m) {
@@ -71,14 +72,35 @@ var Logic = (function () {
   function redactDigits(text, opts) {
     var secret = !!(opts && opts.secretContext);
     var min = secret ? 4 : 6;
-    return String(text == null ? '' : text).replace(
+    var t = String(text == null ? '' : text);
+    /* Card-length runs split by _ : | redact even with no card
+     * word nearby (4111_1111_1111_1111, 4111:1111:…, 4111|1111|…):
+     * the ordinary separator set excludes _ : | so a time (12:30),
+     * ratio or short identifier survives, but 12+ digits joined
+     * that way is a card/account number, never a time. Shorter
+     * _ : | splits redact next to a card/secret word instead
+     * (SECRET_WORD_SRC + the stated/bare passes below). */
+    /* Groups of 3+ digits only, so a date-time ("2026-12-25
+     * 23:09", 2-digit groups) is never swallowed whole. */
+    t = t.replace(new RegExp(DIGIT_UNIT_SRC + '{3,}' +
+      '(?:[ _|:.-]' + DIGIT_UNIT_SRC + '{3,})+', 'g'), function (m) {
+      return digitCount(m) >= 12 && /[_|:]/.test(m)
+        ? '[সংখ্যা গোপন]' : m;
+    });
+    return t.replace(
       new RegExp(digitSeqSrc(secret), 'g'),
       function (m) {
         return digitCount(m) >= min ? '[সংখ্যা গোপন]' : m;
       });
   }
 
-  var SECRET_WORD_SRC = '(?:otp|totp|2fa|one[- ]?time|passcode|password|passphrase|passwd|\\bpwd\\b|verification|verify[- ]?(?:(?:your|the)[- ]?)?(?:code|number|no\\.?|pin)|(?:enter|confirm(?:ation)?)[- ]?(?:(?:your|the)[- ]?)?code|recovery(?: code)?|(?:auth|security|backup|secret)[- ]?code|api[ _-]?(?:key|token)|access token|\\btoken\\b|\\bcode\\b|\\bpin\\b|mpin|cvv|cvc|কোড|পাসওয়ার্ড|ওটিপি|গোপন নম্বর|গোপন|পিন|টোকেন)';
+  /* Card-number compounds are secret words: "card_number:
+   * 4111_1111…", "card number 4111:1111…", "cc-number
+   * 4111|1111…", "কার্ড নম্বর: ৪১১১_…" — the split-code pass in
+   * redactSensitiveText then hides _ : | splits of 4+ digits.
+   * Bare "card"/"কার্ড" is NOT a secret word ("gift card 5000",
+   * "card 2024" stay readable). */
+  var SECRET_WORD_SRC = '(?:otp|totp|2fa|one[- ]?time|passcode|pass[-_ ]?word|passphrase|passwd|\\bpwd\\b|verification|verify[- ]?(?:(?:your|the)[- ]?)?(?:code|number|no\\.?|pin)|(?:enter|confirm(?:ation)?)[- ]?(?:(?:your|the)[- ]?)?code|recovery(?: code)?|(?:auth|security|backup|secret)[- ]?code|api[ _-]?(?:key|token)|access token|\\btoken\\b|\\bcode\\b|\\bpin\\b|mpin|cvv|cvc|(?:card|cc)[ _-]?(?:number|num|no\\.?)|(?:(?<!gift )(?<!gift-)(?<!greeting )(?<!birthday )(?<!business )(?<!score )(?<!report )card|cc)(?=\\s*[:=])|কার্ড(?:ের)? নম্বর|কোড|পাসওয়ার্ড|ওটিপি|গোপন নম্বর|গোপন|পিন|টোকেন)';
   var SECRET_CONTEXT_RE = new RegExp(SECRET_WORD_SRC, 'i');
 
   /* Free text (goal, history, typed text, title): 6+ digit runs always;
@@ -91,7 +113,17 @@ var Logic = (function () {
     var t = String(text == null ? '' : text);
     t = t.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[ইমেইল গোপন]');
     t = t.replace(/\bBearer\s+[A-Za-z0-9._~+\/-]{8,}=*/gi, 'Bearer [গোপন]');
+    t = t.replace(/\bBasic\s+([A-Za-z0-9+/]{8,}={0,2})/gi, function (m, v) {
+      return !/^[a-z]+$/.test(v) ? 'Basic [গোপন]' : m;
+    });
+    t = t.replace(/\b(?:Cookie|Set-Cookie)\s*:[^\n;]+(?:;[^\n]*)?/gi, 'Cookie: [গোপন]');
+    t = t.replace(/-----BEGIN[^-----]*PRIVATE KEY-----[\s\S]*?(?:-----END[^-----]*PRIVATE KEY-----|$)/gi,
+      '[গোপন]');
     t = t.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g, '[গোপন]');
+    /* SendGrid keys are SG.<id>.<secret> (dot, not dash/underscore);
+     * the prefix match is case-insensitive (sg. / Sg. leak too). */
+    t = t.replace(/\bSG\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?\b/gi, '[গোপন]');
+    t = t.replace(/\b(?:sk|rk|gsk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|AIza|xox[baprs]|AKIA|ASIA|whsec|npm|pypi|hf|dop_v1|xapp|SG)[-_][A-Za-z0-9_\/-]{8,}\b/g, '[গোপন]');
     t = t.replace(/\b(?:sk|gsk|ghp|gho|ghu|ghs|ghr|github_pat|AIza|xox[baprs]|AKIA|ASIA)[A-Za-z0-9_-]{8,}\b/g, '[গোপন]');
     /* Stated secret, every punctuation form: "password: X",
      * "pwd=X", "password => X", "password :> X", "password :-> X",
@@ -110,27 +142,389 @@ var Logic = (function () {
       will: 1, expired: 1, changed: 1, reset: 1, same: 1, different: 1,
       weak: 1, strong: 1, hidden: 1, visible: 1, set: 1, saved: 1,
       protected: 1, change: 1, manager: 1, settings: 1, page: 1,
-      field: 1, input: 1, 'দরকার': 1, 'প্রয়োজন': 1, 'ভুল': 1 };
+      field: 1, input: 1, value: 1, name: 1, type: 1, for: 1, to: 1,
+      in: 1, on: 1, and: 1, or: 1, of: 1, with: 1, from: 1, by: 1,
+      are: 1, valid: 1, recovery: 1, policy: 1, policies: 1,
+      strength: 1, length: 1, hint: 1, visibility: 1, managers: 1,
+      management: 1, authentication: 1, login: 1, form: 1, box: 1,
+      prompt: 1, screen: 1, dialog: 1, check: 1, confirmation: 1,
+      update: 1, entry: 1, protection: 1, count: 1, limit: 1,
+      usage: 1, 'দরকার': 1, 'প্রয়োজন': 1, 'ভুল': 1, 'হলো': 1,
+      'হচ্ছে': 1, 'দিন': 1, 'লিখুন': 1, 'বসান': 1, 'দেখান': 1,
+      'লুকান': 1, 'ক্ষেত্র': 1, 'পরিবর্তন': 1, 'রিসেট': 1,
+      'কথা': 1, 'তথ্য': 1, 'বিষয়': 1, 'রাখুন': 1, 'রাখা': 1,
+      'আছে': 1, 'নয়': 1, 'করে': 1, correct: 1, verified: 1,
+      accepted: 1, confirmed: 1 };
     var statedWord = '(?:api[ _-]?key|api[ _-]?token|access[ _-]?token|' +
       'auth[ _-]?token|(?:auth|security|backup|secret)[ _-]?code|' +
-      'secret[ _-]?key|private[ _-]?key|token|secret|password|' +
-      'passwd|pwd|passcode|passphrase|' +
+      'secret[ _-]?key|private[ _-]?key|token|secret|pass[-_ ]?word|' +
+      'passwd|pwd|passcode|passphrase|pass|' +
       '(?:pin|mpin|otp|totp|2fa|tfa|cvv|cvc)(?:[ _-]?code)?|' +
       'verification(?:[ _-]?(?:code|number|pin))?|' +
       'verify[ _-]?(?:(?:your|the)[ _-]?)?(?:code|number|pin)|' +
       '(?:enter|confirm(?:ation)?)[ _-]?(?:(?:your|the)[ _-]?)?code|' +
       'recovery(?:[ _-]?code)?|' +
-      'one[ _-]?time(?:[ _-]?(?:code|password|pin))?)';
+      'one[ _-]?time(?:[ _-]?(?:code|password|pin))?|' +
+      'client[ _-]?secret|refresh[ _-]?token|id[ _-]?token|' +
+      'bearer[ _-]?token|authorization|credentials?|session(?:[ _-]?id)?|' +
+      '(?:card|cc)[ _-]?(?:number|num|no\\.?)|(?:credit|debit)[ _-]?card|' +
+      'cookie|auth|code|key)';
     var statedPunct = '(?:=>|:->|:>|::|:=|->|>|[:：=])';
     var statedValue = '(?:"([^"]+)"|\'([^\']+)\'|(\\S+))';
-    var statedRe = new RegExp('\\b(' + statedWord + ')(?:' +
-      '\\s+(?:is|was)\\b\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
+
+    /* Multi-word passphrase: "my password is correct horse
+     * battery" — EVERY value word to the end of the sentence
+     * (period / ! / ? / । / ;) is the secret, not just the first.
+     * Guards: a stopword first word ("password is required to
+     * log in", "password manager app", "password was changed")
+     * keeps the whole sentence; a lone status word ("password is
+     * correct.") stays; quoted values are left to the stated
+     * pass below (taken whole, JSON neighbours survive). */
+    var multiGuard = { updated: 1, successfully: 1, accepted: 1,
+      verified: 1, confirmed: 1, entered: 1, provided: 1, given: 1,
+      chosen: 1, selected: 1, matched: 1, matches: 1, mismatch: 1,
+      forgotten: 1, lost: 1, known: 1, unknown: 1, available: 1,
+      unavailable: 1, enabled: 1, disabled: 1, locked: 1,
+      blocked: 1, shown: 1, attempt: 1, attempts: 1, error: 1,
+      errors: 1, message: 1, help: 1, long: 1, short: 1,
+      good: 1, bad: 1, ok: 1, okay: 1, means: 1, meaning: 1,
+      forgot: 1, label: 1 };
+    /* Quote marks around the secret word may be straight, smart
+     * (“password”, ‘password’), guillemets or backticks
+     * (`password`): “password” hunter2x, `password` is correct
+     * horse battery. */
+    var multiRe = new RegExp(
+      '(?:\\b(my|your|his|her|their|the)\\s+)?["\'“‘`«„‚‹›»]?\\b' +
+      '(pass[-_ ]?word|passphrase|passcode|passwd|pwd)["\'”’`»“‘›‹«]?' +
+      '(?:\\s+(?:is|was|are)\\b\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
+      '\\s*' + statedPunct + '\\s*|\\s+[-–—]\\s*|\\s*[-–—]\\s+|\\s+)' +
+      '([^\\n]+)', 'gi');
+    t = t.replace(multiRe, function (m, poss, word, rest) {
+      if (/^["'“‘`«„‚‹›»]/.test(rest)) return m; /* quoted: stated pass */
+      var end = rest.search(/[.!?।;](?=\s|$)/);
+      var head = end === -1 ? rest : rest.slice(0, end);
+      var tail = end === -1 ? '' : rest.slice(end);
+      /* JSON-ish neighbour after a comma is not passphrase. */
+      var jsonAt = head.search(/,\s*["'“‘`][A-Za-z0-9_-]+["'”’`]\s*[:=]/);
+      if (jsonAt !== -1) { tail = head.slice(jsonAt) + tail; head = head.slice(0, jsonAt); }
+      var words = head.trim().split(/\s+/).filter(Boolean);
+      if (!words.length) return m;
+      var first = words[0].replace(/[.,;!?]+$/, '').toLowerCase();
+      /* "correct" alone is a status; "correct horse battery"
+       * is the passphrase itself. */
+      if (multiGuard[first] || (statedStop[first] &&
+          !(first === 'correct' && words.length > 1))) return m;
+      return (poss ? poss + ' ' : '') + word + ' [গোপন]' + tail;
+    });
+    /* Bengali multi-word: "আমার পাসওয়ার্ড হলো সঠিক ঘোড়া ব্যাটারি" —
+     * same to-end-of-sentence rule, same guards. */
+    t = t.replace(new RegExp(
+      '(?:(আমার|তোমার|আপনার|তার)\\s+)?["\'“‘`«„‚‹›»]?(পাসওয়ার্ড)["\'”’`»“‘›‹«]?(?:টি|টা)?' +
+      '(?:\\s*(?:হলো|হচ্ছে)\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
+      '\\s*' + statedPunct + '\\s*|\\s*[-–—]\\s*|\\s+)([^\\n]+)', 'g'),
+      function (m, poss, word, rest) {
+        if (/^["'“‘`«„‚‹›»]/.test(rest)) return m;
+        var end = rest.search(/[.!?।;](?=\s|$)/);
+        var head = end === -1 ? rest : rest.slice(0, end);
+        var tail = end === -1 ? '' : rest.slice(end);
+        var words = head.trim().split(/\s+/).filter(Boolean);
+        if (!words.length) return m;
+        var first = words[0].replace(/[.,;!?]+$/, '');
+        if (statedStop[first]) return m;
+        return (poss ? poss + ' ' : '') + word + ' [গোপন]' + tail;
+      });
+    /* Quoted secret word, every quote style: “password” value,
+     * “password”: “value”, ‘token’ value, `password` value,
+     * `password`: `value`, «password» value, “পাসওয়ার্ড” value,
+     * “পাসওয়ার্ড”: “value”. The value may itself be quoted in
+     * any style (taken whole, spaces included) or bare. Runs
+     * after the multi-word passes, so an unquoted passphrase
+     * after a quoted word (“password” correct horse battery)
+     * is already hidden whole; this pass takes the punctuated
+     * and single-value forms. Stopwords keep “password” field /
+     * `password` is required / “পাসওয়ার্ড” দিন intact. */
+    var quotedValue = '(?:“([^”]+)”|‘([^’]+)’|`([^`]+)`|' +
+      '«([^»]+)»|„([^“]+)“|‚([^‘]+)‘|‹([^›]+)›|›([^‹]+)‹|' +
+      '»([^«]+)«|"([^"]+)"|\'([^\']+)\'|(\\S+))';
+    var quotedGuard = { means: 1, meaning: 1, forgot: 1,
+      forgotten: 1, help: 1, helps: 1, label: 1, labels: 1,
+      word: 1, words: 1, term: 1, text: 1 };
+    var quotedSecret = function (word, groups) {
+      var v = '';
+      var quoted = false;
+      for (var gi = 0; gi < groups.length - 1; gi++) {
+        if (groups[gi] != null) { v = groups[gi]; quoted = true; break; }
+      }
+      if (!quoted) v = groups[groups.length - 1] || '';
+      if (/^\[(গোপন|সংখ্যা)/.test(v)) return null;
+      var clean = v.replace(/[.,;!?।]+$/, '').toLowerCase();
+      if (!quoted && (statedStop[clean] || quotedGuard[clean])) return null;
+      if (!quoted && /^[-–—>:=]+$/.test(clean)) return null;
+      if (!quoted && /^\d{1,3}$/.test(clean) &&
+          /^(code|key|auth|session|cookie|কোড|টোকেন)$/i.test(word)) return null;
+      return word + ' [গোপন]';
+    };
+    t = t.replace(new RegExp(
+      '["\'“‘`«„‚‹›»]\\s*(' + statedWord + ')\\s*["\'”’`»“‘›‹«]\\s*(?:' +
+      '\\s*(?:is|was|are)\\b\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
+      '\\s*' + statedPunct + '\\s*|' +
+      '\\s+[-–—]\\s*|\\s*[-–—]\\s+|\\s+)' + quotedValue, 'gi'),
+      function (m, word) {
+        var r = quotedSecret(word,
+          Array.prototype.slice.call(arguments, 2, 14));
+        return r == null ? m : r;
+      });
+    t = t.replace(new RegExp(
+      '["\'“‘`«„‚‹›»]\\s*(কার্ড(?:ের)? নম্বর|পাসওয়ার্ড|ওটিপি|পিন(?: নম্বর| কোড)?|কোড|টোকেন|' +
+      'গোপন নম্বর|গোপন কোড|গোপন|যাচাইকরণ কোড|নিরাপত্তা কোড)' +
+      '\\s*["\'”’`»“‘›‹«](?:টি|টা)?(?:' +
+      '\\s*(?:হলো|হচ্ছে)\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
+      '\\s*is\\b\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
+      '\\s*' + statedPunct + '\\s*|\\s*[-–—]\\s*|\\s+)' + quotedValue, 'g'),
+      function (m, word) {
+        var r = quotedSecret(word,
+          Array.prototype.slice.call(arguments, 2, 14));
+        return r == null ? m : r;
+      });
+    /* Bare word, smart/backtick-quoted value: password:
+     * “correct horse”, password is `hunter2x`, পাসওয়ার্ড:
+     * “hunter2x” — taken whole, not just the first word. */
+    var smartQuotedValue = '(?:“([^”]+)”|‘([^’]+)’|`([^`]+)`|«([^»]+)»|' +
+      '„([^“]+)“|‚([^‘]+)‘|‹([^›]+)›|›([^‹]+)‹|»([^«]+)«)';
+    t = t.replace(new RegExp('\\b(' + statedWord + ')\\s*(?:' +
+      '\\s+(?:is|was|are)\\b\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
+      '\\s*' + statedPunct + '\\s*|' +
+      '\\s+[-–—]\\s*|\\s*[-–—]\\s+)' + smartQuotedValue, 'gi'),
+      function (m, word) {
+        var groups = Array.prototype.slice.call(arguments, 2, 11);
+        groups.push(null);
+        var r = quotedSecret(word, groups);
+        return r == null ? m : r;
+      });
+    t = t.replace(new RegExp(
+      '(কার্ড(?:ের)? নম্বর|পাসওয়ার্ড|ওটিপি|পিন(?: নম্বর| কোড)?|কোড|টোকেন|গোপন নম্বর|গোপন কোড|গোপন|' +
+      'যাচাইকরণ কোড|নিরাপত্তা কোড)(?:টি|টা)?(?:' +
+      '\\s*(?:হলো|হচ্ছে)\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
+      '\\s*is\\b\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
+      '\\s*' + statedPunct + '\\s*|\\s*[-–—]\\s*)' + smartQuotedValue, 'g'),
+      function (m, word) {
+        var groups = Array.prototype.slice.call(arguments, 2, 11);
+        groups.push(null);
+        var r = quotedSecret(word, groups);
+        return r == null ? m : r;
+      });
+    var statedRe = new RegExp('\\b["\'“‘`«„‚‹›»]?(' + statedWord + ')["\'”’`»“‘›‹«]?\\s*(?:' +
+      '\\s+(?:is|was|are)\\b\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
       '\\s*' + statedPunct + '\\s*|' +
       '\\s+[-–—]\\s*|\\s*[-–—]\\s+)' + statedValue, 'gi');
     t = t.replace(statedRe, function (m, word, dq, sq, bare) {
       var v = dq || sq || bare || '';
+      if (/^\[(গোপন|সংখ্যা)/.test(v)) return m; /* already redacted */
       var clean = v.replace(/[.,;!?]+$/, '').toLowerCase();
       if (!dq && !sq && statedStop[clean]) return m;
+      /* Short numbers survive only for ambiguous status-like words
+       * ("code: 404"); "cvv: 123" / "pass: 123" are the secret. */
+      if (!dq && !sq && /^\d{1,3}$/.test(clean) &&
+          /^(code|key|auth|session|cookie)$/i.test(word)) return m;
+      return word + ' [গোপন]';
+    });
+    /* Bare card/cc with a colon/equals states the value:
+     * "card: hunter2x", "cc: 4111_1111", "card:4111" redact,
+     * while bare space forms stay readable ("gift card 5000",
+     * "card 2024" — no colon, no statement). Stopwords keep
+     * "card: required" / "card: Visa" / "cc: expired" intact;
+     * a gift/greeting/business/score/report card amount or
+     * grade is not a payment secret, but a gift-card CODE
+     * (alphanumeric) still redacts. Quoted values taken whole. */
+    var cardColonStop = { visa: 1, mastercard: 1, amex: 1,
+      discover: 1, debit: 1, credit: 1, prepaid: 1, declined: 1,
+      accepted: 1, approved: 1, valid: 1, invalid: 1, active: 1,
+      inactive: 1, blocked: 1, locked: 1, verified: 1, pending: 1,
+      none: 1, 'null': 1, na: 1, 'n/a': 1 };
+    var cardColonValue = '(?:“([^”]+)”|‘([^’]+)’|`([^`]+)`|' +
+      '«([^»]+)»|„([^“]+)“|‹([^›]+)›|"([^"]+)"|\'([^\']+)\'|' +
+      '(' + digitSeqSrc(true) + ')|(\\S+))';
+    t = t.replace(new RegExp(
+      '(?:\\b(gift|greeting|birthday|business|score|report)[- ])?' +
+      '\\b(card|cc)\\s*[:=]\\s*' + cardColonValue, 'gi'),
+      function (m, prefix, word) {
+        var groups = Array.prototype.slice.call(arguments, 3, 13);
+        var v = '';
+        var quoted = false;
+        for (var gi = 0; gi < groups.length - 2; gi++) {
+          if (groups[gi] != null) { v = groups[gi]; quoted = true; break; }
+        }
+        var digitVal = groups[groups.length - 2];
+        if (!quoted) v = digitVal != null ? digitVal :
+          (groups[groups.length - 1] || '');
+        if (/^\[(গোপন|সংখ্যা|ইমেইল)/.test(v)) return m;
+        var clean = v.replace(/[.,;!?।]+$/, '').toLowerCase();
+        if (!quoted && (statedStop[clean] || cardColonStop[clean])) return m;
+        if (!quoted && clean.length < 3) return m;
+        if (prefix) {
+          var plainAmount = digitVal != null ||
+            /^[0-9][0-9_|:.,-]*$/.test(clean);
+          /* Amount/grade on a non-payment card survives; a
+           * card-length number or an alphanumeric code does not. */
+          if (plainAmount && digitCount(v) < 12) return m;
+          if (!plainAmount && !/[0-9]/.test(clean)) return m;
+        }
+        return (prefix ? prefix + ' ' : '') + word + ' [গোপন]';
+      });
+    /* Space-only stated secret: "my password hunter2x" (no
+     * punctuation, no "is"). Possessive/article anchor + stopwords
+     * keep "the password field" / "my password manager" intact. */
+    var statedSpaceRe = new RegExp('\\b(my|your|his|her|their|the)\\s+(' +
+      statedWord + ')\\s+' + statedValue, 'gi');
+    t = t.replace(statedSpaceRe, function (m, poss, word, dq, sq, bare) {
+      var v = dq || sq || bare || '';
+      if (/^\[(গোপন|সংখ্যা)/.test(v)) return m; /* already redacted */
+      var clean = v.replace(/[.,;!?]+$/, '').toLowerCase();
+      if (!dq && !sq && statedStop[clean.replace(/[-–—>:=]+$/, '')]) return m;
+      if (!dq && !sq && /^[-–—>:=]+$/.test(clean)) return m;
+      return poss + ' ' + word + ' [গোপন]';
+    });
+    /* Bare space-only stated secret, no possessive/punctuation:
+     * "password hunter2x", "token hunter2x", "api key hunter2x",
+     * "auth token hunter2x", "cvv 123", "pass hunter2x",
+     * "secret hunter2x", "credentials hunter2x", "auth hunter2x",
+     * "session hunter2x", "key hunter2x", "code hunter2x".
+     * Compounds come first so "secret key hunter2x" / "session id
+     * hunter2x" / "cvv code 123" cannot consume the compound's
+     * second word as the value and leak the real one. Stopwords
+     * keep "password is required" / "password field" / "token
+     * expired" and the ordinary collocations of the ambiguous
+     * words intact ("secret question", "pass mark", "code
+     * review", "session expired", "key features"); bareStop is
+     * bare-only, so a punctuated statement ("key: features")
+     * still redacts. A 1-3 digit value after token/api-key and
+     * after the status-like code/key/auth/session is a count or
+     * status ("code 404"), not a secret; after password/pass/
+     * cvv/cvc/secret/credentials (and compounds) it is the
+     * secret. */
+    var bareStop = { means: 1, meaning: 1, meant: 1, refers: 1,
+      question: 1, questions: 1, recipe: 1, recipes: 1,
+      sauce: 1, ingredient: 1, ingredients: 1, menu: 1, garden: 1,
+      santa: 1, service: 1, services: 1, society: 1, agent: 1,
+      mission: 1, weapon: 1, weapons: 1, admirer: 1, meeting: 1,
+      meetings: 1, plan: 1, plans: 1, project: 1, projects: 1,
+      history: 1, identity: 1, life: 1, love: 1, affair: 1,
+      mark: 1, marks: 1, rate: 1, rates: 1, percentage: 1,
+      percent: 1, through: 1, by: 1, on: 1, out: 1, over: 1,
+      away: 1, up: 1, down: 1, around: 1, along: 1, back: 1,
+      forward: 1, book: 1, books: 1, holder: 1, holders: 1,
+      review: 1, reviews: 1, editor: 1, editors: 1, quality: 1,
+      coverage: 1, style: 1, snippet: 1, snippets: 1, sample: 1,
+      samples: 1, example: 1, examples: 1, block: 1, blocks: 1,
+      line: 1, lines: 1, generation: 1, generator: 1,
+      refactoring: 1, completion: 1, formatting: 1, analysis: 1,
+      execution: 1, deployment: 1, repository: 1, repo: 1,
+      source: 1, written: 1, writing: 1, naming: 1, structure: 1,
+      architecture: 1, design: 1, pattern: 1, patterns: 1,
+      debt: 1, base: 1, changes: 1, updates: 1, error: 1,
+      errors: 1, features: 1, feature: 1, points: 1, point: 1,
+      findings: 1, finding: 1, takeaways: 1, takeaway: 1,
+      issues: 1, issue: 1, benefits: 1, benefit: 1,
+      differences: 1, difference: 1, factors: 1, factor: 1,
+      elements: 1, element: 1, aspects: 1, aspect: 1, skills: 1,
+      skill: 1, players: 1, player: 1, moments: 1, moment: 1,
+      dates: 1, date: 1, figures: 1, figure: 1, metrics: 1,
+      metric: 1, indicators: 1, indicator: 1, objectives: 1,
+      objective: 1, results: 1, result: 1, steps: 1, step: 1,
+      areas: 1, area: 1, topics: 1, topic: 1, concepts: 1,
+      concept: 1, terms: 1, term: 1, words: 1, ideas: 1, idea: 1,
+      messages: 1, message: 1, information: 1, info: 1,
+      details: 1, detail: 1, highlights: 1, highlight: 1,
+      themes: 1, theme: 1, components: 1, component: 1,
+      attributes: 1, attribute: 1, properties: 1, property: 1,
+      characteristics: 1, characteristic: 1,
+      responsibilities: 1, responsibility: 1, duties: 1, duty: 1,
+      requirements: 1, requirement: 1, considerations: 1,
+      consideration: 1, challenges: 1, challenge: 1, risks: 1,
+      risk: 1, priorities: 1, priority: 1, goals: 1, goal: 1,
+      principles: 1, principle: 1, rules: 1, rule: 1, ring: 1,
+      rings: 1, chain: 1, chains: 1, fob: 1, board: 1,
+      boards: 1, person: 1, people: 1, decision: 1,
+      decisions: 1, role: 1, roles: 1, part: 1, parts: 1,
+      section: 1, sections: 1, chapter: 1, chapters: 1,
+      function: 1, functions: 1, method: 1, methods: 1,
+      process: 1, processes: 1, system: 1, systems: 1,
+      technology: 1, technologies: 1, driver: 1, drivers: 1,
+      performance: 1, success: 1, successful: 1, timeout: 1,
+      storage: 1, duration: 1, started: 1, ended: 1, start: 1,
+      end: 1, active: 1, inactive: 1, current: 1, previous: 1,
+      next: 1, last: 1, first: 1, new: 1, old: 1, time: 1,
+      times: 1, data: 1, status: 1, state: 1, provider: 1,
+      providers: 1, flow: 1, flows: 1, failed: 1, failure: 1,
+      failures: 1, attempt: 1, attempts: 1, header: 1,
+      headers: 1, file: 1, files: 1,
+      /* A secret word as the would-be value is a compound's
+       * second half ("secret key", "cvv code" standing alone),
+       * never the value; with a real value the compound above
+       * matches first and redacts it. */
+      key: 1, code: 1, token: 1, id: 1, number: 1, pin: 1,
+      password: 1, cookie: 1,
+      /* Ordinary collocations of the bare secret words added in
+       * round 9: "verification email", "recovery mode",
+       * "authorization header/Bearer", "one-time offer",
+       * "pin drop", "otp sent" (sent/pending below). */
+      email: 1, link: 1, process: 1, mode: 1, option: 1,
+      options: 1, offer: 1, fee: 1, header: 1, bearer: 1,
+      basic: 1, drop: 1, sent: 1, pending: 1, complete: 1,
+      completed: 1, successful: 1, successfully: 1, denied: 1,
+      granted: 1, account: 1, accounts: 1 };
+    /* Bare value: quoted, a whole digit sequence (split codes
+     * included: "(48) (39)", zero-width splits), or one token.
+     * Digit values after a secret-context word (code/token/
+     * password/cvv/...) are left for the digit stage in
+     * redactSensitiveText, which hides the whole split code
+     * without then swallowing a following price ("code 4839,
+     * price 5000"); consuming only the first fragment here
+     * would leak the rest. Short (1-3 digit) values redact here
+     * only where they are the secret (cvv/pass/secret/
+     * credentials/password), never for the status-like
+     * code/key/auth/session/token. */
+    var bareValue = '(?:"([^"]+)"|\'([^\']+)\'|(' + digitSeqSrc(true) +
+      ')|(\\S+))';
+    var bareDigitRe = new RegExp('^(?:' + DIGIT_UNIT_SRC +
+      '|[\\s\\[\\]()\\-_\\/:,;|~*#+=.\\u2013\\u2014\\u00a0\\u202f' +
+      '\\u2009\\u200b\\u200c\\u200d\\ufeff\\u2060])+$');
+    var bareSpaceRe = new RegExp(
+      '\\b(auth[ _-]?(?:token|key|code|number)|api[ _-]?(?:key|token)|' +
+      'access[ _-]?(?:token|key)|secret[ _-]?(?:key|code|token)|' +
+      'private[ _-]?key|client[ _-]?secret|' +
+      'session[ _-]?(?:id|cookie|token|key|code|number)|' +
+      '(?:security|backup|recovery|verification)[ _-]?(?:code|number|pin)|' +
+      '(?:cvv|cvc)[ _-]?(?:code|number)|pass[ _-]?code|key[ _-]?code|' +
+      'refresh[ _-]?token|id[ _-]?token|(?:card|cc)[ _-]?(?:number|num|no\\.?)|' +
+      'one[ _-]?time(?:[ _-]?(?:code|password|pin))?|' +
+      '(?:otp|totp|2fa|mpin|pin)[ _-]?(?:code|number)|' +
+      'pass[-_ ]?word|passphrase|passwd|pwd|credentials?|secret|pass|' +
+      'otp|totp|2fa|mpin|pin|cvv|cvc|verification|recovery|' +
+      'authorization|auth|session|key|code|token)["\'”’`»“‘›‹«]?\\s+' +
+      bareValue, 'gi');
+    t = t.replace(bareSpaceRe, function (m, word, dq, sq, digit, bare) {
+      var v = dq || sq || digit || bare || '';
+      if (/^\[(গোপন|সংখ্যা)/.test(v)) return m; /* already redacted */
+      var clean = v.replace(/[.,;!?]+$/, '').toLowerCase();
+      var bareClean = clean.replace(/[-–—>:=]+$/, '');
+      if (!dq && !sq && (statedStop[bareClean] || bareStop[bareClean])) return m;
+      /* "password - required" / "password -> required": the
+       * punctuation token is not the value. */
+      if (!dq && !sq && /^[-–—>:=]+$/.test(clean)) return m;
+      if (digitCount(v) > 0 && bareDigitRe.test(v)) {
+        var shortExempt = /^(token|api[ _-]?key|auth[ _-]?token|code|key|auth|session|verification|recovery|authorization|one[ _-]?time)$/i
+          .test(word);
+        if (digitCount(v) <= 3) {
+          return (shortExempt && !dq && !sq) ? m : word + ' [গোপন]';
+        }
+        if (/(pass[-_ ]?word|passphrase|passwd|pwd|token|code|cvv|cvc|api[ _-]?key|otp|totp|2fa|mpin|pin|verification|recovery|one[ _-]?time|authorization)/i.test(word)) {
+          return m; /* digit stage hides it, price after survives */
+        }
+        if (/^\d{1,2}:\d{2}$/.test(clean) ||
+            /^\d{4}-\d{2}-\d{2}$/.test(clean)) return m;
+        return word + ' [গোপন]';
+      }
       return word + ' [গোপন]';
     });
     /* Bengali stated secret, same punctuation set, with or without
@@ -138,15 +532,57 @@ var Logic = (function () {
      * "পিন - X", "ওটিপি: X", "গোপন নম্বর: X", "পাসওয়ার্ড -> X",
      * "পাসওয়ার্ড => X", "পাসওয়ার্ড > X". */
     var statedBnRe = new RegExp(
-      '(পাসওয়ার্ড|ওটিপি|পিন|কোড|টোকেন|গোপন নম্বর|গোপন কোড|গোপন|' +
-      'যাচাইকরণ কোড|নিরাপত্তা কোড)(?:' +
+      '(কার্ড(?:ের)? নম্বর|পাসওয়ার্ড|ওটিপি|পিন(?: নম্বর| কোড)?|কোড|টোকেন|গোপন নম্বর|গোপন কোড|গোপন|' +
+      'যাচাইকরণ কোড|নিরাপত্তা কোড)(?:টি|টা)?(?:' +
       '\\s*(?:হলো|হচ্ছে)\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
       '\\s*is\\b\\s*(?:' + statedPunct + '|[-–—])?\\s*|' +
       '\\s*' + statedPunct + '\\s*|\\s*[-–—]\\s*)' + statedValue, 'g');
     t = t.replace(statedBnRe, function (m, word, dq, sq, bare) {
       var v = dq || sq || bare || '';
+      if (/^\[(গোপন|সংখ্যা)/.test(v)) return m; /* already redacted */
       var clean = v.replace(/[.,;!?]+$/, '').toLowerCase();
       if (!dq && !sq && statedStop[clean]) return m;
+      return word + ' [গোপন]';
+    });
+    /* Bengali possessive, space only: "আমার পাসওয়ার্ড hunter2x". */
+    t = t.replace(new RegExp('(আমার|তোমার|আপনার|তার)\\s+' +
+      '(পাসওয়ার্ড|ওটিপি|পিন|কোড|টোকেন|গোপন নম্বর|গোপন কোড|গোপন)(?:টি|টা)?\\s+' +
+      statedValue, 'g'), function (m, poss, word, dq, sq, bare) {
+      var v = dq || sq || bare || '';
+      if (/^\[(গোপন|সংখ্যা)/.test(v)) return m; /* already redacted */
+      var clean = v.replace(/[.,;!?]+$/, '').toLowerCase();
+      if (!dq && !sq && statedStop[clean]) return m;
+      return poss + ' ' + word + ' [গোপন]';
+    });
+    /* Bengali bare space-only: "পাসওয়ার্ড hunter2x", "টোকেন
+     * hunter2x", "ওটিপি hunter2x", "কোড hunter2x", "পিন
+     * hunter2x" (stopwords keep "পাসওয়ার্ড দিন" / "পাসওয়ার্ড
+     * দরকার" / "কোড রিভিউ" intact). Compounds first, as above,
+     * so "পিন নম্বর hunter2x" cannot leak past "নম্বর". A 1-3
+     * digit value after কোড/টোকেন is a status/count ("কোড
+     * 404"); after পিন/ওটিপি/পাসওয়ার্ড it is the secret. */
+    var bareBnStop = { 'রিভিউ': 1, 'লেখা': 1, 'পর্যালোচনা': 1,
+      'সম্পাদনা': 1, 'যাচাই': 1, 'মেয়াদ': 1, 'শেষ': 1, 'নতুন': 1,
+      'সঠিক': 1, 'আবার': 1, 'পাঠান': 1, 'পাঠানো': 1, 'বোর্ড': 1,
+      'নম্বর': 1, 'কোড': 1, 'সংখ্যা': 1, 'শব্দ': 1, 'কথা': 1,
+      'মানে': 1 };
+    t = t.replace(new RegExp(
+      '(কার্ড(?:ের)? নম্বর|পিন[ _-]?(?:নম্বর|কোড)|ওটিপি[ _-]?(?:কোড|নম্বর)|' +
+      'কোড[ _-]?নম্বর|টোকেন[ _-]?নম্বর|গোপন নম্বর|গোপন কোড|' +
+      'পাসওয়ার্ড|টোকেন|ওটিপি|কোড|পিন|গোপন)(?:টি|টা)?\\s+' +
+      bareValue, 'g'), function (m, word, dq, sq, digit, bare) {
+      var v = dq || sq || digit || bare || '';
+      if (/^\[(গোপন|সংখ্যা)/.test(v)) return m; /* already redacted */
+      var clean = v.replace(/[.,;!?]+$/, '').toLowerCase();
+      if (!dq && !sq && (statedStop[clean] || bareBnStop[clean])) return m;
+      if (!dq && !sq && /^[-–—>:=]+$/.test(clean)) return m;
+      if (digitCount(v) > 0 && bareDigitRe.test(v)) {
+        if (digitCount(v) <= 3) {
+          return (/^(কোড|টোকেন)/.test(word) && !dq && !sq)
+            ? m : word + ' [গোপন]';
+        }
+        return m; /* every Bengali word here is secret-context */
+      }
       return word + ' [গোপন]';
     });
     t = t.replace(/\b[A-Za-z0-9_-]{40,}\b/g, function (m) {
@@ -155,7 +591,9 @@ var Logic = (function () {
     return t;
   }
   function redactSensitiveText(text) {
-    var t = redactKeyShaped(redactDigits(text));
+    /* Key-shaped first: digit redaction first would mangle
+     * npm_<digits> / SG.<digits> past their prefix patterns. */
+    var t = redactDigits(redactKeyShaped(text));
     /* Split codes next to a secret word: 48-39, 48/39, 4.8.3.9,
      * 4 8 3 9, 48_39, 48:39, [4][8][3][9], zero-width splits,
      * Bengali/Arabic-Indic/Devanagari/fullwidth digits alike. */
@@ -167,6 +605,13 @@ var Logic = (function () {
       '([^' + DIGIT_CHARS + ',;.]{0,20}?' + SECRET_WORD_SRC + ')', 'gi'),
       function (m, n, post) { return digitCount(n) >= 4 ? '[সংখ্যা গোপন]' + post : m; });
     return t;
+  }
+  /* Snapshot text: stated/key-shaped redaction first (digits
+   * intact for prefix patterns), then secret-context short
+   * digit runs. Never digits-first. */
+  function redactSnapshotText(text, secretContext) {
+    return redactDigits(redactSensitiveText(text),
+      { secretContext: !!secretContext });
   }
   function hasSensitiveText(text) {
     var t = String(text == null ? '' : text);
@@ -223,7 +668,9 @@ var Logic = (function () {
         var prev = i > 0 ? segs[i - 1] : '';
         var decoded = seg;
         try { decoded = decodeURIComponent(seg); } catch (e) {}
-        if (isSensitiveSegment(prev) ||
+        if (/^(otp|code|pin|token|secret|password|verify|reset)[-_]?[0-9a-z]*\d[0-9a-z]*$/i.test(decoded) &&
+            decoded.length >= 6 ||
+            isSensitiveSegment(prev) ||
             (/^(users?|accounts?|profile|members?)$/i.test(prev) && /@|\./.test(decoded)) ||
             isTokenSegment(seg)) {
           segs[i] = '[hidden]';
@@ -275,9 +722,17 @@ var Logic = (function () {
      * forms, must not share a fingerprint. */
     var form = parts.formContext || {};
     var labelledForm = (parts.labelledControl || {}).formContext || {};
+    /* Focus/active state classes are NOT identity: focusing the
+     * target (which execute does before typing, and a click
+     * target may already carry) adds .focus/.focused/.is-active
+     * and must not make the element stale against its own
+     * snapshot. Classification classes (delete-btn, pay-now)
+     * stay identity. */
+    var STATE_CLASS_RE = /^(?:is-|has-)?(?:focus|focused|focussed|focusing|focus-visible|focus-within|active)$|^(?:focus|active)-state$|^(?:keyboard|mouse)-focus$/;
     var classHash = function (v) {
       return hashString(String(v || '').toLowerCase().split(/\s+/)
-        .filter(Boolean).sort().join(' '));
+        .filter(function (c) { return c && !STATE_CLASS_RE.test(c); })
+        .sort().join(' '));
     };
     /* Form action contributes an identity HASH of the unredacted value
      * (two forms differing only in action query must not collide; the
@@ -360,13 +815,29 @@ var Logic = (function () {
       parts.pressed ? 'pressed' : '',
       parts.expanded === true ? 'expanded' : (parts.expanded === false ? 'collapsed' : ''),
       parts.value != null && parts.value !== '' ? hashString(String(parts.value)) : '',
-      parts.contextHash || (parts.ancestorContext ? hashString(cleanText(parts.ancestorContext, 500)) : '')
+      parts.contextHash || (parts.ancestorContext ? hashString(cleanText(parts.ancestorContext, 500)) : ''),
+      /* Ancestor <a href> is where a nested button/span click also
+       * navigates: retargeting the wrapper link is a new action. */
+      parts.ancestorHref || '', parts.ancestorTargetAttr || '',
+      (parts.labelledControl || {}).ancestorHref || '',
+      (parts.labelledControl || {}).ancestorTargetAttr || '',
+      /* Hidden action field / submitter name=value decide what a
+       * GET form really does; a password field joining the form
+       * changes value sensitivity. Vocab token only, never a
+       * hidden field's raw value. */
+      form.hiddenAction || '', labelledForm.hiddenAction || '',
+      hashString(parts.submitValue || ''),
+      hashString((parts.labelledControl || {}).submitValue || ''),
+      form.hasPasswordField ? 'form-has-password' : '',
+      labelledForm.hasPasswordField ? 'labelled-form-has-password' : '',
+      parts.passwordLike ? 'password-like' : '',
+      (parts.labelledControl || {}).passwordLike ? 'labelled-password-like' : ''
     ].join('|'));
   }
 
   /* ---------- safety classification ---------- */
 
-  var SECRET_LABEL_RE = /(password|passphrase|passcode|one[- ]?time|otp|totp|verification (?:code|number|no\.?|pin)|verify[- ]?(?:(?:your|the)[- ]?)?(?:code|number|no\.?|pin)|security code|auth code|recovery code|backup code|secret code|verification secret|api[ _-]?(?:key|token)|access token|auth token|\btoken\b|\bpin\b|mpin|tfa|2fa|cvv|cvc|card number|cardnumber|credit card|debit card|expiry|expiration|valid thru|পাসওয়ার্ড|যাচাইকরণ কোড|কার্ড নম্বর|কার্ডের নম্বর|গোপন কোড|গোপন নম্বর|ওটিপি|কোড দিন|পিন দিন|কোডটি দিন|পিনটি দিন|পিন|টোকেন)/i;
+  var SECRET_LABEL_RE = /(pass[-_ ]?word|passphrase|passcode|credentials?|one[- ]?time|otp|totp|verification (?:code|number|no\.?|pin)|verify[- ]?(?:(?:your|the)[- ]?)?(?:code|number|no\.?|pin)|security code|auth code|recovery code|backup code|secret code|verification secret|api[ _-]?(?:key|token)|access token|auth token|\btoken\b|\bpin\b|mpin|tfa|2fa|cvv|cvc|card number|cardnumber|credit card|debit card|expiry|expiration|valid thru|পাসওয়ার্ড|যাচাইকরণ কোড|কার্ড নম্বর|কার্ডের নম্বর|গোপন কোড|গোপন নম্বর|ওটিপি|কোড দিন|পিন দিন|কোডটি দিন|পিনটি দিন|পিন|টোকেন)/i;
   var CAPTCHA_RE = /(recaptcha|hcaptcha|turnstile|captcha|g-recaptcha|h-captcha|cf-turnstile|challenges\.cloudflare\.com)/i;
   /* "I'm not a robot" / "Verify you are human" / "I am human" /
    * "Bot check" checkboxes, and identifier forms (notRobot,
@@ -392,7 +863,7 @@ var Logic = (function () {
     return String(v == null ? '' : v).toLowerCase().replace(/[^a-z0-9]/g, '');
   }
 
-  var SECRET_IDENT_RE = /\b(pass|password|passwd|pwd|passphrase|passcode|otp|totp|mfa|2fa|tfa|one time|verification|verification number|verify code|verify number|verify pin|verify your code|verify the code|verify your number|verify the number|code verify|number verify|pin|mpin|cvv|cvc|card number|cc number|cc csc|secret|auth token|access token|api key|api token|token|recovery code|backup code|auth code|security code|tfa code|expiry|expiration)\b/;
+  var SECRET_IDENT_RE = /\b(pass|password|passwd|pwd|passphrase|passcode|credential|credentials|otp|totp|mfa|2fa|tfa|one time|verification|verification number|verify code|verify number|verify pin|verify your code|verify the code|verify your number|verify the number|code verify|number verify|pin|mpin|cvv|cvc|card number|cc number|cc csc|secret|auth token|access token|api key|api token|token|recovery code|backup code|auth code|security code|tfa code|expiry|expiration)\b/;
   var SECRET_COMPACT_RE = /(password|passphrase|passcode|cardnumber|ccnum|ccnumber|authcode|securitycode|tfacode|verificationcode|verificationnumber|verifycode|verifynumber|verifypin|verifyyourcode|verifythecode|verifyyournumber|verifythenumber|codeverify|numberverify|onetimecode|apikey|apitoken|accesstoken|authtoken|recoverycode|backupcode|secretcode|mpin)/;
   var CODE_LABEL_RE = /(^|\s)(code|কোড)(\s|$)/i;
   var NON_SECRET_CODE_RE = /(coupon|promo|voucher|discount|referral|postal|zip|country|dial|area|কুপন|প্রোমো|ছাড়)/i;
@@ -484,6 +955,51 @@ var Logic = (function () {
     return false;
   }
 
+  /* Auth-ish PATH (form action or page URL) for the sole-field
+   * show-password case: strong auth words anywhere in the path
+   * (/login, /oauth/token, /password/reset), plus the weaker
+   * session/enter/secure/member/account only in an auth-ish
+   * position — last segment (/session, /enter, /secure,
+   * /member, /account) or before an auth segment
+   * (/session/new, /enter/code, /secure/portal, /member/new,
+   * /account/recovery; plurals only before one, so /members,
+   * /accounts, /sessions directories stay ordinary). Ordinary
+   * contexts never count: /search, /account/settings,
+   * /account/profile, /account/orders, /member/search,
+   * /secure/search, /enter/contest keep their values visible.
+   * Path only — host, query and hash never make a page auth-ish,
+   * and a numeric segment (/session/123) is a detail page, not
+   * a login (a glued suffix, /session2, still counts). */
+  function isAuthishPath(dest) {
+    var tokens = [];
+    String(pathOfDest(dest) || '').split('/').forEach(function (seg) {
+      var d = seg;
+      try { d = decodeURIComponent(seg); } catch (e) {}
+      var toks = identWords(d).split(/\s+/).filter(Boolean);
+      if (toks.length === 2 && /^\d+$/.test(toks[1])) toks = [toks[0]];
+      tokens = tokens.concat(toks);
+    });
+    if (!tokens.length) return false;
+    var p = ' ' + tokens.join(' ') + ' ';
+    if (/\b(login|log in|sign in|signin|auth|oauth|sso|authenticate|password|passwd|credentials?|otp|verify|verification)\b/
+        .test(p)) return true;
+    if (/\b(search|settings?|profile|preferences?|notifications?|directory|orders?|dashboard|contest|giveaway|raffle|survey|quiz|conference|agenda|schedule)\b/
+        .test(p)) return false;
+    var next = '(?:new|create|register|signup|join|login|signin|auth|' +
+      'verify|verification|otp|pin|code|password|session|account|' +
+      'member|secure|area|portal|checkout|payment|recovery|gateway|zone)';
+    if (new RegExp('\\b(?:session|enter|secure|member|account)(?= ' +
+        next + '\\b| $)').test(p)) return true;
+    if (new RegExp('\\b(?:sessions|members|accounts)(?= ' + next + '\\b)')
+        .test(p)) return true;
+    if (/\benter (?:your|the) (?:code|pin|password|otp)\b/.test(p)) {
+      return true;
+    }
+    if (/\b(?:new|create|register|my) (?:session|member|account)\b/
+        .test(p)) return true;
+    return false;
+  }
+
   /* Values that must never be sent to the model: secret fields, file
    * inputs (local path), and username/email in a login/auth form. */
   function isSensitiveValueElement(el) {
@@ -491,7 +1007,29 @@ var Logic = (function () {
     if (isSecretElement(el)) return true;
     if (String(el.type || '').toLowerCase() === 'file') return true;
     var form = el.formContext || {};
-    var formText = identWords([form.id, form.name, form.label, form.action].join(' '));
+    /* Show-password toggle flips type to text and may strip every
+     * password signal from the field itself; if its FORM holds a
+     * password field, no field value in that form is snapshotted.
+     * content.js also remembers password-ness per element
+     * (passwordLike) across the toggle. */
+    if (form.hasPasswordField && isInputLike(el)) return true;
+    if (el.passwordLike) return true;
+    var formText = identWords([form.id, form.name, form.label, form.action,
+      el.formAction].join(' '));
+    /* Sole-field case: the flipped field is the ONLY field, so
+     * hasPasswordField is false and its own signals may be bland
+     * ("Enter" / field1). A login/auth-action form's input values
+     * are therefore sensitive as a class, whatever the field
+     * claims to be. The weaker session/enter/secure/member/
+     * account words count only in the form ACTION path (see
+     * isAuthishPath), so a search form labelled "Enter search
+     * term" or an account-settings form keeps its values. */
+    if (isInputLike(el) &&
+        (/\b(login|log in|sign in|signin|auth|oauth|sso|authenticate|password|passwd|credential|credentials|otp|verify|verification)\b/
+          .test(formText) ||
+         isAuthishPath(form.action) || isAuthishPath(el.formAction))) {
+      return true;
+    }
     if (!/(login|log in|sign in|signin|auth)/.test(formText)) return false;
     var ac = String(el.autocomplete || '').toLowerCase();
     if (/(username|email)/.test(ac)) return true;
@@ -501,6 +1039,41 @@ var Logic = (function () {
     if (/\b(username|user name|user id|email|e mail|login id)\b/.test(ident)) return true;
     if (/(username|e-?mail|user id|ইমেইল|ব্যবহারকারীর নাম)/i.test(label)) return true;
     if (String(el.type || '').toLowerCase() === 'email') return true;
+    return false;
+  }
+
+  /* Known media/map embeds exempt from the cross-origin pause:
+   * EXACT host allowlist parsed from the src URL, never a title
+   * or path substring — an evil frame titled "YouTube", hosted
+   * at youtube.evil.example, or at evil.example/youtube still
+   * pauses. Google Maps requires a /maps path on either host. */
+  function isKnownEmbedFrame(src) {
+    var u;
+    try { u = new URL(String(src || '')); } catch (e) { return false; }
+    /* https only: a plain-http frame on a known host is still
+     * unknown/unsafe (network attacker can serve anything). */
+    if (u.protocol !== 'https:') return false;
+    var host = u.hostname.toLowerCase();
+    /* A sign-in/login/auth path on a known host is NOT a media
+     * embed: it can hold a password form, so it pauses like any
+     * unknown cross-origin frame. Segment-wise, so /embed/signin
+     * and /login both count; /watch?v=signin (query) does not. */
+    var segs = u.pathname.toLowerCase().split('/').filter(Boolean)
+      .map(function (seg) {
+        try { return decodeURIComponent(seg); } catch (e) { return seg; }
+      });
+    var authSeg = segs.some(function (seg) {
+      return /^(signin|sign-in|login|log-in|auth|oauth|sso|authenticate|password|account|accounts|checkout|payment|pay)$/
+        .test(seg) || /(signin|login)/.test(seg.replace(/[-_]/g, ''));
+    });
+    if (authSeg) return false;
+    if (host === 'youtube.com' || host === 'www.youtube.com' ||
+        host === 'youtu.be' || host === 'player.vimeo.com' ||
+        host === 'vimeo.com') return true;
+    if ((host === 'www.google.com' || host === 'maps.google.com') &&
+        (u.pathname === '/maps' || u.pathname.indexOf('/maps/') === 0)) {
+      return true;
+    }
     return false;
   }
 
@@ -533,6 +1106,10 @@ var Logic = (function () {
     if (snapshot && snapshot.captchaTruncated) {
       reasons.push('captcha-scan-truncated');
       detail.push('captcha-truncated');
+    }
+    if (snapshot && snapshot.nestedScanTruncated) {
+      reasons.push('nested-scan-truncated');
+      detail.push('nested-truncated');
     }
     /* "I'm not a robot" / "Verify you are human" / "I am human"
      * checkbox (reCAPTCHA-style) pauses even when no widget
@@ -585,6 +1162,15 @@ var Logic = (function () {
     var frames = (snapshot && snapshot.iframes) || [];
     for (i = 0; i < frames.length; i++) {
       var ftext = String(frames[i].src || '') + ' ' + String(frames[i].title || '');
+      /* A visible cross-origin frame's contents cannot be scanned:
+       * it may hold a password/OTP/payment form whatever its src
+       * says, so it pauses as unknown (ack-able like other pauses).
+       * Known media/map embeds and invisible frames do not. */
+      if (frames[i].crossOrigin && frames[i].visible !== false &&
+          !isKnownEmbedFrame(frames[i].src)) {
+        if (reasons.indexOf('cross-origin-iframe') === -1) reasons.push('cross-origin-iframe');
+        detail.push('unknown-frame:' + hashString(ftext));
+      }
       if (CAPTCHA_RE.test(ftext)) {
         if (reasons.indexOf('captcha') === -1) reasons.push('captcha');
         detail.push('captcha-frame:' + hashString(ftext));
@@ -618,12 +1204,13 @@ var Logic = (function () {
       safety.reasons.join(',') + '|' + safety.detail.join(',');
   }
 
-  var CONSEQUENTIAL_RE = /\b(send|post|publish|share|delete|remove|buy|pay|payment|order|subscribe|unsubscribe|transfer|submit|confirm|checkout|purchase|complete purchase|complete order|place order|confirm order|proceed|yes|agree|accept|save|sign up|register|log[- ]?in|sign[- ]?in|verify|authenticate|log[- ]?out|deactivate|close account|book|booking|reserve|reservation|donate|donation|approve|authorize|authorise|allow|withdraw|withdrawal|cancel (?:subscription|order|payment|account|booking|reservation|plan|membership))\b/i;
+  var CONSEQUENTIAL_RE = /\b(place (?:your |a |the )?bid|make (?:your |a |the )?bid|submit (?:your |a |the )?bid|bid now|bid on|go[- ]?live|start live(?: stream| streaming)?|start streaming|start stream|ban|kick|send|post|publish|share|delete|remove|erase|discard|revoke|buy|pay|payment|order|subscribe|unsubscribe|transfer|submit|confirm|checkout|purchase|complete purchase|complete order|place order|confirm order|proceed|yes|agree|accept|save|sign up|register|log[- ]?in|sign[- ]?in|verify|authenticate|log[- ]?out|sign[- ]?out|deactivate|disable|enable|activate|close account|book|booking|reserve|reservation|donate|donation|approve|authorize|authorise|allow|grant|deny|reject|decline|withdraw|withdrawal|cancel|block|unblock|unfollow|leave|terminate|refund|charge|upload|invite|join|follow|apply|create|update|report|archive|mute|wipe|destroy|purge|disconnect|unlink|clear all|empty trash|reset pass[-_ ]?word|change pass[-_ ]?word|move to trash|trash|end membership|end subscription|stop subscription|stop membership|upgrade|renew|downgrade|exit group|exit|unfriend)\b/i;
   /* Auth / reveal-secret actions confirm even in Allow mode, like
    * payment/delete: a JS Log in / Verify button (no form, no href)
    * and a Show-password toggle are never routine clicks. */
-  var AUTH_RE = /\b(log[- ]?in|sign[- ]?in|verify|authenticate|show password|reveal password|hide password)\b/i;
+  var AUTH_RE = /\b(log[- ]?in|sign[- ]?in|log[- ]?out|sign[- ]?out|verify|authenticate|show pass[-_ ]?word|reveal pass[-_ ]?word|hide pass[-_ ]?word|reset pass[-_ ]?word|change pass[-_ ]?word)\b/i;
   var AUTH_BN = ['লগইন', 'লগ ইন', 'লগ-ইন', 'সাইন ইন', 'সাইন-ইন', 'যাচাই করুন',
+    'লগ আউট', 'লগআউট', 'সাইন আউট', 'পাসওয়ার্ড পরিবর্তন', 'পাসওয়ার্ড রিসেট',
     'পাসওয়ার্ড দেখান', 'পাসওয়ার্ড দেখুন', 'পাসওয়ার্ড দেখাও',
     'পাসওয়ার্ড লুকান', 'পাসওয়ার্ড লুকুন'];
   function isAuthElement(el) {
@@ -659,13 +1246,38 @@ var Logic = (function () {
     }
     return false;
   }
-  var CONSEQUENTIAL_BN = ['পাঠান', 'পাঠিয়ে দিন', 'পোস্ট করুন', 'মুছুন', 'মুছে ফেলুন', 'কিনুন', 'অর্ডার',
+  var CONSEQUENTIAL_BN = ['পাঠান', 'পাঠিয়ে দিন', 'পোস্ট করুন', 'মুছুন', 'মুছে ফেলুন',
+    'মুছে দিন', 'ডিলিট করুন', 'ডিলিট', 'কিনুন', 'অর্ডার',
     'পেমেন্ট', 'প্রকাশ করুন', 'শেয়ার করুন', 'সাবস্ক্রাইব', 'আনসাবস্ক্রাইব', 'নিশ্চিত করুন', 'সাবমিট করুন',
     'জমা দিন', 'হ্যাঁ', 'এগিয়ে যান', 'সম্পন্ন করুন', 'টাকা পাঠান', 'বুক করুন', 'অনুমোদন', 'সংরক্ষণ করুন', 'তুলুন',
-    'লগইন করুন', 'লগইন', 'লগ ইন', 'সাইন ইন', 'যাচাই করুন', 'পাসওয়ার্ড দেখান', 'পাসওয়ার্ড দেখুন'];
-  var PAYMENT_DELETE_RE = /\b(pay|payment|checkout|purchase|buy|order|delete|remove|unsubscribe|deactivate|close account|withdraw|donate|send money|cancel (?:subscription|order|payment|account|booking|reservation|plan|membership))\b/i;
-  var PAYMENT_DELETE_BN = ['পেমেন্ট', 'কিনুন', 'অর্ডার', 'মুছুন', 'মুছে ফেলুন', 'আনসাবস্ক্রাইব'];
-  var SENSITIVE_PATH_RE = /\/(delete|remove|checkout|payment|pay|buy-now|send-money|cancel-subscription|cancel-order|orders\/confirm|purchase|confirm-purchase|order\/confirm|confirm-order|place-order|subscribe|unsubscribe|transfer|withdraw|donate|deactivate|close-account)(\/|$|\?)/i;
+    'লগইন করুন', 'লগইন', 'লগ ইন', 'সাইন ইন', 'যাচাই করুন', 'পাসওয়ার্ড দেখান', 'পাসওয়ার্ড দেখুন',
+    'বাতিল করুন', 'বাতিল', 'সরান', 'সরিয়ে ফেলুন', 'বন্ধ করুন', 'ব্লক করুন',
+    'অনুমতি দিন', 'প্রত্যাখ্যান করুন', 'অস্বীকার করুন', 'আপলোড করুন',
+    'আমন্ত্রণ জানান', 'যোগ দিন', 'তৈরি করুন', 'আপডেট করুন', 'ফেরত দিন',
+    'চার্জ করুন', 'নিষ্ক্রিয় করুন', 'সক্রিয় করুন', 'ছেড়ে দিন', 'ত্যাগ করুন',
+    'রিপোর্ট করুন', 'গ্রহণ করুন', 'চালু করুন', 'রিসেট করুন', 'লগ আউট', 'সাইন আউট',
+    /* Transliterated labels (round 9): bare সাবমিট/কনফার্ম/চেকআউট/
+     * ফলো/আনফলো confirm like their করুন forms. */
+    'সাবমিট', 'কনফার্ম করুন', 'কনফার্ম', 'চেকআউট', 'ফলো করুন', 'ফলো',
+    'আনফলো করুন', 'আনফলো', 'বন্ধ করে দিন',
+    /* Transliterated destination vocab (round 10): ট্র্যাশ /
+     * আপগ্রেড / রিনিউ / ডাউনগ্রেড / আনফ্রেন্ড confirm like their
+     * English forms. */
+    'ট্র্যাশ', 'আপগ্রেড', 'রিনিউ', 'ডাউনগ্রেড', 'আনফ্রেন্ড',
+    /* Bid / go-live labels confirm like their English forms.
+     * দান করুন is matched by DONATE_BN_RE below, never as a
+     * substring: প্রদান করুন ("provide") contains it. */
+    'লাইভে যান', 'লাইভ শুরু করুন'];
+  /* Always-confirm tier (even Allow mode): payment/delete, plus
+   * a bid (financial commitment), go-live (public broadcast,
+   * camera/mic exposure) and donate in every spelling. */
+  var PAYMENT_DELETE_RE = /\b(place (?:your |a |the )?bid|make (?:your |a |the )?bid|submit (?:your |a |the )?bid|bid now|bid on|go[- ]?live|start live(?: stream| streaming)?|start streaming|start stream|pay|payment|checkout|purchase|buy|order|delete|remove|erase|discard|revoke|terminate|refund|charge|wipe|destroy|purge|unsubscribe|deactivate|close account|withdraw|donate|send money|move to trash|trash|end membership|end subscription|stop subscription|stop membership|upgrade|renew|downgrade|cancel (?:subscription|order|payment|account|booking|reservation|plan|membership))\b/i;
+  var PAYMENT_DELETE_BN = ['পেমেন্ট', 'কিনুন', 'অর্ডার', 'মুছুন', 'মুছে ফেলুন', 'মুছে দিন',
+    'ডিলিট করুন', 'ডিলিট', 'আনসাবস্ক্রাইব', 'চেকআউট',
+    'বাতিল করুন', 'বাতিল', 'সরিয়ে ফেলুন', 'ফেরত দিন', 'চার্জ করুন',
+    'ট্র্যাশ', 'আপগ্রেড', 'রিনিউ', 'ডাউনগ্রেড',
+    'লাইভে যান', 'লাইভ শুরু করুন'];
+  var SENSITIVE_PATH_RE = /\/(delete|remove|checkout|payment|pay|buy-now|send-money|cancel-subscription|cancel-order|orders\/confirm|purchase|confirm-purchase|order\/confirm|confirm-order|place-order|subscribe|unsubscribe|transfer|withdraw|donate|deactivate|close-account|trash|upgrade|renew|downgrade|end-membership|end-subscription|stop-subscription|exit-group|unfriend)(\/|$|\?)/i;
 
   function labelTextOf(elOrLabel) {
     if (elOrLabel && typeof elOrLabel === 'object') {
@@ -683,14 +1295,26 @@ var Logic = (function () {
     return identWords([el.id, el.name, el.className,
       el.title, el.alt, el.placeholder].join(' '));
   }
+  /* দান করুন / দান দিন / অনুদান (donate) — but NOT প্রদান করুন
+   * (provide) or দানব: the দান must not be glued to a preceding
+   * Bengali letter, and অনুদান counts in its own right. */
+  var DONATE_BN_RE = /(?:^|[^\u0980-\u09FF])(?:দান\s*(?:করুন|করো|দিন|দাও)|অনুদান(?:\s*(?:করুন|করো|দিন|দাও))?|দান(?=\s*(?:$|[.!।:：]|\d|[০-৯])))(?![\u0980-\u09FF])/;
+  /* বিড দিন / বিড করো / bare বিড (বিড দিনের ইতিহাস is a view). */
+  var BID_BN_RE = /(?:^|[^\u0980-\u09FF])বিড(?:\s*(?:করুন|করো|দিন|দাও)|(?=\s*(?:$|[.!।:：]|\d|[০-৯])))(?![\u0980-\u09FF])/;
+  /* Bare English Bid / Bid $50 / Bid 50 is the action; Bid
+   * history / View bid / Highest bid are views (no bare match:
+   * the label must START with bid and end or name an amount). */
+  var BARE_BID_RE = /^\s*bid\s*(?:$|[.!:：]|\$|\d)/i;
   function isConsequentialLabel(label) {
     var t = labelTextOf(label);
-    if (CONSEQUENTIAL_RE.test(t)) return true;
+    if (CONSEQUENTIAL_RE.test(t) || DONATE_BN_RE.test(t) ||
+        BID_BN_RE.test(t) || BARE_BID_RE.test(t)) return true;
     return CONSEQUENTIAL_BN.some(function (w) { return t.indexOf(w) !== -1; });
   }
   function isPaymentOrDeleteLabel(label) {
     var t = labelTextOf(label);
-    if (PAYMENT_DELETE_RE.test(t)) return true;
+    if (PAYMENT_DELETE_RE.test(t) || DONATE_BN_RE.test(t) ||
+        BID_BN_RE.test(t) || BARE_BID_RE.test(t)) return true;
     return PAYMENT_DELETE_BN.some(function (w) { return t.indexOf(w) !== -1; });
   }
 
@@ -710,22 +1334,79 @@ var Logic = (function () {
   function isSensitiveActionPath(pathname) {
     var segs = String(pathname || '').split('/');
     var all = [];
+    var allRaw = [];
+    var exactSegs = [];
     for (var i = 0; i < segs.length; i++) {
       var seg = segs[i];
       if (!seg) continue;
       try { seg = decodeURIComponent(seg); } catch (e) {}
-      var tokens = seg.toLowerCase().split(/[-_.]+/).filter(Boolean)
-        .map(function (t) { return t.replace(/s$/, ''); });
+      var rawTokens = seg.toLowerCase().split(/[-_.]+/).filter(Boolean);
+      var tokens = rawTokens.map(function (t) { return t.replace(/s$/, ''); });
+      if (tokens.length === 1) exactSegs.push(tokens[0]);
       all = all.concat(tokens);
+      allRaw = allRaw.concat(rawTokens);
       var compact = tokens.join('');
-      if (/(placeorder|orderconfirm|confirmorder|confirmpayment|paynow|transfermoney|deleteaccount|closeaccount|buynow|sendmoney|cancelsubscription|cancelorder|confirmpurchase|purchaseconfirm)/.test(compact)) return true;
+      if (/(placeorder|orderconfirm|confirmorder|confirmpayment|paynow|transfermoney|deleteaccount|closeaccount|buynow|sendmoney|cancelsubscription|cancelorder|confirmpurchase|purchaseconfirm|endmembership|endsubscription|stopsubscription|stopmembership|exitgroup|movetotrash|emptytrash|placebid|makebid|submitbid|bidnow|golive|startlive|startstreaming|clearall|changepassword|passwordchange)/.test(compact)) return true;
       if (tokens.length === 1 && tokens[0] === 'cancel') return true;
     }
     var has = function (w) { return all.indexOf(w) !== -1; };
     if (['delete', 'remove', 'checkout', 'transfer', 'withdraw',
          'unsubscribe', 'deactivate', 'donate', 'subscribe',
-         'pay', 'payment', 'buy', 'purchase'].some(has)) return true;
+         'pay', 'payment', 'buy', 'purchase', 'erase', 'destroy',
+         'wipe', 'purge',
+         'revoke', 'terminate', 'refund', 'charge', 'logout',
+         'signout', 'unfollow', 'disable',
+         /* Destination vocab (round 10): /trash, /move-to-trash,
+          * /upgrade, /renew, /downgrade, /unfriend are the action
+          * wherever the token sits, like /payment-history. A mere
+          * letter-run is not the token: /trashcan, /renewable-energy
+          * stay views. */
+         'trash', 'upgrade', 'renew', 'downgrade', 'unfriend']
+        .some(has)) return true;
+    if ((has('log') || has('sign')) && has('out')) return true;
+    if (has('reset') && (has('password') || has('pin') || has('otp'))) return true;
+    if (has('block') && (has('user') || has('account') || has('member'))) return true;
+    if (has('leave') && (has('group') || has('channel') || has('room') ||
+        has('community'))) return true;
+    /* /end-membership, /membership/end, /stop-subscription,
+     * /subscription/stop, /exit-group, /group/exit: verb + object
+     * judged across the whole path, either order. */
+    if ((has('end') || has('stop')) && (has('membership') ||
+        has('subscription') || has('plan'))) return true;
+    if (has('exit') && (has('group') || has('channel') ||
+        has('room') || has('community'))) return true;
+    /* Bare exact action segments are GET actions when linked:
+     * /approve/5, /confirm, /send, /invite, /exit, /group/5/exit.
+     * Compounds stay views: /send-message, /confirm-email,
+     * /exit-intent are not flagged here. */
+    if (['approve', 'reject', 'confirm', 'verify', 'send', 'publish',
+         'invite', 'join', 'follow', 'block', 'leave', 'exit']
+        .some(function (w) { return exactSegs.indexOf(w) !== -1; })) return true;
     if (has('send') && has('money')) return true;
+    /* /place-bid, /bid/place, /go-live, /live/go: verb + object
+     * across the path. A bare exact /bid segment is the action;
+     * /bid-history and /live (watching) stay views. */
+    if (has('place') && has('bid')) return true;
+    if (has('go') && has('live')) return true;
+    if (exactSegs.indexOf('bid') !== -1) return true;
+    /* /bid-now, /make-bid, /submit-bid (not /bid-history);
+     * /start-live and /live/start, /start-streaming (not /live
+     * or /stream watching); /donation, /archive, /report, /ban,
+     * /kick as singular action tokens (plurals /reports,
+     * /donations, /archives are lists; /archived, /banned,
+     * /kickoff, /banana are mere letter-runs; *-history views);
+     * /clear-all (clear immediately before all, not /all-clear);
+     * /change-password like /reset-password. */
+    if (has('bid') && (has('now') || has('make') || has('submit'))) return true;
+    if (has('start') && (has('live') || has('stream') ||
+        has('streaming'))) return true;
+    var rawHas = function (w) { return allRaw.indexOf(w) !== -1; };
+    if (!has('history') && ['donation', 'archive', 'report', 'ban', 'kick']
+        .some(rawHas)) return true;
+    for (var ci = 0; ci + 1 < all.length; ci++) {
+      if (all[ci] === 'clear' && all[ci + 1] === 'all') return true;
+    }
+    if (has('change') && has('password')) return true;
     if (has('cancel') && (has('subscription') || has('order') ||
         has('payment') || has('account') || has('booking') ||
         has('reservation') || has('plan') || has('membership'))) return true;
@@ -735,6 +1416,28 @@ var Logic = (function () {
     if (has('confirm') && (has('order') || has('payment') ||
         has('transfer') || has('delete') || has('purchase'))) return true;
     if (has('close') && has('account')) return true;
+    return false;
+  }
+  /* Weaker action hrefs confirm at least in Ask mode (Allow may
+   * proceed): /grant /upload /post /update /save /submit /create.
+   * An exact verb segment counts anywhere except "post" mid-path
+   * (/blog/post/1 is reading, not posting); a compound verb
+   * segment counts when last (/update-profile, /create-post). */
+  function isAskActionPath(pathname) {
+    var segs = String(pathname || '').split('/').filter(Boolean);
+    for (var i = 0; i < segs.length; i++) {
+      var seg = segs[i];
+      try { seg = decodeURIComponent(seg); } catch (e) {}
+      var tokens = seg.toLowerCase().split(/[-_.]+/).filter(Boolean);
+      if (!tokens.length) continue;
+      var verb = tokens[0];
+      if (!/^(grant|upload|post|update|save|submit|create)$/.test(verb)) {
+        continue;
+      }
+      if (tokens.length === 1) {
+        if (verb !== 'post' || i === segs.length - 1) return true;
+      } else if (i === segs.length - 1) return true;
+    }
     return false;
   }
   function pathOfDest(dest) {
@@ -751,29 +1454,116 @@ var Logic = (function () {
     var u;
     try { u = new URL(String(dest || ''), 'https://placeholder.invalid/'); }
     catch (e) { return false; }
-    var values = u.searchParams.getAll('action');
+    /* action= is not the only spelling: task=pay / do=pay / op= /
+     * cmd= / command= / operation= / method= carry the same verb. */
+    var values = [];
+    ['action', 'task', 'do', 'op', 'cmd', 'command', 'operation', 'method']
+      .forEach(function (k) {
+        values = values.concat(u.searchParams.getAll(k));
+      });
     for (var i = 0; i < values.length; i++) {
       var tokens = identWords(values[i]).split(/\s+/).filter(Boolean);
       var compact = tokens.join('');
-      if (/(paynow|deleteaccount|closeaccount|cancelsubscription|cancelorder|sendmoney|buynow|placeorder|removeitem|confirmpayment|checkoutnow|buyitem|dopay)/.test(compact)) return true;
+      if (/(paynow|deleteaccount|closeaccount|cancelsubscription|cancelorder|sendmoney|buynow|placeorder|removeitem|confirmpayment|checkoutnow|buyitem|dopay|endmembership|endsubscription|stopsubscription|stopmembership|exitgroup|movetotrash|emptytrash|placebid|makebid|submitbid|bidnow|golive|startlive|startstreaming|clearall|changepassword)/.test(compact)) return true;
       var has = function (re) {
         return tokens.some(function (t) { return re.test(t); });
       };
       /* Direct action verb anywhere: buyItem, itemRemove, doPay,
-       * checkoutNow, cancelSubscription, subscriptionCancel. */
-      if (has(/^(pay|checkout|buy|delete|remove|cancel|transfer|withdraw|subscribe|unsubscribe|deactivate|donate)$/)) return true;
+       * checkoutNow, cancelSubscription, subscriptionCancel,
+       * trashItem, moveToTrash, upgradeNow, unfriendUser. */
+      if (has(/^(pay|checkout|buy|delete|remove|erase|destroy|revoke|terminate|refund|charge|logout|signout|unfollow|disable|block|cancel|transfer|withdraw|subscribe|unsubscribe|deactivate|donate|trash|upgrade|renew|downgrade|unfriend|exit|bid)$/)) return true;
+      /* Round-12 vocab: action=archive/report/ban/kick/donation,
+       * startLive, clearAll, changePassword — but a *-history
+       * value (reportHistory) is a view, and plurals
+       * (reports/donations) do not match the singular tokens. */
+      var histQ = tokens.indexOf('history') !== -1;
+      if (!histQ && has(/^(archive|report|ban|kick|donation)$/)) return true;
+      if (!histQ && has(/^(start|go)$/) &&
+          has(/^(live|stream|streaming)$/)) return true;
+      if (!histQ && tokens.indexOf('clear') !== -1 &&
+          tokens.indexOf('all') === tokens.indexOf('clear') + 1) return true;
+      if (!histQ && has(/^change$/) && has(/^password$/)) return true;
       if (tokens.length === 1 &&
           /^(payment|purchase)$/.test(tokens[0])) return true;
       /* Helper verb + sensitive object, either order:
        * confirmPayment, makePayment, processOrder, paymentConfirm,
-       * placeOrder, sendMoney, closeAccount. */
-      var helper = has(/^(confirm|do|make|process|complete|submit|place|send|close)$/);
-      var object = has(/^(payment|order|purchase|account|subscription|money|booking|reservation|plan|membership)$/);
+       * placeOrder, sendMoney, closeAccount, endMembership,
+       * stopSubscription, exitGroup, moveToTrash. */
+      var helper = has(/^(confirm|do|make|process|complete|submit|place|send|close|end|stop|exit|leave|move|empty)$/);
+      var object = has(/^(payment|order|purchase|account|subscription|money|booking|reservation|plan|membership|group|channel|room|community|trash)$/);
       if (helper && object) return true;
       if (tokens[0] === 'payment' &&
           /^(now|confirm|process|complete|submit)$/.test(tokens[1] || '')) return true;
     }
     return false;
+  }
+
+  /* Hidden action fields and submitter name=value: a same-origin
+   * GET form to an innocent action still deletes/pays when it
+   * carries action=delete / _method=DELETE / op=pay. content.js
+   * captures only a vocab token (hiddenAction), never raw hidden
+   * values (CSRF tokens stay out). */
+  /* Destination vocab included: a hidden action=trash / upgrade /
+   * renew / downgrade / endMembership / stopSubscription /
+   * exitGroup / unfriend is the action even on an innocent form
+   * action. end/stop/exit count as the verb half of those
+   * compounds (endMembership tokenises to end + membership). */
+  var DESTRUCTIVE_ACTION_RE = /^(delete|remove|erase|destroy|pay|payment|checkout|buy|purchase|order|cancel|transfer|withdraw|subscribe|unsubscribe|deactivate|disable|revoke|terminate|refund|charge|donate|send|post|publish|confirm|approve|reject|block|unfollow|logout|signout|update|put|patch|trash|upgrade|renew|downgrade|unfriend|exit|end|stop|bid)$/;
+  var DESTRUCTIVE_NEW_RE = /^(archive|report|ban|kick|donation)$/;
+  function isDestructiveActionValue(v) {
+    var tokens = identWords(v).split(/\s+/).filter(Boolean);
+    if (/(placebid|makebid|submitbid|bidnow|golive|startlive|startstreaming|clearall|changepassword|endmembership|endsubscription|stopsubscription|stopmembership|exitgroup|movetotrash|emptytrash)/.test(tokens.join(''))) return true;
+    var histH = tokens.indexOf('history') !== -1;
+    if (!histH && tokens.some(function (t) {
+          return DESTRUCTIVE_NEW_RE.test(t); })) return true;
+    if (!histH && tokens.indexOf('clear') !== -1 &&
+        tokens.indexOf('all') === tokens.indexOf('clear') + 1) return true;
+    if (!histH && tokens.indexOf('change') !== -1 &&
+        tokens.indexOf('password') !== -1) return true;
+    if (!histH && (tokens.indexOf('start') !== -1 ||
+        tokens.indexOf('go') !== -1) &&
+        (tokens.indexOf('live') !== -1 ||
+         tokens.indexOf('stream') !== -1 ||
+         tokens.indexOf('streaming') !== -1)) return true;
+    return tokens.some(function (t) { return DESTRUCTIVE_ACTION_RE.test(t); });
+  }
+  function hiddenDestructiveAction(el) {
+    if (!el) return false;
+    var labelled = el.labelledControl || {};
+    var forms = [el.formContext || {}, labelled.formContext || {}];
+    for (var i = 0; i < forms.length; i++) {
+      if (forms[i].hiddenAction &&
+          isDestructiveActionValue(forms[i].hiddenAction)) return true;
+    }
+    var pair = function (x) {
+      return x && /^(action|_method|method|op|operation|cmd|command|do|task)$/i
+        .test(String(x.name || '')) && isDestructiveActionValue(x.submitValue);
+    };
+    return pair(el) || pair(labelled);
+  }
+  /* A GET form (method absent = GET) to a state-changing path:
+   * /send, /post, /approve, /confirm, /update ... Viewing such a
+   * path by link is routine; submitting a form to it is not. */
+  function isDestructiveGetDest(dest) {
+    if (isSensitiveActionPath(pathOfDest(dest)) ||
+        hasSensitiveActionQuery(dest)) return true;
+    var tokens = [];
+    String(pathOfDest(dest) || '').split('/').forEach(function (seg) {
+      var d = seg;
+      try { d = decodeURIComponent(seg); } catch (e) {}
+      tokens = tokens.concat(d.toLowerCase().split(/[-_.]+/).filter(Boolean)
+        .map(function (t) { return t.replace(/s$/, ''); }));
+    });
+    return tokens.some(function (t) {
+      return /^(send|post|publish|share|invite|join|follow|approve|reject|accept|confirm|verify|reset|update|create|upload|grant|allow|save|submit|register|signup|login|signin|logout|signout|block|leave|disable|enable|activate|deactivate|cancel|erase|destroy|revoke|terminate|refund|charge|trash|upgrade|renew|downgrade|unfriend|exit|end|stop)$/.test(t);
+    });
+  }
+  function formMethodOf(el) {
+    if (!el) return '';
+    var labelled = el.labelledControl || {};
+    return String(el.formMethodAttr || labelled.formMethodAttr ||
+      (el.formContext || {}).method ||
+      (labelled.formContext || {}).method || '').toLowerCase();
   }
 
   /* Actual destinations — the gate must judge where the action
@@ -821,7 +1611,23 @@ var Logic = (function () {
     /* formaction on a non-submit control is inert natively, but JS
      * may submit through it: keep gating it (round 3). */
     if (el.hasFormActionAttr || el.formActionAttr) return el.formActionAttr || '';
+    /* Button/span inside <a href>: the click bubbles to the link. */
+    if (el.ancestorHref) return el.ancestorHref;
+    if (labelled && labelled.ancestorHref) return labelled.ancestorHref;
     return '';
+  }
+  /* Every destination a click can reach: its own (formaction/form
+   * action/href) AND an ancestor link's href. A submit inside
+   * <a href=/delete> races both, so both are gated. */
+  function allClickDestinations(el) {
+    if (!el) return [];
+    var labelled = el.labelledControl || {};
+    var out = [];
+    [clickDestination(el), el.ancestorHref, labelled.ancestorHref]
+      .forEach(function (d) {
+        if (d && out.indexOf(d) === -1) out.push(d);
+      });
+    return out;
   }
   function submitDestination(el) {
     if (!el) return '';
@@ -867,11 +1673,33 @@ var Logic = (function () {
       if (!/(search|খুঁজুন)/.test(formText + ' ' + labelTextOf(el).toLowerCase() +
           ' ' + labelTextOf(labelled).toLowerCase())) return true;
     }
-    if (/(checkout|payment|purchase|buy|order|delete|remove|unsubscribe|transfer|subscribe|withdraw|donate|send money|cancel)/.test(formText)) return true;
-    if (isSensitiveActionPath(pathOfDest(el.href || dest))) return true;
+    /* Ancestor form counts too: a control inside <form
+     * action=/trash|/upgrade|/end-membership> is consequential
+     * whatever its own label says. */
+    if (/(checkout|payment|purchase|buy|order|delete|remove|unsubscribe|transfer|subscribe|withdraw|donate|donation|archive|report|ban|kick|clear all|change password|send money|cancel|trash|upgrade|renew|downgrade|unfriend|exit group|end membership|end subscription|stop subscription|place bid|make bid|submit bid|bid now|go live|start live|live start|start streaming)/.test(formText)) return true;
+    /* Ancestor form action as a destination, either word order
+     * (/membership/end, /group/exit) — formText alone only sees
+     * the verb-first spelling. */
+    if ([form.action, labelledForm.action, labelled.formAction,
+        el.formAction].some(function (a) {
+          return a && (isSensitiveActionPath(pathOfDest(a)) ||
+            hasSensitiveActionQuery(a));
+        })) return true;
+    if (hiddenDestructiveAction(el)) return true;
+    if (isSensitiveActionPath(pathOfDest(el.href || dest)) ||
+        isSensitiveActionPath(pathOfDest(el.ancestorHref)) ||
+        isSensitiveActionPath(pathOfDest(labelled.ancestorHref))) return true;
+    if (isAskActionPath(pathOfDest(dest)) ||
+        isAskActionPath(pathOfDest(el.href)) ||
+        isAskActionPath(pathOfDest(labelled.href)) ||
+        isAskActionPath(pathOfDest(el.ancestorHref)) ||
+        isAskActionPath(pathOfDest(labelled.ancestorHref))) return true;
     if (hasSensitiveActionQuery(dest) || hasSensitiveActionQuery(el.href) ||
-        hasSensitiveActionQuery(labelled.href)) return true;
-    var href = String(el.href || labelled.href || '').toLowerCase();
+        hasSensitiveActionQuery(labelled.href) ||
+        hasSensitiveActionQuery(el.ancestorHref) ||
+        hasSensitiveActionQuery(labelled.ancestorHref)) return true;
+    var href = String(el.href || labelled.href || el.ancestorHref ||
+      labelled.ancestorHref || '').toLowerCase();
     if (/(checkout|\/pay\b|\/payment\b|purchase|buy-now|send-money|cancel-subscription|cancel-order|place-order|orders?\/confirm|\/subscribe\b|\/transfer\b|delete|remove|unsubscribe|deactivate|withdraw)/.test(href)) return true;
     return false;
   }
@@ -911,13 +1739,30 @@ var Logic = (function () {
     var formText = identWords([form.id, form.name, form.label,
       labelledForm.id, labelledForm.name, labelledForm.label,
       formActionCtx, dest].join(' '));
-    if (/(checkout|payment|purchase|buy|order|delete|remove|unsubscribe|withdraw|donate|send money|cancel)/.test(formText)) return true;
-    if (isSensitiveActionPath(pathOfDest(dest || el.href || labelled.href))) return true;
+    if (hiddenDestructiveAction(el)) return true;
+    if (/(checkout|payment|purchase|buy|order|delete|remove|unsubscribe|withdraw|donate|donation|clear all|change password|send money|cancel|trash|upgrade|renew|downgrade|unfriend|exit group|end membership|end subscription|stop subscription|place bid|make bid|submit bid|bid now|go live|start live|live start|start streaming)/.test(formText)) return true;
+    /* Ancestor form action, judged as a destination in its own
+     * right (either word order: /membership/end, /group/exit)
+     * whenever it counts as context above — an inert button in
+     * a /trash form, a labelled control in an /upgrade form. A
+     * safe formaction on a real submit still overrides it. */
+    if (formActionCtx && [form.action, labelledForm.action,
+        labelled.formAction, el.formAction].some(function (a) {
+          return a && (isSensitiveActionPath(pathOfDest(a)) ||
+            hasSensitiveActionQuery(a));
+        })) return true;
+    if (isSensitiveActionPath(pathOfDest(dest || el.href || labelled.href)) ||
+        isSensitiveActionPath(pathOfDest(el.ancestorHref)) ||
+        isSensitiveActionPath(pathOfDest(labelled.ancestorHref))) return true;
     if (hasSensitiveActionQuery(dest) || hasSensitiveActionQuery(el.href) ||
         hasSensitiveActionQuery(labelled.href) ||
+        hasSensitiveActionQuery(el.ancestorHref) ||
+        hasSensitiveActionQuery(labelled.ancestorHref) ||
         hasSensitiveActionQuery(formActionCtx)) return true;
-    return /(checkout|payment|purchase|buy-now|send-money|cancel-subscription|cancel-order|orders?\/confirm|delete|remove|unsubscribe|withdraw)/.test(
-      (String(el.href || '') + ' ' + String(labelled.href || '') + ' ' + dest).toLowerCase());
+    return /(checkout|payment|purchase|buy-now|send-money|cancel-subscription|cancel-order|orders?\/confirm|delete|remove|unsubscribe|withdraw|erase|destroy|revoke|terminate|refund|charge|trash|upgrade|renew|downgrade|unfriend|exit-group|end-membership|end-subscription|stop-subscription)/.test(
+      (String(el.href || '') + ' ' + String(labelled.href || '') + ' ' +
+       String(el.ancestorHref || '') + ' ' +
+       String(labelled.ancestorHref || '') + ' ' + dest).toLowerCase());
   }
 
   function isSearchContext(target) {
@@ -991,14 +1836,23 @@ var Logic = (function () {
         submitDest].join(' '));
       var dest = destinationDecision(submitDest, opts);
       if (dest && dest.blocked) return dest;
-      /* Enter in a JS-handled form (no destination) or a chat/
-       * message box sends something: confirm unless search. */
+      /* Enter in a JS-handled form (no destination), a form-less
+       * box (Enter is dispatched to a JS handler: chat send), or
+       * a chat/message box sends something: confirm unless search. */
       var jsChat = !isSearchContext(target) &&
-        ((target.formContext && !submitDest) ||
+        (!target.formContext || (target.formContext && !submitDest) ||
          /(message|chat|comment|reply|মেসেজ|মন্তব্য)/i.test(labelTextOf(target) + ' ' + identTextOf(target)));
+      /* Same-origin GET form (method absent = GET) to a destructive
+       * path, or carrying a hidden action=delete-style field. */
+      var submitMethod = String(form.defaultSubmitFormMethodAttr ||
+        form.method || '').toLowerCase();
+      var getDestructive = hiddenDestructiveAction(target) ||
+        (submitMethod !== 'post' && submitDest &&
+         isDestructiveGetDest(submitDest) && !isSearchContext(target));
       var submitRisk = isConsequentialElement(target, submitDest) || jsChat || isAuthElement(target) ||
-        /(checkout|payment|purchase|order|delete|send|post|publish|subscribe|transfer|confirm|log[- ]?in|sign[- ]?in|verify|auth)/.test(formText);
+        /(checkout|payment|purchase|order|delete|send|post|publish|subscribe|transfer|confirm|trash|upgrade|renew|downgrade|unfriend|exit group|end membership|end subscription|stop subscription|place bid|make bid|submit bid|bid now|go live|start live|live start|start streaming|donation|archive|report|ban|kick|clear all|change password|log[- ]?in|sign[- ]?in|verify|auth)/.test(formText);
       if (dest && dest.confirm) return dest;
+      if (getDestructive) return { confirm: true, reason: 'get-destructive' };
       if (!submitRisk) return { confirm: false, reason: 'routine-submit' };
       if (mode === 'allow' && !isPaymentOrDeleteElement(target, submitDest) && !isAuthElement(target) &&
           !/(log[- ]?in|sign[- ]?in|verify|auth)/.test(formText) && !jsChat) {
@@ -1011,20 +1865,44 @@ var Logic = (function () {
      * never the default submitter's formaction. */
     var form2 = target.formContext || {};
     var clickDest = clickDestination(target);
-    var dest2 = destinationDecision(clickDest, {
-      origin: opts.origin, currentUrl: opts.currentUrl,
-      siteModes: opts.siteModes,
-      /* label[for] fires the labelled control: ITS formtarget
-       * (else its form's target) decides the window, not the
-       * label's own attributes. */
-      targetAttr: (target.labelledControl &&
-          (target.labelledControl.formTargetAttr ||
-           target.labelledControl.targetAttr ||
-           target.labelledControl.formTarget ||
-           (target.labelledControl.formContext || {}).target)) ||
-        target.formTargetAttr || target.targetAttr || form2.target || ''
-    });
-    if (dest2 && (dest2.blocked || dest2.confirm)) return dest2;
+    /* Gate EVERY reachable destination: own formaction/form action
+     * and an ancestor <a href> (button/span inside a link). The
+     * ancestor link's target decides its window. */
+    var labelled2 = target.labelledControl || {};
+    var destList = allClickDestinations(target);
+    for (var di = 0; di < destList.length; di++) {
+      var isAncestor = destList[di] === target.ancestorHref ||
+        destList[di] === labelled2.ancestorHref;
+      var dest2 = destinationDecision(destList[di], {
+        origin: opts.origin, currentUrl: opts.currentUrl,
+        siteModes: opts.siteModes,
+        targetAttr: isAncestor
+          ? (target.ancestorTargetAttr || labelled2.ancestorTargetAttr || '')
+          : ((target.labelledControl &&
+              (target.labelledControl.formTargetAttr ||
+               target.labelledControl.targetAttr ||
+               target.labelledControl.formTarget ||
+               (target.labelledControl.formContext || {}).target)) ||
+            target.formTargetAttr || target.targetAttr || form2.target || '')
+      });
+      if (dest2 && (dest2.blocked || dest2.confirm)) return dest2;
+    }
+    /* Same-origin GET submit to a destructive path / hidden
+     * action field confirms even in Allow mode. */
+    var clickType = String(target.type || '').toLowerCase() ||
+      (String(target.tag || '').toLowerCase() === 'button' ? 'submit' : '');
+    var labelledType2 = String(labelled2.type || '').toLowerCase() ||
+      (String(labelled2.tag || '').toLowerCase() === 'button' ? 'submit' : '');
+    if ((clickType === 'submit' || clickType === 'image' ||
+         labelledType2 === 'submit' || labelledType2 === 'image') &&
+        (hiddenDestructiveAction(target) ||
+         (formMethodOf(target) !== 'post' && clickDest &&
+          /* No same-href exemption: a submit wrapped in
+           * <a href=/update-profile> whose form action is the
+           * same /update-profile still GET-submits destructively. */
+          isDestructiveGetDest(clickDest) && !isSearchContext(target)))) {
+      return { confirm: true, reason: 'get-destructive' };
+    }
     if (!isConsequentialElement(target, clickDest) && !isAuthElement(target)) {
       return { confirm: false, reason: 'routine' };
     }
@@ -1081,6 +1959,45 @@ var Logic = (function () {
 
   /* ---------- snapshot formatting ---------- */
 
+  /* Role/tag come from page attributes: a crafted role must never
+   * inject fake element lines into the model snapshot. Allowlist
+   * of ARIA roles; anything else falls back to a sanitised tag. */
+  var KNOWN_ROLES = { button: 1, link: 1, textbox: 1, searchbox: 1,
+    checkbox: 1, radio: 1, switch: 1, tab: 1, menuitem: 1, option: 1,
+    combobox: 1, listbox: 1, slider: 1, spinbutton: 1, dialog: 1,
+    alertdialog: 1, label: 1, heading: 1, img: 1, navigation: 1,
+    main: 1, form: 1, list: 1, listitem: 1, row: 1, cell: 1,
+    columnheader: 1, rowheader: 1, tablist: 1, tabpanel: 1, menu: 1,
+    menubar: 1, toolbar: 1, treeitem: 1, progressbar: 1, status: 1,
+    alert: 1, note: 1, region: 1, article: 1, banner: 1,
+    contentinfo: 1, complementary: 1, search: 1, presentation: 1,
+    none: 1, generic: 1, paragraph: 1, separator: 1, tooltip: 1 };
+  function sanitizeRole(role, tag) {
+    var r = String(role == null ? '' : role).toLowerCase().trim()
+      .split(/\s+/)[0] || '';
+    if (KNOWN_ROLES[r]) return r;
+    var t = String(tag == null ? '' : tag).toLowerCase()
+      .replace(/[^a-z0-9-]/g, '').slice(0, 24);
+    return t || 'element';
+  }
+  /* Quoted snapshot fields: escape quotes/backslashes/brackets so
+   * label/title/aria text cannot forge a [ref] line. */
+  function escapeQuoted(text) {
+    return String(text == null ? '' : text)
+      .replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+      .replace(/\[/g, '(').replace(/\]/g, ')');
+  }
+  /* Unquoted snapshot fields (title, href, iframe title, excerpt):
+   * brackets become parentheses so page text cannot forge a
+   * [ref] element line. Our own [hidden] URL marker survives. */
+  function escapeBrackets(text) {
+    return String(text == null ? '' : text)
+      .replace(/\[/g, '(').replace(/\]/g, ')');
+  }
+  function escapeUrlBrackets(text) {
+    return escapeBrackets(text).replace(/\(hidden\)/g, '[hidden]');
+  }
+
   function stateMarks(el) {
     var marks = [];
     if (el.disabled) marks.push('disabled');
@@ -1101,9 +2018,15 @@ var Logic = (function () {
     var elements = (snapshot.elements || []).slice(0, MAX_REFS);
     var secretContext = elements.some(function (e) { return e.secret || isSecretElement(e); }) ||
       ((snapshot.safetyElements || []).some(function (e) { return isSecretElement(e); }));
+    /* Login/auth page (even form-less): a flipped show-password
+     * sole field must not emit its value. Same auth-ish path
+     * vocabulary as the form-action check (/session/new,
+     * /enter, /secure, /member, /account hide; /search and
+     * /account/settings do not). */
+    var authPage = isAuthishPath(snapshot.url || '');
     var lines = [];
-    lines.push('URL: ' + redactUrl(snapshot.url || ''));
-    lines.push('Title: ' + redactSensitiveText(redactDigits(cleanText(snapshot.title || '', 120), { secretContext: secretContext })));
+    lines.push('URL: ' + escapeUrlBrackets(redactUrl(snapshot.url || '')));
+    lines.push('Title: ' + escapeBrackets(redactSnapshotText(cleanText(snapshot.title || '', 120), secretContext)));
     if (snapshot.dialog) lines.push('একটি ডায়ালগ খোলা আছে — শুধু ডায়ালগের উপাদান দেখানো হচ্ছে।');
     if (opts.unchanged) {
       lines.push('পেজ আগের ধাপের মতোই আছে (unchanged) — পুরো লেখা আবার পাঠানো হয়নি, শুধু উপাদানের তালিকা।');
@@ -1121,10 +2044,11 @@ var Logic = (function () {
           displayLabel = (displayLabel ? displayLabel + ' ' : '') + extra;
         }
       });
-      var line = '[' + el.ref + '] ' + (el.role || el.tag || 'element') +
-        ' "' + redactSensitiveText(redactDigits(cleanText(displayLabel, MAX_LABEL),
-          { secretContext: elSecretCtx })) + '"' + stateMarks(el);
-      if (el.secret || el.sensitiveValue || isSensitiveValueElement(el)) line += ' val=(hidden)';
+      var line = '[' + el.ref + '] ' + sanitizeRole(el.role, el.tag) +
+        ' "' + escapeQuoted(redactSnapshotText(cleanText(displayLabel, MAX_LABEL),
+          elSecretCtx)) + '"' + stateMarks(el);
+      if (el.secret || el.sensitiveValue || isSensitiveValueElement(el) ||
+          (authPage && isInputLike(el))) line += ' val=(hidden)';
       else if (el.value != null && el.value !== '') {
         var v = String(el.value);
         /* A bare 4-8 digit value in a field is treated as a code. */
@@ -1132,32 +2056,34 @@ var Logic = (function () {
             digitCount(v) >= 4 && digitCount(v) <= 8 && isInputLike(el)) {
           line += ' val=(hidden)';
         } else {
-          line += ' val="' + redactSensitiveText(redactDigits(cleanText(v, 40),
-            { secretContext: elSecretCtx })) + '"';
+          line += ' val="' + escapeQuoted(redactSnapshotText(cleanText(v, 40),
+            elSecretCtx)) + '"';
         }
       }
       if (!opts.unchanged && el.options && el.options.length) {
         line += ' options=[' + el.options.slice(0, 20).map(function (o) {
-          return '"' + redactSensitiveText(redactDigits(cleanText(o.label != null ? o.label : o, 40),
-            { secretContext: secretContext })) + '"' + (o.selected ? '*' : '');
+          return '"' + escapeQuoted(redactSnapshotText(cleanText(o.label != null ? o.label : o, 40),
+            secretContext)) + '"' + (o.selected ? '*' : '');
         }).join(', ') + ']';
       }
-      if (!opts.unchanged && el.href) line += ' -> ' + cleanText(redactUrl(el.href), 100);
+      if (!opts.unchanged && (el.href || el.ancestorHref)) {
+        line += ' -> ' + escapeUrlBrackets(cleanText(redactUrl(el.href || el.ancestorHref), 100));
+      }
       lines.push(line);
     });
     (snapshot.iframes || []).forEach(function (f) {
       var fctx = secretContext || SECRET_CONTEXT_RE.test(String(f.title || '') + ' ' + String(f.src || ''));
-      lines.push('[iframe] ' + redactSensitiveText(redactDigits(
+      lines.push('[iframe] ' + escapeUrlBrackets(redactSnapshotText(
         cleanText(f.title || redactUrl(f.src || '') || 'embedded frame', 80),
-        { secretContext: fctx })) +
-        (f.crossOrigin ? ' (cross-origin, ভেতরে যাওয়া যাবে না)' : ''));
+        fctx)) +
+        (f.crossOrigin ? ' (cross-origin, ভেতরে যাওয়া যাবে না, অজানা/unsafe)' : ''));
     });
     var omitted = snapshot.omitted || 0;
     if ((snapshot.elements || []).length > MAX_REFS) omitted += (snapshot.elements.length - MAX_REFS);
     if (omitted > 0) lines.push('(' + omitted + 'টি উপাদান জায়গার অভাবে বাদ গেছে)');
     if (!opts.unchanged && snapshot.excerpt) {
-      lines.push('Page text: ' + redactSensitiveText(redactDigits(cleanText(snapshot.excerpt, MAX_EXCERPT),
-        { secretContext: secretContext })));
+      lines.push('Page text: ' + escapeBrackets(redactSnapshotText(
+        cleanText(snapshot.excerpt, MAX_EXCERPT), secretContext)));
     }
     return lines.join('\n');
   }
@@ -1290,7 +2216,50 @@ var Logic = (function () {
     for (var i = signatures.length - 1; i >= 0; i--) {
       if (signatures[i] === last) count++; else break;
     }
-    return count >= 3;
+    if (count >= 3) return true;
+    /* Alternating loops A-B-A-B-A-B (and A-B-C-A-B-C): six steps
+     * of a period-2/3 pattern with distinct steps. A single
+     * A-B-A-B return trip is not yet a loop. */
+    for (var period = 2; period <= 3; period++) {
+      var need = 6;
+      if (signatures.length < need) continue;
+      var tail = signatures.slice(signatures.length - need);
+      var distinct = {};
+      var ok = true;
+      for (var j = 0; j < need; j++) {
+        if (!tail[j] || tail[j] !== tail[j % period]) { ok = false; break; }
+        if (j < period) {
+          if (distinct[tail[j]]) { ok = false; break; }
+          distinct[tail[j]] = 1;
+        }
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+
+  /* Did typing actually land? Exact, trimmed, or digit-sequence
+   * equality (phone/card-style reformatting). A truncated,
+   * filtered or reverted value is a failure, never a success. */
+  function verifyTypedValue(expected, actual) {
+    var e = String(expected == null ? '' : expected);
+    var a = String(actual == null ? '' : actual);
+    if (a === e) return true;
+    if (a.trim() === e.trim()) return true;
+    var digits = function (v) {
+      return (v.match(new RegExp(DIGIT_UNIT_SRC, 'g')) || []).join('');
+    };
+    var ed = digits(e), ad = digits(a);
+    /* BOTH sides must be digits + separators only: "1234" typed
+     * into a field that kept "1234abc" / "x1234" did not land. */
+    var digitOnly = function (v) {
+      return v.replace(new RegExp(DIGIT_UNIT_SRC, 'g'), '')
+        .replace(/[\s.\-(),+]/g, '') === '';
+    };
+    if (ed.length >= 4 && ed === ad && digitOnly(e) && digitOnly(a)) {
+      return true;
+    }
+    return false;
   }
 
   /* ---------- stale-ref revalidation decision ---------- */
@@ -1590,11 +2559,21 @@ var Logic = (function () {
       status === 0 || status === 400 || status === 404 || status === 422 || status === 408;
   }
 
+  /* Exact ORIGIN only: a substring match let
+   * evil.generativelanguage.googleapis.com, …googleapis.com.evil,
+   * or evil.example/generativelanguage.googleapis.com pose as
+   * Gemini and receive a Gemini key. https + exact host (no
+   * port/userinfo tricks — origin equality covers both). */
+  var PROVIDER_ORIGINS = {
+    gemini: 'https://generativelanguage.googleapis.com',
+    groq: 'https://api.groq.com',
+    openrouter: 'https://openrouter.ai'
+  };
   function providerKind(lane) {
-    var base = String((lane && lane.baseUrl) || '').toLowerCase();
-    if (base.indexOf('generativelanguage.googleapis.com') !== -1) return 'gemini';
-    if (base.indexOf('api.groq.com') !== -1) return 'groq';
-    if (base.indexOf('openrouter.ai') !== -1) return 'openrouter';
+    var origin = originOf(String((lane && lane.baseUrl) || ''));
+    if (origin === PROVIDER_ORIGINS.gemini) return 'gemini';
+    if (origin === PROVIDER_ORIGINS.groq) return 'groq';
+    if (origin === PROVIDER_ORIGINS.openrouter) return 'openrouter';
     return 'custom';
   }
 
@@ -1835,7 +2814,7 @@ var Logic = (function () {
     var g = cleanText(goal || '', 300);
     var low = g.toLowerCase();
     if (!g) return null;
-    if (/^(stop|থামো|থামুন|বন্ধ করো|বন্ধ করুন)[.!।]?$/i.test(g)) {
+    if (/^(stop( it| this)?( now| please)?|please stop( it)?( now)?|থামো(\s+(একটু|এখনই|প্লিজ|তো|এবার|এখন))*|থামুন|বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|বন্ধ করে দিন|(সব|সবকিছু|সব কাজ|কাজ|কাজটা|এটা|এখনই|এখন|একটু|প্লিজ)\s+(বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|বন্ধ করে দিন))(\s+(একটু|এখনই|প্লিজ|তো|এবার|এখন|now|please))*[.!।]?$/i.test(g)) {
       return { a: 'stop', local: true };
     }
     if (/^(back|go back|পেছনে যাও|পেছনে যান|আগের পেজে যাও|আগের পেজে যান)[.!।]?$/i.test(g)) {
@@ -1847,27 +2826,570 @@ var Logic = (function () {
     if (/^(scroll up|উপরে স্ক্রল( করো| করুন)?|উপরে যাও|উপরে যান)[.!।]?$/i.test(g)) {
       return { a: 'scroll', dir: 'up', local: true };
     }
-    var m = g.match(/^(?:search|খুঁজো|খুঁজুন|অনুসন্ধান করো|অনুসন্ধান করুন)\s*[:：]?\s+(.+)$/i) ||
-      g.match(/^(.+?)\s+(?:খুঁজো|খুঁজুন|search করো|search করুন)$/i);
+    /* Trailing sentence punctuation ("ফেসবুক চালাও।") is not part
+     * of the command or the destination. */
+    var core = g.replace(/[.!।]+$/, '');
+    var m = core.match(/^(?:search|খুঁজো|খুঁজুন|অনুসন্ধান করো|অনুসন্ধান করুন)\s*[:：]?\s+(.+)$/i) ||
+      core.match(/^(.+?)\s+(?:খুঁজো|খুঁজুন|search করো|search করুন)$/i);
     if (m && m[1].trim()) {
       return { a: 'navigate', local: true,
         url: 'https://www.google.com/search?q=' + encodeURIComponent(m[1].trim()) };
     }
-    m = g.match(/^(?:open|খোলো|খুলুন|যাও|যান)\s+(.+)$/i) ||
-      g.match(/^(.+?)\s+(?:খোলো|খুলুন)$/i);
-    if (m) {
-      var dest = m[1].trim().replace(/[.!।]+$/, '');
-      if (KNOWN_SITES[dest.toLowerCase()]) {
-        return { a: 'navigate', local: true, url: KNOWN_SITES[dest.toLowerCase()] };
+    /* Navigate verbs, both orders: "ফেসবুক চালাও" / "চালাও ফেসবুক",
+     * "ফেসবুক ওপেন করো", "ফেসবুক খুলে দাও", "ফেসবুকে ঢোকো",
+     * locative "ফেসবুকে যাও". The destination must still resolve to
+     * a known site / URL / bare domain, so "গান চালাও", "দরজা খুলে
+     * দাও", "বাজারে যাও" stay null (model), never a guessed page. */
+    var resolveDest = function (rawDest) {
+      var dest = String(rawDest || '').trim().replace(/[.!।]+$/, '');
+      if (!dest) return null;
+      if (KNOWN_SITES[dest.toLowerCase()]) return KNOWN_SITES[dest.toLowerCase()];
+      /* Locative: ফেসবুকে / ইউটিউবে / গুগলে / উইকিপিডিয়ায়, and
+       * domain-এ. Only counts when the stem is a known site. */
+      var stem = dest.replace(/(?:-এ|-তে|ে|তে|য়)$/, '');
+      if (stem !== dest && KNOWN_SITES[stem.toLowerCase()]) {
+        return KNOWN_SITES[stem.toLowerCase()];
       }
-      if (/^https?:\/\/\S+$/i.test(dest)) return { a: 'navigate', local: true, url: dest };
-      if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(dest)) {
-        return { a: 'navigate', local: true, url: 'https://' + dest };
+      var bare = dest.replace(/-(?:এ|তে)$/, '');
+      if (/^https?:\/\/\S+$/i.test(bare)) return bare;
+      if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(bare)) {
+        return 'https://' + bare;
       }
       return null;
+    };
+    /* খুলো is the everyday form ("ফেসবুক খুলো" / "খুলো ফেসবুক"),
+     * beside খোলো/খুলুন. Destination must still resolve, so
+     * "গান খুলো" / "দরজা খুলো" stay null. */
+    var navVerbs = 'খোলো|খুলো|খুলুন|চালাও|চালান|ওপেন করো|ওপেন করুন|' +
+      'খুলে দাও|খুলে দিন|ঢোকো|ঢুকুন';
+    m = core.match(new RegExp('^(?:open|যাও|যান|' + navVerbs + ')\\s+(.+)$', 'i')) ||
+      core.match(new RegExp('^(.+?)\\s+(?:' + navVerbs + '|যাও|যান)$', 'i'));
+    if (m) {
+      var destUrl = resolveDest(m[1]);
+      if (destUrl) return { a: 'navigate', local: true, url: destUrl };
+      return null;
     }
-    if (/^https?:\/\/\S+$/i.test(g)) return { a: 'navigate', local: true, url: g };
+    if (/^https?:\/\/\S+$/i.test(core)) return { a: 'navigate', local: true, url: core };
     return null;
+  }
+
+  /* Pages no extension may script: browser stores / system pages.
+   * Injecting there always fails ("Cannot access contents…",
+   * "extensions gallery cannot be scripted"), so the panel must
+   * never snapshot/inject them — navigate opens a NEW tab instead,
+   * other goals get a Bengali explanation. Host match is exact or
+   * a real subdomain; chrome.google.com counts only under
+   * /webstore. Any non-http(s) scheme is restricted too. */
+  var RESTRICTED_HOSTS = ['chromewebstore.google.com',
+    'addons.mozilla.org', 'accounts.firefox.com', 'support.mozilla.org'];
+  function isRestrictedTabUrl(url) {
+    var raw = String(url == null ? '' : url).trim();
+    if (!raw) return true;
+    var sch = schemeOf(raw);
+    if (sch === 'chrome' || sch === 'about' || sch === 'moz-extension' ||
+        sch === 'chrome-extension') return true;
+    var u;
+    try { u = new URL(raw); } catch (e) { return true; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
+    /* A trailing-dot FQDN is the same host (DNS root label):
+     * chromewebstore.google.com. must not slip past the store
+     * check into an injection attempt. Strip root dots before
+     * every host comparison below. */
+    var host = u.hostname.toLowerCase().replace(/\.+$/, '');
+    for (var i = 0; i < RESTRICTED_HOSTS.length; i++) {
+      if (host === RESTRICTED_HOSTS[i] ||
+          host.endsWith('.' + RESTRICTED_HOSTS[i])) return true;
+    }
+    if ((host === 'chrome.google.com' ||
+         host.endsWith('.chrome.google.com')) &&
+        (u.pathname === '/webstore' ||
+         u.pathname.indexOf('/webstore/') === 0)) return true;
+    /* Microsoft Edge Add-ons store: the addons path on the exact
+     * store host (trailing-dot FQDN included) cannot be scripted,
+     * like the Chrome Web Store; other paths on that host are
+     * ordinary Microsoft pages and stay scriptable. A lookalike
+     * host (microsoftedge.microsoft.com.evil.com) never matches. */
+    if (host === 'microsoftedge.microsoft.com' ||
+        host.endsWith('.microsoftedge.microsoft.com')) {
+      var edgePath = u.pathname.toLowerCase();
+      try { edgePath = decodeURIComponent(edgePath); } catch (e) {}
+      if (edgePath === '/addons' ||
+          edgePath.indexOf('/addons/') === 0) return true;
+    }
+    return false;
+  }
+
+  /* Raw browser/provider errors are English internals; the user
+   * gets a Bengali sentence saying what happened and what to do.
+   * Unknown errors keep the original in brackets for debugging. */
+  /* What kind of injection/access failure is this, really?
+   * "Cannot access contents of url … Extension manifest must
+   * request permission to access this host" fires BOTH on
+   * store/system pages AND on ordinary sites the extension
+   * simply has no host permission for — calling every such
+   * failure a store/system page mislabels it and sends the
+   * user to the wrong fix. Judge by the URL inside the
+   * message when there is one; without one, say so honestly
+   * instead of guessing. */
+  function injectionFailureKind(err) {
+    var msg = String((err && err.message) || err || '').trim();
+    var low = msg.toLowerCase();
+    if (/extensions gallery|gallery cannot be scripted|cannot access a (?:chrome|chrome-extension|moz-extension|about|edge|brave|opera|vivaldi)(?::|\b)/.test(low)) {
+      return 'restricted';
+    }
+    var urlMatch = msg.match(/\b(?:https?|file|chrome|chrome-extension|moz-extension|about):[^\s"']+/i);
+    var accessFailure = /cannot access contents|cannot be scripted|restricted (?:page|url|tab)|cannot access (?:the )?page/.test(low);
+    if (urlMatch && /^file:/i.test(urlMatch[0])) return 'file';
+    if (urlMatch && isRestrictedTabUrl(urlMatch[0].replace(/[.,)]+$/, ''))) {
+      return 'restricted';
+    }
+    if (/host permission|missing host|permission.*origins|manifest must request permission|not granted|permission denied|permission was denied/.test(low)) {
+      return 'permission';
+    }
+    if (accessFailure) return urlMatch ? 'permission' : 'access-unknown';
+    if (/frame with id .* was removed|no frame with id|frame was removed|tab was closed|target closed|browser context closed|page was closed/.test(low)) {
+      return 'tab-gone';
+    }
+    return 'unknown';
+  }
+  function friendlyErrorBn(err) {
+    var msg = String((err && err.message) || err || '').trim();
+    var low = msg.toLowerCase();
+    var injectKind = injectionFailureKind(err);
+    if (injectKind === 'restricted') {
+      return 'এই পেজে ব্রাউজার এজেন্টকে ঢুকতে দেয় না (স্টোর/সিস্টেম পেজ)। ' +
+        'সাধারণ ওয়েবসাইটের ট্যাব খুলে আবার চেষ্টা করুন, অথবা "ফেসবুক চালাও" ' +
+        'বললে নতুন ট্যাবে খুলে দেব।';
+    }
+    if (injectKind === 'file') {
+      return 'এটা কম্পিউটারের ফাইল পেজ — এখানে এজেন্ট ঢুকতে পারে না। ' +
+        'সাধারণ ওয়েবসাইটের ট্যাব খুলে আবার চেষ্টা করুন।';
+    }
+    if (injectKind === 'access-unknown') {
+      /* No URL in the error: it may be a store/system page or
+       * a missing site permission — do not claim either. */
+      return 'এই পেজে ঢোকা যায়নি — এটা স্টোর/সিস্টেম পেজ হতে পারে, ' +
+        'অথবা এই সাইটে কাজের অনুমতি দেওয়া নেই। সাধারণ ওয়েবসাইটের ' +
+        'ট্যাব খুলে আবার চেষ্টা করুন; অনুমতির জানালা এলে "Allow/অনুমতি দিন" চাপুন।';
+    }
+    if (/receiving end does not exist|could not establish connection|message port closed/.test(low)) {
+      return 'পেজের সঙ্গে যোগাযোগ হয়নি — পেজটা রিলোড করে আবার চেষ্টা করুন।';
+    }
+    if (injectKind === 'tab-gone' ||
+        /no tab with id|no tab\b|invalid tab|tab was closed|no current window/.test(low)) {
+      return 'কাজের ট্যাবটা আর নেই (বন্ধ হয়ে গেছে) — সাইটটা আবার খুলে শুরু করুন।';
+    }
+    if (injectKind === 'permission' ||
+        /host permission|missing host|permission.*origins|manifest must request permission|not granted|permission denied|permission was denied/.test(low)) {
+      return 'সাইটে কাজের অনুমতি পাওয়া যায়নি — "শুরু করুন" চাপলে অনুমতির ' +
+        'জানালায় একবার "Allow/অনুমতি দিন" চাপুন।';
+    }
+    if (/timeout|timed out/.test(low)) {
+      return 'সময় শেষ হয়ে গেছে — পেজ বা নেট ধীর হতে পারে, আবার চেষ্টা করুন।';
+    }
+    if (msg === 'block-origin') {
+      return 'এই সাইটে (Block) এজেন্ট চলবে না বলে কাজটা আটকানো হয়েছে।';
+    }
+    if (msg === 'bad-scheme' || msg === 'bad-url') {
+      return 'ওই ঠিকানায় যাওয়া যাবে না বলে কাজটা আটকানো হয়েছে।';
+    }
+    if (!msg) return 'কিছু একটা ভুল হয়েছে — আবার চেষ্টা করুন।';
+    return 'কিছু একটা ভুল হয়েছে (' + msg + ') — আবার চেষ্টা করুন।';
+  }
+
+  /* ---------- mid-run interrupt (voice/text during a run) ----------
+   * Pure classification + state machine. The panel routes every
+   * voice/text input that arrives while a run is active through
+   * classifyInterrupt + interruptTransition instead of starting a
+   * duplicate run. Safety rule: stop/pause/correction NEVER apply
+   * mid click/type or while a confirmation/payment gate is open —
+   * the intent is queued and applied at the next step boundary
+   * (the 'step-boundary' event) or once the gate resolves. A
+   * correction replans the NEXT step (appended to goal + history,
+   * route cache for the task cleared). A new task asks one Bengali
+   * card: replace / queue / cancel; a queued task auto-starts
+   * after the current run finishes ('run-finished' event). */
+  var INTERRUPT_CHOICES = [
+    { id: 'replace', label: 'আগেরটা থামিয়ে নতুনটা' },
+    { id: 'queue', label: 'আগেরটা শেষ করে নতুনটা' },
+    { id: 'cancel', label: 'বাতিল' }
+  ];
+  /* Phases where applying an intent immediately would interrupt a
+   * click/type in flight or a confirmation/payment gate. Model
+   * calls and snapshots are safe: no page action is in flight. */
+  var INTERRUPT_BUSY_PHASES = {
+    executing: 1, click: 1, type: 1, navigate: 1,
+    gate: 1, confirmation: 1, payment: 1
+  };
+  function interruptStatusOf(runState) {
+    if (!runState) return 'idle';
+    if (typeof runState === 'string') return runState;
+    if (runState.status) return runState.status;
+    if (runState.paused) return 'paused';
+    if (runState.running) return 'running';
+    return 'idle';
+  }
+  function classifyInterrupt(text, runState) {
+    var t = cleanText(text || '', 300);
+    var status = interruptStatusOf(runState);
+    if (!t) return { intent: 'none', text: '' };
+    var core = t.replace(/[.!।?]+$/, '').trim();
+    var low = core.toLowerCase();
+    var out = function (intent, extra) {
+      var r = { intent: intent, text: t };
+      if (extra) for (var k in extra) r[k] = extra[k];
+      return r;
+    };
+    /* Explicit correction prefix wins over every keyword inside. */
+    var corrPrefix = core.match(
+      /^(?:সংশোধন|ঠিক করে বলছি|বদলে বলছি|সংশোধনী|correction)\s*[:：-]?\s*(.+)$/i);
+    if (corrPrefix && corrPrefix[1].trim()) {
+      return out('correction', { correction: corrPrefix[1].trim() });
+    }
+    /* Negated stop is continue, never a stop: "থামো না",
+     * "কাজ শেষ হয়েছে, থামো না চালাও". */
+    if (/^(থামো না|বন্ধ করো না|বন্ধ করুন না|বন্ধ করে দিও না|থামবে না|এখনই থামো না|থামো না এখনই)([,，]?\s*(চালাও|চালিয়ে যাও|এগিয়ে যাও))?$/.test(core) ||
+        /(থামো না|বন্ধ করো না|বন্ধ করুন না)[,，]?\s*(চালাও|চালিয়ে যাও|এগিয়ে যাও)$/.test(core)) {
+      return out('resume');
+    }
+    /* Negated English stop is continue, never a stop: "don't
+     * stop", "do not stop now", "never stop", "please don't
+     * stop it". Anchored to run-referring objects only, so
+     * "don't stop the video" / "never stop learning" stay
+     * new tasks below. */
+    if (/^(please\s+)?(don't|don’t|dont|do not|never)\s+stop(\s+(it|this|now|please|working|running))?(\s+(now|please))?$/.test(low) ||
+        /^(don't|don’t|dont|do not|never)\s+stop[,，]?\s*(continue|carry on|keep going)$/.test(low)) {
+      return out('resume');
+    }
+    /* Stop command BEFORE progress: "কাজ শেষ হয়েছে থামো" /
+     * "শেষ হয়েছে কি, থামো" is a stop, not a status question —
+     * the trailing imperative decides. Guards: a question about
+     * stopping ("কীভাবে থামো", "থামো বললে কী হবে") and reported
+     * speech ("সে বলল থামো", "আমি থামো বলিনি" — the latter does
+     * not even end in থামো) are not commands; a task merely
+     * containing বাতিল ("অর্ডার বাতিল করো") stays a task. */
+    /* No \b here: Bengali letters are non-word characters to
+     * JavaScript, so \b never fires beside them. */
+    var stopQuestion = /^(কীভাবে|কেমনে|কী করে|কেন|how|why)(\s|$)/i.test(core) ||
+      /(বলল|বলেছে|বলেছিল|লিখল|লেখা আছে)\s+(থামো|বন্ধ|stop)(\s|$)/i.test(core) ||
+      /^(থামো|বন্ধ করো|বন্ধ করুন|stop)\s+(বললে|বললে কী|কী হবে|কি হবে)/i.test(core);
+    /* বন্ধ করো is transitive: with a concrete object it is a
+     * NEW TASK ("ভিডিও বন্ধ করো", "গানটা বন্ধ করো", "এই ট্যাব
+     * বন্ধ করো"), not a stop of this run. It is a stop only
+     * bare, after a clause ("কাজ শেষ হয়েছে, বন্ধ করো"), or
+     * with a run-referring object/adverb (কাজ/এটা/সব/এখন). */
+    var bondhoObjectTask = false;
+    var bondho = core.match(/^(.*?)\s*(বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|বন্ধ করে দিন)(\s+(তো|এবার|এখন|এখনই|একটু|প্লিজ|please))*$/i);
+    if (bondho && bondho[1].trim()) {
+      var prefix = bondho[1].replace(/[,，]+$/, '').trim();
+      var hadComma = /[,，]\s*$/.test(bondho[1]);
+      var runObject = /^(কাজ|কাজটা|কাজটি|এটা|এইটা|এটি|সব|সবকিছু|এজেন্ট|রান|এখন|এখনই|এবার|একটু|প্লিজ|তো|আরে|ওই|এই)(\s+(সব|সবকিছু|কাজ|কাজটা|এটা|এখন|এখনই|একটু|প্লিজ))*$/.test(prefix);
+      var clausePrefix = hadComma ||
+        /(হয়েছে|হচ্ছে|হলো|হবে না|শেষ|ভুল|দরকার নেই|পারছি না|করছ|যাচ্ছে|থাক|লাগবে না)/.test(prefix);
+      if (!runObject && !clausePrefix) bondhoObjectTask = true;
+    }
+    /* Leading থামো + a progress question ("থামো কতদূর হয়েছে",
+     * voice transcripts drop the comma in "থামো, কতদূর হয়েছে")
+     * is the stop command first, question second — the same
+     * reading the comma form and the trailing form ("কতদূর,
+     * থামো") already get. A bare progress question with no
+     * থামো stays progress below. */
+    var leadingStopProgress =
+      /^(থামো|থাম|stop)\s+(কতদূর|কত দূর|কী করছ|কি করছ|কী হচ্ছে|কি হচ্ছে|শেষ হয়েছে|কোন ধাপে|কতক্ষণ)/i.test(core);
+    /* Stop suffixes: থামো একটু / থামো এখনই / থামো প্লিজ, সব বন্ধ
+     * করে দাও, এখনই বন্ধ করো, stop it now — the bondho-object
+     * guard above keeps ভিডিও বন্ধ করে দাও / এখনই ভিডিও বন্ধ
+     * করো / stop the video as new tasks. */
+    if (!stopQuestion && !bondhoObjectTask &&
+        (leadingStopProgress ||
+         /^(থামো|থাম|বন্ধ|বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|বন্ধ করে দিন|বাতিল|বাতিল করো|stop|cancel)(\s+(করো|করুন|দাও|তো|এবার|এখন|এখনই|একটু|প্লিজ|now|please))*$/.test(low) ||
+         /^(থামো|বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|stop)[,，]/.test(core) ||
+         /^((সব|সবকিছু|সব কাজ|এখনই|এখন)\s+)?(বন্ধ করে দাও|বন্ধ করে দিন|বন্ধ করো|বন্ধ করুন)[,，]/.test(core) ||
+         /^stop (it|this) now[,，]/.test(low) ||
+         /(^|\s|,|，)(থামো|বন্ধ করো|বন্ধ করুন|বন্ধ করে দাও|বন্ধ করে দিন|stop)(\s+(তো|এবার|এখন|এখনই|একটু|প্লিজ|now|please))*$/.test(low) ||
+         /^please stop( it| this)?( now)?$/.test(low) ||
+         /^stop (it|this)( now| please)?$/.test(low))) {
+      return out('stop');
+    }
+    /* Progress question: answer from status, run continues. */
+    if (/কতদূর|কত দূর|কী করছ|কি করছ|কী হচ্ছে|কি হচ্ছে|হয়েছে কি|হইছে কি|হয়েছে কিনা|শেষ হয়েছে|কতক্ষণ লাগবে|কোন ধাপে/.test(core) ||
+        /^(status|progress|how far|what are you doing|done yet)\b/i.test(low)) {
+      return out('progress');
+    }
+    /* Resume before stop/pause: "থামো না, চালাও" means continue. */
+    if (/^(আবার শুরু|আবার চালাও|চালাও|চালু করো|চালিয়ে যাও|এগিয়ে যাও|resume|continue|carry on)( করো| করুন| দাও)?$/.test(low) ||
+        /(^|\s)(আবার শুরু করো|আবার শুরু করুন|চালিয়ে যাও|এগিয়ে যাও)[.!।]?$/.test(core) ||
+        /না[,，]?\s*(চালাও|চালিয়ে যাও|এগিয়ে যাও)[.!।]?$/.test(core) ||
+        (status === 'paused' &&
+          /^(হ্যাঁ|হুম|ঠিক আছে|চলো|ok|okay|yes)$/i.test(low))) {
+      return out('resume');
+    }
+    /* Pause: থামুন / অপেক্ষা / দাঁড়াও (থামো below is the hard stop). */
+    if (/^(থামুন|অপেক্ষা|অপেক্ষা করো|অপেক্ষা করুন|একটু অপেক্ষা|একটু দাঁড়াও|দাঁড়াও|দাঁড়ান|pause|wait|hold on)(\s+(করো|করুন|একটু|প্লিজ|please))*$/.test(low) ||
+        /^একটু (অপেক্ষা|দাঁড়াও|থামুন)/.test(core)) {
+      return out('pause');
+    }
+    /* Stop was decided above, before progress, with its
+     * question/reported-speech guards — no second stop test
+     * here, or "কীভাবে থামো" would slip back in as a stop. */
+    /* Correction markers: না / ভুল / বরং / এটা না / পরিবর্তে … */
+    if (/ভুল|বরং|এটা না|ওটা না|এইটা না|ওইটা না|এটা নয়|ওটা নয়|পরিবর্তে|এর বদলে|ওর বদলে|বদলে|না না|আরে না|আমি বলতে চেয়েছি|ঠিকটা হলো|আসলে/.test(core) ||
+        /^না[,，\s]/.test(core) ||
+        /(করো না|করবেন না|করিস না|যেয়ো না|যেও না|দিও না|দেবেন না|খুলো না|কিনো না|পাঠিয়ো না|পাঠিও না)$/.test(core) ||
+        /\b(wrong|instead|actually|no,|not that)\b/i.test(low)) {
+      return out('correction', { correction: t });
+    }
+    return out('new-task');
+  }
+
+  /* Pending intents live in separate slots, never one shared
+   * slot a later intent can overwrite: pendingQueue holds every
+   * queued intent in arrival order, pendingStop is the stop's
+   * own priority slot, and pendingIntent (the panel's view) is
+   * derived — the pending stop if there is one, else the head
+   * of the queue. A correction or pause arriving after a stop
+   * queues BEHIND it; a stop arriving after a correction or
+   * pause jumps ahead of them without dropping them. */
+  function interruptSyncPending(s) {
+    var stop = null;
+    for (var i = 0; i < s.pendingQueue.length; i++) {
+      if (s.pendingQueue[i].intent === 'stop') {
+        stop = s.pendingQueue[i];
+        break;
+      }
+    }
+    s.pendingStop = stop;
+    s.pendingIntent = stop || s.pendingQueue[0] || null;
+  }
+  function interruptEnqueue(s, intent, text) {
+    var exists = s.pendingQueue.some(function (p) {
+      return p.intent === intent;
+    });
+    /* One stop slot, one pause slot; corrections queue in
+     * order, each applied at its own boundary. */
+    if (intent === 'correction' || !exists) {
+      s.pendingQueue.push({ intent: intent, text: text || '' });
+    }
+    interruptSyncPending(s);
+  }
+  function interruptClearPending(s) {
+    s.pendingQueue = [];
+    interruptSyncPending(s);
+  }
+  function interruptClone(state) {
+    var s = state || {};
+    var queue = (s.pendingQueue || []).filter(function (p) {
+      return p && p.intent;
+    }).map(function (p) {
+      return { intent: p.intent, text: p.text || '' };
+    });
+    /* Legacy state carrying only pendingIntent seeds the queue. */
+    if (!queue.length && s.pendingIntent && s.pendingIntent.intent) {
+      queue = [{ intent: s.pendingIntent.intent,
+        text: s.pendingIntent.text || '' }];
+    }
+    var out = {
+      status: s.status || 'idle',
+      phase: s.phase || 'between-steps',
+      goal: s.goal || '',
+      history: (s.history || []).slice(),
+      corrections: (s.corrections || []).slice(),
+      step: s.step || 0,
+      maxSteps: s.maxSteps || 0,
+      lastStepText: s.lastStepText || '',
+      pendingIntent: null,
+      pendingStop: null,
+      pendingQueue: queue,
+      awaitingNewTask: s.awaitingNewTask || null,
+      queuedTask: s.queuedTask || null,
+      previousHistory: (s.previousHistory || []).slice()
+    };
+    interruptSyncPending(out);
+    return out;
+  }
+  function interruptBusy(s) {
+    return !!INTERRUPT_BUSY_PHASES[s.phase];
+  }
+  function interruptProgressText(s) {
+    if (s.status === 'idle' || s.status === 'done') {
+      return 'এখন কোনো কাজ চলছে না।';
+    }
+    var where = s.status === 'paused' ? 'বিরতিতে আছে'
+      : s.phase === 'gate' || s.phase === 'confirmation' ||
+        s.phase === 'payment' ? 'নিশ্চিতকরণের অপেক্ষায় আছে'
+      : s.phase === 'executing' || s.phase === 'click' ||
+        s.phase === 'type' ? 'একটা ধাপ এখনই করা হচ্ছে'
+      : 'চলছে';
+    return 'কাজ ' + where + ' — ধাপ ' + (s.step || 0) + '/' +
+      (s.maxSteps || '?') +
+      (s.lastStepText ? ' · শেষ ধাপ: ' + s.lastStepText : '') +
+      (s.queuedTask ? ' · সারিতে আছে: "' + s.queuedTask + '"' : '') + '।';
+  }
+  /* Apply a correction to the (cloned) state: goal + history carry
+   * it, so the next model step replans around it. */
+  function interruptApplyCorrection(s, text) {
+    var c = cleanText(text || '', 300);
+    s.corrections.push(c);
+    s.goal = cleanText(s.goal, 700) +
+      (s.goal ? '\n' : '') + 'সংশোধন: ' + c;
+    s.history.push({ summary: 'ব্যবহারকারীর সংশোধন: ' + c });
+    return ['apply-correction-next-step', 'clear-route-cache',
+      'replan-next-step'];
+  }
+  /* intent: a classifyInterrupt result, {intent, text, choice}, a
+   * bare intent string, or an event {intent:'step-boundary'} /
+   * {intent:'run-finished'}. Returns {state, effects, action,
+   * choices?, progressText?}; the input state is never mutated. */
+  function interruptTransition(state, intent) {
+    var s = interruptClone(state);
+    var it = typeof intent === 'string' ? { intent: intent }
+      : (intent || {});
+    var name = it.intent || 'none';
+    /* Correction carries its stripped text (prefix removed). */
+    var text = cleanText(it.correction || it.text || '', 300);
+    var result = function (effects, action, extra) {
+      var r = { state: s, effects: effects, action: action };
+      if (extra) for (var k in extra) r[k] = extra[k];
+      return r;
+    };
+    var active = s.status === 'running' || s.status === 'paused';
+
+    if (name === 'step-boundary' || name === 'gate-resolved') {
+      s.phase = 'between-steps';
+      if (!s.pendingQueue.length) return result([], 'continue');
+      /* Stop has priority at the boundary wherever it sits in
+       * the queue; pauses/corrections queued around it are moot
+       * once the run stops, so the queue clears with it. */
+      if (s.pendingStop) {
+        interruptClearPending(s);
+        s.status = 'stopping';
+        return result(['stop-now'], 'stop');
+      }
+      var pending = s.pendingQueue.shift();
+      interruptSyncPending(s);
+      if (pending.intent === 'pause') {
+        if (s.status === 'running') s.status = 'paused';
+        return result(['pause-now'], 'pause');
+      }
+      if (pending.intent === 'correction') {
+        return result(interruptApplyCorrection(s, pending.text),
+          'correction');
+      }
+      return result([], 'continue');
+    }
+    if (name === 'run-finished') {
+      /* Per-task state survives the handover: the finished task's
+       * history is kept, the queued task starts with its own. */
+      s.previousHistory = s.history;
+      s.history = [];
+      s.corrections = [];
+      interruptClearPending(s);
+      s.phase = 'between-steps';
+      if (s.queuedTask) {
+        var next = s.queuedTask;
+        s.queuedTask = null;
+        s.goal = next;
+        s.status = 'idle'; /* panel re-acquires the single lease */
+        return result(['start-queued-task'], 'start-queued',
+          { task: next });
+      }
+      s.status = 'idle';
+      s.goal = '';
+      return result([], 'idle');
+    }
+    if (name === 'progress') {
+      return result(['answer-progress'], 'progress',
+        { progressText: interruptProgressText(s) });
+    }
+    if (name === 'stop') {
+      if (!active) return result([], 'none');
+      if (interruptBusy(s)) {
+        /* Own priority slot: queued corrections/pauses stay in
+         * the queue behind it, never overwritten, never ahead. */
+        interruptEnqueue(s, 'stop', text);
+        return result(['queue-intent'], 'queued');
+      }
+      interruptClearPending(s);
+      s.status = 'stopping';
+      return result(['stop-now'], 'stop');
+    }
+    if (name === 'pause') {
+      if (s.status !== 'running') return result([], 'none');
+      if (interruptBusy(s) || s.pendingStop) {
+        /* Behind a pending stop, never over it. */
+        interruptEnqueue(s, 'pause', text);
+        return result(['queue-intent'], 'queued');
+      }
+      s.status = 'paused';
+      return result(['pause-now'], 'pause');
+    }
+    if (name === 'resume') {
+      /* Resume before the boundary cancels a queued pause/stop;
+       * a queued correction survives it and stays pending. */
+      if (s.pendingQueue.some(function (p) {
+            return p.intent === 'pause' || p.intent === 'stop';
+          })) {
+        s.pendingQueue = s.pendingQueue.filter(function (p) {
+          return p.intent !== 'pause' && p.intent !== 'stop';
+        });
+        interruptSyncPending(s);
+        return result(['cancel-pending'], 'resume');
+      }
+      if (s.status !== 'paused') return result([], 'none');
+      s.status = 'running';
+      return result(['resume'], 'resume');
+    }
+    if (name === 'correction') {
+      if (!active) {
+        interruptClearPending(s);
+        s.goal = text;
+        return result(['start-task'], 'start', { task: text });
+      }
+      if (interruptBusy(s) || s.phase === 'model' ||
+          s.pendingQueue.length) {
+        /* Queued: the planned action is discarded at the boundary
+         * and the next step replans with the correction. Behind
+         * a pending stop it can never displace or precede it. */
+        interruptEnqueue(s, 'correction', text);
+        return result(['queue-intent'], 'queued');
+      }
+      return result(interruptApplyCorrection(s, text), 'correction');
+    }
+    if (name === 'new-task') {
+      if (!text) return result([], 'none');
+      if (!active) {
+        s.goal = text;
+        return result(['start-task'], 'start', { task: text });
+      }
+      if (!it.choice) {
+        s.awaitingNewTask = text;
+        return result(['show-new-task-card'], 'ask-choice',
+          { choices: INTERRUPT_CHOICES.slice() });
+      }
+      s.awaitingNewTask = null;
+      if (it.choice === 'cancel') {
+        return result(['cancel-new-task'], 'cancel');
+      }
+      if (it.choice === 'queue') {
+        s.queuedTask = text;
+        return result(['queue-task'], 'queue');
+      }
+      if (it.choice === 'replace') {
+        s.queuedTask = text;
+        if (interruptBusy(s)) {
+          interruptEnqueue(s, 'stop', '');
+          return result(['queue-task', 'queue-intent'], 'queued');
+        }
+        interruptClearPending(s);
+        s.status = 'stopping';
+        return result(['queue-task', 'stop-now',
+          'start-queued-after-stop'], 'stop');
+      }
+      s.awaitingNewTask = text;
+      return result(['show-new-task-card'], 'ask-choice',
+        { choices: INTERRUPT_CHOICES.slice() });
+    }
+    return result([], 'none');
   }
 
   /* ---------- route cache (limited, verified replay) ----------
@@ -1947,6 +3469,607 @@ var Logic = (function () {
     return out;
   }
 
+  /* ---------- Gemini Live voice (BidiGenerateContent) ----------
+   * Pure helpers only: no socket, no DOM, no key values in plans or
+   * messages. The panel owns the WebSocket/mic/playback; everything
+   * decidable without them (model order, key/model failover, error
+   * classification, setup/audio message shapes, PCM conversion,
+   * server-message parsing) lives here so tests can mock it all.
+   * Model IDs verified against Google docs, Dec 2026. */
+  var LIVE_MODEL_PRESETS = [
+    { id: 'gemini-4-live', label: 'Gemini 4 Live' },
+    { id: 'gemini-3.8-live', label: 'Gemini 3.8 Live (GA, সুপারিশ করা)' },
+    { id: 'gemini-live-1', label: 'Gemini Live 1 (GA)' },
+    { id: 'gemini-live-2.5-flash-native-audio',
+      label: 'Gemini Live 2.5 Flash Native Audio (GA)' }
+  ];
+  /* Hard bounds for one Live session: at most 12 socket attempts
+   * in total (rotations + reconnects), at most 3 same-key/model
+   * reconnects after goAway / a normal close. */
+  var LIVE_MAX_TOTAL_ATTEMPTS = 12;
+  var LIVE_MAX_RECONNECTS = 3;
+  var LIVE_WS_URL = 'wss://generativelanguage.googleapis.com/ws/' +
+    'google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+  var LIVE_SYSTEM_INSTRUCTION =
+    'তুমি বাংলাভাষী সহকারী। ব্যবহারকারী বাংলায় যা বলবেন মন দিয়ে শুনবে। ' +
+    'তিনি ব্রাউজারে কোনো কাজের নির্দেশ দিলে সংক্ষেপে বাংলায় নিশ্চিত করবে ' +
+    'কী করতে বলা হয়েছে। প্রশ্ন করলে বাংলায় ছোট করে উত্তর দেবে। ' +
+    'সবসময় বাংলায় কথা বলবে। পাসওয়ার্ড/OTP/কার্ডের তথ্য কখনো চাইবে না।';
+
+  /* A model id as typed/stored: optional models/ prefix stripped,
+   * only id-shaped text accepted (never a URL or path). */
+  function cleanLiveModelId(s) {
+    var id = String(s == null ? '' : s).trim().replace(/^models\//, '');
+    if (!id || id.length > 128 ||
+        !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) return '';
+    return id;
+  }
+
+  /* Failover order: the chosen preset (or the custom model when
+   * selected === 'custom') first, then the remaining presets in
+   * their fixed order, deduped. An unusable choice falls back to
+   * the plain preset order; the panel refuses an empty custom id
+   * before starting instead of silently using a preset. */
+  function liveModelList(selected, custom) {
+    var first = cleanLiveModelId(selected === 'custom' ? custom : selected);
+    var out = [];
+    if (first) out.push(first);
+    LIVE_MODEL_PRESETS.forEach(function (p) {
+      if (out.indexOf(p.id) === -1) out.push(p.id);
+    });
+    return out;
+  }
+
+  /* Bulk Gemini keys for Live: only enabled lanes whose base URL is
+   * Gemini AND whose keys are bound to that origin (keyOrigin), so a
+   * key entered for another provider can never be sent to Google.
+   * Deduped, lane order kept. Values stay in the panel's hands —
+   * never logged, never put in a plan or a message. */
+  function geminiKeysFromLanes(lanes) {
+    var seen = {};
+    var out = [];
+    (lanes || []).forEach(function (lane) {
+      if (!lane || lane.enabled === false) return;
+      if (providerKind(lane) !== 'gemini') return;
+      if (lane.keyOrigin !== PROVIDER_ORIGINS.gemini ||
+          originOf(lane.baseUrl || '') !== PROVIDER_ORIGINS.gemini) return;
+      laneKeys(lane).forEach(function (k) {
+        if (!seen[k]) { seen[k] = 1; out.push(k); }
+      });
+    });
+    return out;
+  }
+
+  /* Persisted Live cooldowns (storage.local `liveCooldowns`): a map
+   * of expiry timestamps keyed WITHOUT any raw key value —
+   *   quota/other : '<keyHash>|<model>'  (that pair only)
+   *   auth        : '<keyHash>|*'        (key dead for every model)
+   *   model       : 'm:<model>'          (model dead for every key)
+   * Durations: quota 60 s, auth 10 min, other 15 s, model 10 min.
+   * A setupComplete success clears the pair, the key wildcard and
+   * the model entry (all three are proven wrong). Expired entries
+   * are pruned on every read/write and the map is capped at 200
+   * entries (latest expiries kept), so storage cannot grow without
+   * bound however many keys the user pastes over time. */
+  var LIVE_COOLDOWN_MS = {
+    quota: 60 * 1000, auth: 10 * 60 * 1000,
+    other: 15 * 1000, model: 10 * 60 * 1000
+  };
+  var LIVE_COOLDOWN_MAX = 200;
+  function liveKeyHash(key) {
+    return key ? hashString(String(key)) : '';
+  }
+  function liveCooldownId(key, model) {
+    var hash = liveKeyHash(key);
+    return hash ? hash + '|' + (cleanLiveModelId(model) || '*') : '';
+  }
+  function liveCooldownDurationMs(kind) {
+    return LIVE_COOLDOWN_MS[kind] || 0;
+  }
+  /* Only well-formed ids survive a prune: a hand-edited/corrupt
+   * stored map can neither smuggle a raw key back in as an id nor
+   * block a pair forever with a non-numeric expiry. */
+  var LIVE_COOLDOWN_ID_RE =
+    /^(?:[0-9a-f]{8}\|(?:\*|[A-Za-z0-9][A-Za-z0-9._-]*)|m:[A-Za-z0-9][A-Za-z0-9._-]*)$/;
+  function pruneLiveCooldowns(cooldowns, now, cap) {
+    var at = now == null ? Date.now() : now;
+    var limit = cap == null ? LIVE_COOLDOWN_MAX
+      : Math.max(0, parseInt(cap, 10) || 0);
+    var entries = [];
+    Object.keys(cooldowns || {}).forEach(function (id) {
+      var until = Number(cooldowns[id]);
+      if (!LIVE_COOLDOWN_ID_RE.test(id) || !isFinite(until) ||
+          until <= at) return;
+      entries.push({ id: id, until: until });
+    });
+    /* Latest expiry first (the longest blocks matter most), id as
+     * a deterministic tie-break; then restore id order. */
+    entries.sort(function (a, b) {
+      return b.until - a.until || (a.id < b.id ? -1 : 1);
+    });
+    var out = {};
+    entries.slice(0, limit)
+      .sort(function (a, b) { return a.id < b.id ? -1 : 1; })
+      .forEach(function (e) { out[e.id] = e.until; });
+    return out;
+  }
+  function liveCooldownTarget(input) {
+    input = input || {};
+    var hash = input.keyHash ? String(input.keyHash)
+      : liveKeyHash(input.key);
+    var model = cleanLiveModelId(input.model);
+    if (input.kind === 'model') return model ? 'm:' + model : '';
+    if (!hash) return '';
+    if (input.kind === 'auth') return hash + '|*';
+    return model ? hash + '|' + model : '';
+  }
+  /* New map (input untouched): prune, then extend the one entry
+   * this failure kind cools down. goAway/normal-close/reconnect
+   * are not failures and cool nothing. */
+  function applyLiveCooldown(cooldowns, input) {
+    input = input || {};
+    var now = input.now == null ? Date.now() : input.now;
+    var out = pruneLiveCooldowns(cooldowns, now);
+    var ms = liveCooldownDurationMs(input.kind);
+    var id = ms ? liveCooldownTarget(input) : '';
+    if (id) {
+      out[id] = Math.max(out[id] || 0, now + ms);
+      out = pruneLiveCooldowns(out, now);
+    }
+    return out;
+  }
+  /* Success clears: the working pair, the key's auth wildcard and
+   * the model entry all go (a key/model that just connected is
+   * neither dead nor quota-spent on this evidence). */
+  function clearLiveCooldown(cooldowns, input) {
+    input = input || {};
+    var now = input.now == null ? Date.now() : input.now;
+    var out = pruneLiveCooldowns(cooldowns, now);
+    var hash = input.keyHash ? String(input.keyHash)
+      : liveKeyHash(input.key);
+    var model = cleanLiveModelId(input.model);
+    if (hash && model) delete out[hash + '|' + model];
+    if (hash) delete out[hash + '|*'];
+    if (model) delete out['m:' + model];
+    return out;
+  }
+  function isLivePairCooled(cooldowns, keyHash, model, now) {
+    var at = now == null ? Date.now() : now;
+    if (!cooldowns) return false;
+    return (keyHash && Number(cooldowns[keyHash + '|' + model]) > at) ||
+      (keyHash && Number(cooldowns[keyHash + '|*']) > at) ||
+      Number(cooldowns['m:' + model]) > at;
+  }
+  /* Hash of the key AFTER keyIndex in the saved order (wrapping):
+   * persisted as storage.local `liveKeyCursor`, it is where the
+   * NEXT session starts. Advancing past every attempted key means
+   * a session that burns the 12-attempt cap on keys 1-12 leaves
+   * the cursor on key 13, so key 13 is reachable next session
+   * instead of the same first 12 keys being retried forever. A
+   * hash (never a raw key, never a bare index) survives the key
+   * list being reordered; an unknown hash starts from the top. */
+  function liveCursorAfter(keyHashes, keyIndex) {
+    var hashes = keyHashes || [];
+    if (!hashes.length) return '';
+    var next = hashes[(Math.max(0, keyIndex || 0) + 1) % hashes.length];
+    return next || '';
+  }
+
+  /* The attempt plan: an ordered PAIR list, model-major (every key
+   * on model 1, then every key on model 2, …) matching the
+   * rotation rule "quota → next key, keys exhausted → next model".
+   * Entries carry key INDEXES only — never key values.
+   * opts: {cooldowns, now, cursorHash}. Cooled pairs (pair / auth
+   * wildcard / model entries still in force at `now`) are filtered
+   * out BEFORE the 12-attempt cap is applied, so cooled keys never
+   * consume cap slots. Keys rotate from cursorHash (the persisted
+   * liveKeyCursor) so later keys are reachable across sessions.
+   * state.pairs is the consumable list nextLiveAttempt walks;
+   * state.cursorHash is the hash to persist for the next session
+   * (the key after the one being attempted). */
+  function liveFailoverPlan(keys, models, opts) {
+    opts = opts || {};
+    var now = opts.now == null ? Date.now() : opts.now;
+    var cooldowns = pruneLiveCooldowns(opts.cooldowns, now);
+    var keyIndexes = [];
+    var keyHashes = [];
+    if (Array.isArray(keys)) {
+      keys.forEach(function (k, i) {
+        if (!k) return;
+        keyIndexes.push(i);
+        keyHashes.push(liveKeyHash(k));
+      });
+    } else {
+      var count = Math.max(0, parseInt(keys, 10) || 0);
+      for (var ci = 0; ci < count; ci++) {
+        keyIndexes.push(ci);
+        keyHashes.push('');
+      }
+    }
+    var keyCount = keyIndexes.length;
+    var modelList = [];
+    (models || []).forEach(function (m) {
+      var id = cleanLiveModelId(m);
+      if (id && modelList.indexOf(id) === -1) modelList.push(id);
+    });
+    if (!modelList.length) modelList = liveModelList();
+    /* Rotated key order from the persisted cursor. */
+    var startAt = 0;
+    if (opts.cursorHash) {
+      var found = keyHashes.indexOf(String(opts.cursorHash));
+      if (found !== -1) startAt = found;
+    }
+    var rotated = [];
+    for (var ri = 0; ri < keyCount; ri++) {
+      rotated.push((startAt + ri) % keyCount);
+    }
+    var attempts = [];
+    modelList.forEach(function (model, mi) {
+      rotated.forEach(function (pos) {
+        if (attempts.length >= LIVE_MAX_TOTAL_ATTEMPTS) return;
+        if (isLivePairCooled(cooldowns, keyHashes[pos], model, now)) {
+          return;
+        }
+        attempts.push({ keyIndex: keyIndexes[pos],
+          modelIndex: mi, model: model });
+      });
+    });
+    var first = attempts[0] || null;
+    var firstPos = first ? keyIndexes.indexOf(first.keyIndex) : -1;
+    return {
+      keyCount: keyCount, models: modelList, attempts: attempts,
+      cooldowns: cooldowns,
+      cursorHash: first && firstPos !== -1
+        ? liveCursorAfter(keyHashes, firstPos) : '',
+      state: {
+        keyCount: keyCount, models: modelList,
+        keyIndex: first ? first.keyIndex : 0,
+        modelIndex: first ? first.modelIndex : 0,
+        pairs: attempts.slice(),
+        keyHashes: keyHashes.slice(),
+        keyIndexes: keyIndexes.slice(),
+        cursorHash: first && firstPos !== -1
+          ? liveCursorAfter(keyHashes, firstPos) : '',
+        deadKeys: [],
+        triedKeys: first ? [first.keyIndex] : [],
+        attempts: first ? 1 : 0,
+        totalAttempts: first ? 1 : 0,
+        goAwayReconnects: 0, reconnects: 0,
+        maxAttempts: LIVE_MAX_TOTAL_ATTEMPTS
+      }
+    };
+  }
+
+  /* Decide the attempt after a failure. Pure: state in, new state
+   * out (action 'retry' with the next keyIndex/model, or 'fallback'
+   * when nothing is left — the panel then drops to Web Speech).
+   * The state carries the ordered pair list from liveFailoverPlan
+   * (already cooldown-filtered and cursor-rotated); each failure
+   * CONSUMES the current pair and prunes what the failure proves
+   * dead from the rest of the list:
+   *  - quota/other (incl. session close): consume this pair only;
+   *    the next pair is the next key on this model, or (keys
+   *    exhausted) the first key on the next model — quota is per
+   *    key+model, so a spent key may work on another model.
+   *  - auth: prune EVERY pair with this key (dead for all models).
+   *  - model: prune EVERY pair with this model (dead for all keys).
+   *  - goAway / normal-close: the server ended a WORKING session
+   *    (duration limit), not a failure of this key/model —
+   *    reconnect the SAME pair without burning the rotation
+   *    budget (attempts unchanged), at most LIVE_MAX_RECONNECTS
+   *    times; past that it consumes the pair like 'other'.
+   * Every retry carries delayMs (rotation backoff: 500ms doubling
+   * to an 8s cap; reconnects 500/1000/2000ms), totalAttempts
+   * (rotations + reconnects) never exceeds 12, and cursorHash is
+   * the liveKeyCursor to persist (key after the current attempt,
+   * so even a fallback leaves key 13 first next session). */
+  function nextLiveAttempt(state, errorKind) {
+    state = state || {};
+    var kind = errorKind || 'other';
+    var keyCount = Math.max(0, parseInt(state.keyCount, 10) || 0);
+    var models = [];
+    (state.models || []).forEach(function (m) {
+      var id = cleanLiveModelId(m);
+      if (id && models.indexOf(id) === -1) models.push(id);
+    });
+    if (!models.length) models = liveModelList();
+    var ki = Math.max(0, parseInt(state.keyIndex, 10) || 0);
+    var mi = Math.max(0, parseInt(state.modelIndex, 10) || 0);
+    var dead = (state.deadKeys || []).slice();
+    var tried = (state.triedKeys || []).slice();
+    var keyHashes = (state.keyHashes || []).slice();
+    var keyIndexes = (state.keyIndexes || []).slice();
+    if (!keyIndexes.length && keyCount) {
+      for (var ii = 0; ii < keyCount; ii++) keyIndexes.push(ii);
+    }
+    var made = state.attempts == null ? 1 : state.attempts;
+    var totalMade = state.totalAttempts == null ? made : state.totalAttempts;
+    var reconnects = Math.max(0, parseInt(
+      state.goAwayReconnects != null ? state.goAwayReconnects
+        : state.reconnects, 10) || 0);
+    var reconnectKind = kind === 'goAway' || kind === 'goaway' ||
+      kind === 'normal-close' || kind === 'reconnect';
+    /* Remaining pairs, current first. A legacy state without a
+     * pair list synthesises the model-major list and drops
+     * everything up to and including the current pair. */
+    var pairs;
+    if (Array.isArray(state.pairs)) {
+      pairs = state.pairs.filter(function (p) { return !!p; })
+        .map(function (p) {
+          return { keyIndex: p.keyIndex, modelIndex: p.modelIndex,
+            model: cleanLiveModelId(p.model) ||
+              models[p.modelIndex] || '' };
+        });
+    } else {
+      pairs = [];
+      var pastCurrent = false;
+      models.forEach(function (model, modelIdx) {
+        keyIndexes.forEach(function (keyIdx) {
+          if (!pastCurrent) {
+            if (keyIdx === ki && modelIdx === mi) pastCurrent = true;
+            else return;
+          }
+          if (dead.indexOf(keyIdx) !== -1) return;
+          pairs.push({ keyIndex: keyIdx, modelIndex: modelIdx,
+            model: model });
+        });
+      });
+      if (!pastCurrent) pairs = [];
+    }
+    function cursorFor(keyIndex) {
+      var pos = keyIndexes.indexOf(keyIndex);
+      return pos === -1 ? (state.cursorHash || '')
+        : liveCursorAfter(keyHashes, pos);
+    }
+    function result(action, reason, opts) {
+      opts = opts || {};
+      var retry = action === 'retry';
+      return {
+        action: action, reason: reason, errorKind: kind,
+        keyIndex: ki, modelIndex: mi, model: models[mi] || '',
+        keyCount: keyCount, models: models,
+        pairs: retry ? pairs.slice() : [],
+        keyHashes: keyHashes.slice(),
+        keyIndexes: keyIndexes.slice(),
+        cursorHash: cursorFor(ki),
+        deadKeys: dead.slice(), triedKeys: tried.slice(),
+        /* Reconnects do not burn the rotation budget. */
+        attempts: retry && !opts.reconnect ? made + 1 : made,
+        totalAttempts: retry ? totalMade + 1 : totalMade,
+        goAwayReconnects: reconnects + (opts.reconnect ? 1 : 0),
+        reconnects: reconnects + (opts.reconnect ? 1 : 0),
+        maxAttempts: LIVE_MAX_TOTAL_ATTEMPTS,
+        delayMs: retry
+          ? (opts.delayMs != null ? opts.delayMs
+            : Math.min(8000, 500 * Math.pow(2, Math.max(0, made - 1))))
+          : 0
+      };
+    }
+    if (!keyCount || !models.length || !pairs.length) {
+      return result('fallback', 'no-attempts');
+    }
+    if (totalMade >= LIVE_MAX_TOTAL_ATTEMPTS) {
+      return result('fallback', 'attempt-cap');
+    }
+    if (reconnectKind && reconnects < LIVE_MAX_RECONNECTS &&
+        dead.indexOf(ki) === -1) {
+      return result('retry', kind, {
+        reconnect: true,
+        delayMs: Math.min(2000, 500 * Math.pow(2, reconnects))
+      });
+    }
+    /* Consume the current pair; prune what this failure proves
+     * dead (auth → the key everywhere, model → the model for
+     * every key). Quota/other prune nothing beyond the pair. */
+    if (kind === 'auth' && dead.indexOf(ki) === -1) dead.push(ki);
+    var currentModel = models[mi] || '';
+    pairs = pairs.slice(1).filter(function (p) {
+      if (kind === 'auth' && p.keyIndex === ki) return false;
+      if (kind === 'model' &&
+          (p.modelIndex === mi || p.model === currentModel)) {
+        return false;
+      }
+      return dead.indexOf(p.keyIndex) === -1;
+    });
+    if (!pairs.length) {
+      return result('fallback',
+        kind === 'model' ? 'models-exhausted'
+          : kind === 'auth' ? 'keys-exhausted' : 'exhausted');
+    }
+    ki = pairs[0].keyIndex;
+    mi = pairs[0].modelIndex;
+    if (tried.indexOf(ki) === -1) tried.push(ki);
+    return result('retry', kind);
+  }
+
+  /* Classify a Live failure from its message and/or code (HTTP-ish
+   * status, gRPC status text, or WebSocket close code/reason):
+   * 'quota' | 'auth' | 'model' | 'other'. */
+  function classifyLiveError(input, code) {
+    var msg = '';
+    var status = code;
+    if (input && typeof input === 'object') {
+      msg = String(input.message || input.reason || input.error || '');
+      if (status == null) status = input.code != null ? input.code : input.status;
+    } else {
+      msg = String(input == null ? '' : input);
+    }
+    var m = msg.toLowerCase();
+    var c = parseInt(status, 10);
+    if (c === 429 || /resource[_ ]exhausted|\bquota\b|rate.?limit|too many requests/.test(m)) {
+      return 'quota';
+    }
+    if (c === 404 ||
+        /model[^.]*?(not found|not supported|unsupported|does not exist)/.test(m) ||
+        /not found for api version|invalid model|unknown model/.test(m) ||
+        /bidi ?generate ?content[^.]*?(not supported|unsupported)/.test(m)) {
+      return 'model';
+    }
+    if (c === 401 || c === 403 ||
+        /api[_ ]key[^.]*?(not valid|invalid)|api_key_invalid/.test(m) ||
+        /permission[_ ]denied|unauthenticated|invalid authentication|access denied/.test(m)) {
+      return 'auth';
+    }
+    /* A clean close (1000 normal / 1001 going away) of an
+     * established session is a reconnect, not a key failure. */
+    if (c === 1000 || c === 1001) return 'normal-close';
+    return 'other';
+  }
+
+  /* First message on the socket. Transcription is requested so the
+   * spoken command can fill the task box; opts.transcription ===
+   * false drops both fields for models that reject them. */
+  function liveSetupMessage(model, opts) {
+    var id = cleanLiveModelId(model) || LIVE_MODEL_PRESETS[0].id;
+    var setup = {
+      model: 'models/' + id,
+      generationConfig: { responseModalities: ['AUDIO'] },
+      systemInstruction: { parts: [{ text: LIVE_SYSTEM_INSTRUCTION }] }
+    };
+    if (!opts || opts.transcription !== false) {
+      setup.inputAudioTranscription = {};
+      setup.outputAudioTranscription = {};
+    }
+    return { setup: setup };
+  }
+
+  function liveAudioMessage(base64Pcm16) {
+    return { realtimeInput: { audio: {
+      data: String(base64Pcm16 || ''), mimeType: 'audio/pcm;rate=16000'
+    } } };
+  }
+
+  /* Normalise one server message. Audio parts keep their base64
+   * payload for the panel's 24 kHz playback; error text is kept
+   * for classification only (the panel never logs it raw — it can
+   * echo request details). */
+  function parseLiveServerMessage(msg) {
+    if (!msg || typeof msg !== 'object') return { type: 'other' };
+    if (msg.setupComplete) return { type: 'setupComplete' };
+    if (msg.goAway) {
+      return { type: 'goAway', timeLeft: (msg.goAway && msg.goAway.timeLeft) || '' };
+    }
+    if (msg.error) {
+      var e = msg.error || {};
+      return {
+        type: 'error',
+        message: String(e.message || ''),
+        code: e.code != null ? e.code : (e.status || ''),
+        errorKind: classifyLiveError(e.message, e.code != null ? e.code : e.status)
+      };
+    }
+    var sc = msg.serverContent;
+    if (sc && typeof sc === 'object') {
+      var out = {
+        type: 'serverContent', audio: [],
+        inputText: '', inputFinished: false,
+        outputText: '', outputFinished: false,
+        turnComplete: !!sc.turnComplete, interrupted: !!sc.interrupted
+      };
+      if (sc.inputTranscription) {
+        out.inputText = String(sc.inputTranscription.text || '');
+        out.inputFinished = !!sc.inputTranscription.finished;
+      }
+      if (sc.outputTranscription) {
+        out.outputText = String(sc.outputTranscription.text || '');
+        out.outputFinished = !!sc.outputTranscription.finished;
+      }
+      var parts = sc.modelTurn && Array.isArray(sc.modelTurn.parts)
+        ? sc.modelTurn.parts : [];
+      parts.forEach(function (p) {
+        if (!p) return;
+        if (p.inlineData && p.inlineData.data &&
+            /audio/.test(p.inlineData.mimeType || 'audio')) {
+          out.audio.push(p.inlineData.data);
+        }
+        if (typeof p.text === 'string') out.outputText += p.text;
+      });
+      return out;
+    }
+    return { type: 'other' };
+  }
+
+  /* Transcription chunks arrive either as deltas or cumulative
+   * text depending on model; merge both shapes without doubling. */
+  function mergeTranscript(prev, chunk) {
+    var p = String(prev || '');
+    var c = String(chunk || '');
+    if (!c) return p;
+    if (!p) return c;
+    if (c.indexOf(p) === 0) return c;
+    return p + c;
+  }
+
+  /* ---------- PCM16 helpers (mic 16 kHz in, 24 kHz out) ---------- */
+  var B64_ALPHABET =
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  function bytesToBase64(bytes) {
+    var out = '';
+    for (var i = 0; i < bytes.length; i += 3) {
+      var a = bytes[i];
+      var b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+      var c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+      out += B64_ALPHABET[a >> 2];
+      out += B64_ALPHABET[((a & 3) << 4) | (b >> 4)];
+      out += i + 1 < bytes.length ? B64_ALPHABET[((b & 15) << 2) | (c >> 6)] : '=';
+      out += i + 2 < bytes.length ? B64_ALPHABET[c & 63] : '=';
+    }
+    return out;
+  }
+  function base64ToBytes(b64) {
+    var clean = String(b64 || '').replace(/[^A-Za-z0-9+/=]/g, '');
+    var bytes = [];
+    var acc = 0, bits = 0;
+    for (var i = 0; i < clean.length; i++) {
+      var ch = clean[i];
+      if (ch === '=') break;
+      var v = B64_ALPHABET.indexOf(ch);
+      if (v === -1) continue;
+      acc = (acc << 6) | v;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        bytes.push((acc >> bits) & 255);
+      }
+    }
+    return new Uint8Array(bytes);
+  }
+  /* Float samples (mic, any rate) → base64 PCM16 LE at targetRate
+   * (16 kHz for Live input), linear-interpolated resampling. */
+  function floatToPcm16Base64(samples, inputRate, targetRate) {
+    var target = targetRate || 16000;
+    var ratio = (inputRate || target) / target;
+    var src = samples || [];
+    var outLen = Math.max(0, Math.floor(src.length / ratio));
+    var bytes = new Uint8Array(outLen * 2);
+    for (var i = 0; i < outLen; i++) {
+      var pos = i * ratio;
+      var idx = Math.floor(pos);
+      var frac = pos - idx;
+      var s0 = src[idx] || 0;
+      var s1 = idx + 1 < src.length ? src[idx + 1] : s0;
+      var s = s0 * (1 - frac) + s1 * frac;
+      if (s > 1) s = 1;
+      if (s < -1) s = -1;
+      var v = Math.round(s < 0 ? s * 0x8000 : s * 0x7fff);
+      bytes[i * 2] = v & 255;
+      bytes[i * 2 + 1] = (v >> 8) & 255;
+    }
+    return bytesToBase64(bytes);
+  }
+  /* Base64 PCM16 LE (Live audio parts, 24 kHz) → float samples. */
+  function pcm16Base64ToFloat(b64) {
+    var bytes = base64ToBytes(b64);
+    var n = Math.floor(bytes.length / 2);
+    var out = new Float32Array(n);
+    for (var i = 0; i < n; i++) {
+      var v = bytes[i * 2] | (bytes[i * 2 + 1] << 8);
+      if (v >= 0x8000) v -= 0x10000;
+      out[i] = v < 0 ? v / 0x8000 : v / 0x7fff;
+    }
+    return out;
+  }
+
   /* ---------- timing stats ---------- */
   function percentile(values, p) {
     var v = (values || []).filter(function (x) { return isFinite(x); })
@@ -1979,16 +4102,22 @@ var Logic = (function () {
     hashString: hashString, fingerprint: fingerprint,
     isSecretElement: isSecretElement, isSensitiveValueElement: isSensitiveValueElement,
     classifySafety: classifySafety, safetyAckKey: safetyAckKey,
+    isKnownEmbedFrame: isKnownEmbedFrame,
     isConsequentialLabel: isConsequentialLabel, isAuthElement: isAuthElement,
     effectiveFormAction: effectiveFormAction, clickDestination: clickDestination,
     submitDestination: submitDestination, actualDestination: actualDestination,
     isSensitiveActionPath: isSensitiveActionPath,
+    isAskActionPath: isAskActionPath,
     hasSensitiveActionQuery: hasSensitiveActionQuery,
     isConsequentialElement: isConsequentialElement,
     isPaymentOrDeleteLabel: isPaymentOrDeleteLabel,
     isPaymentOrDeleteElement: isPaymentOrDeleteElement,
     confirmationDecision: confirmationDecision, destinationDecision: destinationDecision,
-    isSearchContext: isSearchContext,
+    isSearchContext: isSearchContext, sanitizeRole: sanitizeRole,
+    allClickDestinations: allClickDestinations,
+    isDestructiveGetDest: isDestructiveGetDest,
+    hiddenDestructiveAction: hiddenDestructiveAction,
+    verifyTypedValue: verifyTypedValue,
     isPrivateHost: isPrivateHost, navigateRisk: navigateRisk,
     siteModeFor: siteModeFor, originOf: originOf,
     formatSnapshot: formatSnapshot, snapshotSignature: snapshotSignature,
@@ -2013,10 +4142,38 @@ var Logic = (function () {
     maskKey: maskKey, buildMessages: buildMessages,
     classifyChange: classifyChange,
     parseLocalCommand: parseLocalCommand,
+    INTERRUPT_CHOICES: INTERRUPT_CHOICES,
+    classifyInterrupt: classifyInterrupt,
+    interruptTransition: interruptTransition,
+    isRestrictedTabUrl: isRestrictedTabUrl,
+    injectionFailureKind: injectionFailureKind,
+    friendlyErrorBn: friendlyErrorBn,
     routeCacheKey: routeCacheKey, isCacheableStep: isCacheableStep,
     isCacheableNavigateUrl: isCacheableNavigateUrl,
     findRouteTarget: findRouteTarget, pruneRouteCache: pruneRouteCache,
-    percentile: percentile, timingSummary: timingSummary
+    percentile: percentile, timingSummary: timingSummary,
+    LIVE_MODEL_PRESETS: LIVE_MODEL_PRESETS, LIVE_WS_URL: LIVE_WS_URL,
+    LIVE_SYSTEM_INSTRUCTION: LIVE_SYSTEM_INSTRUCTION,
+    cleanLiveModelId: cleanLiveModelId, liveModelList: liveModelList,
+    geminiKeysFromLanes: geminiKeysFromLanes,
+    liveFailoverPlan: liveFailoverPlan, nextLiveAttempt: nextLiveAttempt,
+    LIVE_COOLDOWN_MS: LIVE_COOLDOWN_MS,
+    LIVE_COOLDOWN_MAX: LIVE_COOLDOWN_MAX,
+    liveKeyHash: liveKeyHash, liveCooldownId: liveCooldownId,
+    liveCooldownDurationMs: liveCooldownDurationMs,
+    pruneLiveCooldowns: pruneLiveCooldowns,
+    applyLiveCooldown: applyLiveCooldown,
+    clearLiveCooldown: clearLiveCooldown,
+    isLivePairCooled: isLivePairCooled,
+    liveCursorAfter: liveCursorAfter,
+    LIVE_MAX_TOTAL_ATTEMPTS: LIVE_MAX_TOTAL_ATTEMPTS,
+    LIVE_MAX_RECONNECTS: LIVE_MAX_RECONNECTS,
+    classifyLiveError: classifyLiveError,
+    liveSetupMessage: liveSetupMessage, liveAudioMessage: liveAudioMessage,
+    parseLiveServerMessage: parseLiveServerMessage,
+    mergeTranscript: mergeTranscript,
+    floatToPcm16Base64: floatToPcm16Base64,
+    pcm16Base64ToFloat: pcm16Base64ToFloat
   };
 })();
 
