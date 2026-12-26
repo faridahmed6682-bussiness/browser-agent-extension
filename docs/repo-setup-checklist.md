@@ -109,7 +109,7 @@ SHA256SUMS.txt
 
 ## 8. Secrets & security settings
 
-- [ ] No API keys, tokens or passwords in this repo, ever — extension code is shipped to every user and is fully readable. Each user's own model/provider key stays in the extension's local storage (`storage.local`) on their device, entered by the user in settings; there is no developer server, and no key is embedded in the extension or committed here.
+- [ ] No API keys, tokens or passwords in this repo, ever — extension code is shipped to every user and is fully readable. Each user's own model/provider key stays in the extension's local storage (`storage.local`) on their device, entered by the user in settings; the optional pairing server never receives user keys, and no key is embedded in the extension or committed here.
 - [ ] The release workflow needs **no repo secrets** (`GITHUB_TOKEN` + `contents: write`, §5). If AMO signing is automated later, AMO API credentials go in Settings → Secrets and variables → Actions at that point — not before, and never in chat/files.
 - [ ] Settings → Code security: enable **Dependabot alerts** and **secret scanning + push protection** (free on public repos). Push protection is the backstop that blocks an API key being committed by accident.
 - [ ] Settings → Code security → **Private vulnerability reporting: enable** — `SECURITY.md` tells reporters to use Security → Report a vulnerability, which only works when this is on. Verify the "Report a vulnerability" button is visible on the Security tab (private reporting checklist).

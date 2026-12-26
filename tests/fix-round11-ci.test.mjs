@@ -18,7 +18,7 @@ const changelog = read('CHANGELOG.md');
 
 test('CI: web-ext pinned to exactly 10.10.0, never @latest', () => {
   assert.ok(ci.includes(
-    'npx --yes web-ext@10.10.0 lint --source-dir dist/firefox'),
+    'npx --yes --ignore-scripts web-ext@10.10.0 lint --source-dir firefox-build'),
     'exact pin on the lint command');
   for (const [name, text] of [['ci.yml', ci], ['README.md', readme],
                               ['CHANGELOG.md', changelog]]) {
@@ -94,7 +94,7 @@ test('CI: uses: steps have ids and outcomes in failure summaries', () => {
 });
 
 test('CI: upload-artifact fails on missing files, not a warning', () => {
-  const upload = ci.split('uses: actions/upload-artifact@v4')[1]
+  const upload = ci.split('uses: actions/upload-artifact@')[1]
     .split('- name:')[0];
   assert.ok(upload.includes('if-no-files-found: error'),
     'if-no-files-found: error on upload-artifact');

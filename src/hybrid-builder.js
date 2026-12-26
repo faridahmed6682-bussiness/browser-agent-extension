@@ -82,7 +82,7 @@
       var size = Number(e.size) || 0;
       if (size > MAX_FILE_BYTES) { errors.push('too-large:' + path); return; }
       total += size;
-      accepted.push({ path: path, size: size, method: e.method, compressedSize: e.compressedSize, localHeaderOffset: e.localHeaderOffset });
+      accepted.push({ path: path, size: size, method: e.method, compressedSize: e.compressedSize, localHeaderOffset: e.localHeaderOffset, crc32: e.crc32 });
     });
     if (total > MAX_TOTAL_BYTES) errors.push('total-too-large');
     return { ok: errors.length === 0, errors: errors, accepted: accepted, totalBytes: total };
@@ -98,6 +98,8 @@
     /(api[_-]?key|secret|password|passwd|token)\s*[:=]\s*['"][^'"]{12,}['"]/i,
     /(api[_-]?key|secret|password|passwd|token|npmAuthToken)\s*[:=]\s*[^\s'"]{12,}/i,
     /npm_[A-Za-z0-9]{20,}/, /whsec_[A-Za-z0-9]{16,}/, /rk_live_[A-Za-z0-9]{16,}/,
+    /\bext_[0-9a-fA-F]{32}\b/, /gsk_[A-Za-z0-9]{20,}/,
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
     /SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/, /Authorization:\s*Bea(?:rer)\s+[A-Za-z0-9._-]{16,}/i,
   ];
   function scanForSecrets(text) {
@@ -126,9 +128,11 @@
       var nameLen = view.getUint16(offset + 28, true);
       var extraLen = view.getUint16(offset + 30, true);
       var commentLen = view.getUint16(offset + 32, true);
+      var crc32 = view.getUint32(offset + 16, true);
       var localHeaderOffset = view.getUint32(offset + 42, true);
+      if (offset + 46 + nameLen + extraLen + commentLen > bytes.length) throw new Error('bad-zip');
       var name = dec.decode(bytes.subarray(offset + 46, offset + 46 + nameLen));
-      entries.push({ path: name, method: method, compressedSize: compressedSize, size: size, localHeaderOffset: localHeaderOffset });
+      entries.push({ path: name, method: method, compressedSize: compressedSize, size: size, localHeaderOffset: localHeaderOffset, crc32: crc32 });
       offset += 46 + nameLen + extraLen + commentLen;
     }
     return entries;
@@ -139,11 +143,36 @@
     var bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
     var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     var o = entry.localHeaderOffset;
+    if (o < 0 || o + 30 > bytes.length) throw new Error('bad-zip-entry');
     if (view.getUint32(o, true) !== 0x04034b50) throw new Error('bad-zip-entry');
     var nameLen = view.getUint16(o + 26, true);
     var extraLen = view.getUint16(o + 28, true);
+    /* Local header must name the same file as the central
+     * directory (a mismatch is a crafted zip). */
+    var localName = new TextDecoder('utf-8')
+      .decode(bytes.subarray(o + 30, o + 30 + nameLen));
+    if (entry.path && localName !== entry.path) throw new Error('bad-zip-entry');
     var start = o + 30 + nameLen + extraLen;
-    return { start: start, end: start + entry.compressedSize };
+    var end = start + entry.compressedSize;
+    if (start < 0 || end > bytes.length || end < start) throw new Error('bad-zip-entry');
+    return { start: start, end: end };
+  }
+
+  var CRC_TABLE = null;
+  function crc32Of(bytes) {
+    if (!CRC_TABLE) {
+      CRC_TABLE = [];
+      for (var n = 0; n < 256; n++) {
+        var c = n;
+        for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        CRC_TABLE[n] = c >>> 0;
+      }
+    }
+    var crc = 0xFFFFFFFF;
+    for (var i = 0; i < bytes.length; i++) {
+      crc = CRC_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
   }
 
   /* Strip a single common top folder (typical builder export). */
@@ -160,7 +189,8 @@
     isTextPath: isTextPath, validateEntryPath: validateEntryPath,
     validateEntries: validateEntries, scanForSecrets: scanForSecrets,
     parseZipCentralDirectory: parseZipCentralDirectory,
-    entryDataRange: entryDataRange, stripCommonRoot: stripCommonRoot
+    entryDataRange: entryDataRange, stripCommonRoot: stripCommonRoot,
+    crc32Of: crc32Of
   };
   if (typeof globalThis !== 'undefined') globalThis.BrowserAgentHybrid = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -116,20 +116,42 @@ export function readCheckpoint(filePath) {
 }
 
 export function isSafeWorkerUrl(rawUrl) {
-  if (!/^https?:\/\//i.test(String(rawUrl || ''))) return false;
+  /* https only, no credentials, no private/reserved host.
+   * DNS rebinding: hostnames are additionally resolved and
+   * checked in assertPublicDns() before navigation; a public
+   * name resolving to a private address is refused. (Browser
+   * navigation itself can still race DNS — documented limit;
+   * the worker runs on the user's own machine by choice.) */
+  if (!/^https:\/\//i.test(String(rawUrl || ''))) return false;
   try {
     const u = new URL(rawUrl);
+    if (u.username || u.password) return false;
     if (Logic.isPrivateHost(u.hostname)) return false;
+    if (u.hostname === 'localhost' || /\.(local|internal|localhost)$/i.test(u.hostname)) return false;
     return true;
   } catch {
     return false;
   }
 }
 
+export async function assertPublicDns(rawUrl, lookupFn) {
+  const u = new URL(rawUrl);
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  if (/^[0-9.]+$/.test(host) || host.includes(':')) {
+    return !Logic.isPrivateHost(host);
+  }
+  const lookup = lookupFn || (await import('node:dns/promises')).lookup;
+  const records = await lookup(host, { all: true, verbatim: true });
+  if (!records || !records.length) return false;
+  return records.every((r) => !Logic.isPrivateHost(r.address));
+}
+
 async function callModel(cfg, messages) {
   const endpoint = `${cfg.baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const res = await fetch(endpoint, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(60000),
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${cfg.apiKey}`
@@ -191,7 +213,11 @@ async function executeWorkerAction(page, action, snapshot) {
   const beforeUrl = page.url();
   if (action.a === 'navigate') {
     if (!isSafeWorkerUrl(action.url)) return 'blocked';
+    if (!(await assertPublicDns(action.url).catch(() => false))) return 'blocked';
     await page.goto(action.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    /* Redirect landing check: a public URL redirecting to a
+     * private/credential/http target is reported blocked. */
+    if (!isSafeWorkerUrl(page.url())) return 'blocked-redirect';
     return 'navigated';
   }
   if (action.a === 'scroll') {

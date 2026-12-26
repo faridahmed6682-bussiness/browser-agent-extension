@@ -58,7 +58,10 @@ var BrowserAgentPanelFix = (function () {
     var maxAttempts = input.maxAttempts || MAX_MODEL_ATTEMPTS;
     var laneKeyAttempts = input.laneKeyAttempts || 0;
     var maxKeys = input.maxKeysPerLane || MAX_KEYS_PER_LANE_PER_ASK;
-    var auth = status === 401 || status === 403 || status === 429;
+    var auth = status === 401 || status === 403;
+    /* 429 is usually per-project quota: trying every key of
+     * the same lane just burns the pool. Cool the key, move
+     * to the next lane. */
     var stopCooldown = status === 402 || status === 409 || status === 413;
     var cooldownMs = status === 402 ? 10 * 60 * 1000
       : status === 413 ? 5 * 60 * 1000
@@ -72,7 +75,7 @@ var BrowserAgentPanelFix = (function () {
     var transient = status === 0 || status === 408 ||
       status === 425 || status >= 500;
     var cooldown = input.kind === 'bad-json' ? 'lane'
-      : auth || status === 402 ? 'key' : 'lane';
+      : auth || status === 402 || status === 429 ? 'key' : 'lane';
     if (attempts >= maxAttempts) {
       return { action: 'stop', cooldown: cooldown,
         cooldownMs: cooldownMs, transient: transient,
@@ -83,6 +86,10 @@ var BrowserAgentPanelFix = (function () {
        * the lane, do not cool the key down. */
       return { action: 'next-lane', cooldown: cooldown,
         cooldownMs: 0, transient: false, reason: 'bad-json' };
+    }
+    if (status === 429) {
+      return { action: 'next-lane', cooldown: cooldown,
+        cooldownMs: 0, transient: false, reason: 'rate-limit' };
     }
     if (auth) {
       return laneKeyAttempts >= maxKeys
@@ -234,6 +241,18 @@ var BrowserAgentPanelFix = (function () {
   /* What may persist about a run: status/step/goal for restore after
    * the panel closes. Never lanes or keys; a sensitive goal is not
    * stored at all. */
+  /* Stored goal/history: redact key/email/phone-shaped text
+   * even when the goal was not flagged sensitive as a whole. */
+  function redactStoredText(t) {
+    var L = typeof globalThis !== 'undefined' && globalThis.BrowserAgentLogic;
+    if (L && typeof L.redactSensitiveText === 'function') {
+      return L.redactSensitiveText(t);
+    }
+    return String(t || '')
+      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[ইমেইল গোপন]')
+      .replace(/\b(?:sk|gsk|ghp|github_pat|AIza)[-_A-Za-z0-9]{8,}\b/g, '[গোপন]')
+      .replace(/\+?\d[\d\s-]{7,}\d/g, '[সংখ্যা গোপন]');
+  }
   function runStateForStorage(input) {
     input = input || {};
     var statuses = ['running', 'paused', 'done', 'ask', 'stopped',
@@ -241,7 +260,7 @@ var BrowserAgentPanelFix = (function () {
     return {
       owner: String(input.owner || ''),
       status: statuses.indexOf(input.status) !== -1 ? input.status : 'finished',
-      goal: input.sensitiveGoal ? '' : String(input.goal || '').slice(0, 500),
+      goal: input.sensitiveGoal ? '' : redactStoredText(String(input.goal || '').slice(0, 500)),
       step: input.step || 0,
       maxSteps: input.maxSteps || 0,
       startedAt: input.startedAt || 0,
@@ -250,7 +269,7 @@ var BrowserAgentPanelFix = (function () {
       pinnedTabId: input.pinnedTabId == null ? null : input.pinnedTabId,
       origin: String(input.origin || ''),
       history: (input.history || []).slice(-20).map(function (h) {
-        return String(h && h.summary || h || '').slice(0, 200);
+        return redactStoredText(String(h && h.summary || h || '').slice(0, 200));
       })
     };
   }
@@ -1422,7 +1441,7 @@ if (typeof globalThis !== 'undefined') {
     longRunMode: false,
     visionFallback: false,
     showBadges: false,
-    fastResearch: true,
+    fastResearch: false,
     compactA11y: true,
     confirmPolicy: 'standard',
     modeTab: 'browser', serverPairingId: '', codingSessionId: '',
@@ -1652,6 +1671,7 @@ if (typeof globalThis !== 'undefined') {
       }
       var res = await withTimeout(api.runtime.sendMessage({
         type: 'capture-visible-tab',
+        tabId: tab.id,
         windowId: typeof tab.windowId === 'number' ? tab.windowId : null
       }), 5000, 'capture-visible-tab');
       if (res && res.ok && Logic.sanitizeCaptureDataUrl(res.dataUrl)) {
@@ -2467,12 +2487,15 @@ if (typeof globalThis !== 'undefined') {
       liveCustom.value = data.liveModelCustom;
     }
     try {
-      var extra = await storageGet(['longRunMode', 'visionFallback', 'showBadges', 'fastResearch']);
+      var extra = await storageGet(['longRunMode', 'visionFallback', 'showBadges', 'fastResearch', 'baFastResearchOptIn']);
       state.longRunMode = !!(extra && extra.longRunMode);
       state.visionFallback = !!(extra && extra.visionFallback);
       state.showBadges = !!(extra && extra.showBadges);
-      state.fastResearch = extra && typeof extra.fastResearch === 'boolean'
-        ? extra.fastResearch : true;
+      /* Opt-in migration: fast research used to default ON, so
+       * a stored true from that era is not consent. Only an
+       * explicit toggle after this change (marker) enables it. */
+      state.fastResearch = !!(extra && extra.baFastResearchOptIn &&
+        extra.fastResearch === true);
       var longEl = $('longRunMode');
       if (longEl) longEl.checked = state.longRunMode;
       var visEl = $('visionFallback');
@@ -3563,6 +3586,7 @@ if (typeof globalThis !== 'undefined') {
       state.previewCaptureAt = now;
       var res = await withTimeout(api.runtime.sendMessage({
         type: 'capture-visible-tab',
+        tabId: t.id,
         windowId: typeof t.windowId === 'number' ? t.windowId : null
       }), 5000, 'capture-visible-tab').catch(function () { return null; });
       if (res && res.ok && res.dataUrl) updatePreview(t, res.dataUrl);
@@ -4057,7 +4081,12 @@ if (typeof globalThis !== 'undefined') {
         resolve(false);
         return;
       }
-      state.activeCardId += 1;
+      state.activeCardId = 'card-' + Date.now().toString(36) + '-' +
+        Math.random().toString(36).slice(2, 12) +
+        (typeof crypto !== 'undefined' && crypto.getRandomValues
+          ? '-' + Array.from(crypto.getRandomValues(new Uint8Array(6)))
+              .map(function (b) { return b.toString(16).padStart(2, '0'); }).join('')
+          : '');
       var thisCardId = state.activeCardId;
       state.activeCardKind = kind;
       card.textContent = '';
@@ -4175,7 +4204,14 @@ if (typeof globalThis !== 'undefined') {
       card.appendChild(p); card.appendChild(detail);
       if (destWarn) card.appendChild(destWarn);
       card.appendChild(row);
-      miniAction('confirm', 'অনুমতি দিন: "' + Logic.cleanText(opts.label || '', 60) + '"', {
+      /* Safe default focus: Enter/Space must not approve. */
+      try { no.focus(); } catch (e) {}
+      miniAction('confirm',
+        (opts.tier === 'red' ? 'উচ্চ ঝুঁকি — প্যানেলে দেখুন: ' : 'অনুমতি দিন: ') +
+        '"' + Logic.cleanText(opts.label || '', 60) + '"' +
+        (opts.origin ? ' · সাইট: ' + Logic.cleanText(opts.origin, 60) : '') +
+        (opts.destination ? ' · যাবে: ' + Logic.cleanText(opts.destination, 80) : '') +
+        (opts.text ? ' · লেখা: "' + Logic.cleanText(opts.text, 60) + '"' : ''), {
         cardId: state.activeCardId,
         tier: opts.tier || 'yellow',
         allowSessionApprove: opts.allowSessionApprove === true
@@ -4473,8 +4509,20 @@ if (typeof globalThis !== 'undefined') {
           log('থামার নির্দেশে নিশ্চিতকরণের কার্ডটা নিরাপদভাবে বন্ধ করা হলো।', 'step');
         }
         if (res.action === 'queued') {
-          log('থামার নির্দেশ কিউতে আছে। ' + queuedNote, 'step');
-          miniStep('থামার নির্দেশ পেয়েছি — এই ধাপ শেষেই থামব');
+          /* Stop is not queued behind execution: flag + abort
+           * now, and tell the content script, so no further
+           * click/type/submit starts after this point. */
+          state.stopRequested = true;
+          if (state.abort) state.abort.abort();
+          if (state.lastTabId != null && api.tabs && api.tabs.sendMessage) {
+            try {
+              Promise.resolve(api.tabs.sendMessage(state.lastTabId,
+                { type: 'stop', runId: state.activeRunId || null }))
+                .catch(function () {});
+            } catch (e) {}
+          }
+          log('থামার নির্দেশ পেয়েছি — এখনই থামানো হচ্ছে, নতুন কোনো ধাপ শুরু হবে না।', 'step');
+          miniStep('থামানো হচ্ছে…');
         } else {
           /* Safe stop: no content 'stop' message and no card
            * resolve — nothing is executing or gated right now, the
@@ -5196,7 +5244,8 @@ if (typeof globalThis !== 'undefined') {
         if (state.stopRequested) return { ok: false, reason: 'stopped' };
         var timeout = Math.min(20000, Logic.modelTimeoutMs(deadline, Date.now(), 20000));
         if (timeout <= 0) return { ok: false, reason: 'deadline' };
-        var req = Logic.buildGeminiSearchGroundingRequest({ key: keys[ki], model: models[mi] }, goal);
+        var req = Logic.buildGeminiSearchGroundingRequest(
+          { key: keys[ki], model: models[mi], verifiedGeminiKey: true }, goal);
         if (!req) continue;
         var controller = new AbortController();
         var timer = setTimeout(function () { controller.abort(); }, timeout);
@@ -6134,11 +6183,18 @@ if (typeof globalThis !== 'undefined') {
         /* Confirmation: consequential click/submit, payment/delete
          * even in Allow mode, and risky navigate (cross-origin,
          * private/LAN, credential URL, http). Block origin blocks. */
+        var switchTargetUrl = '';
+        if (action.a === 'switch_tab') {
+          var switchTabInfo = await tabOp(api.tabs.get(action.tabId), 'tabs.get')
+            .catch(function () { return null; });
+          switchTargetUrl = switchTabInfo && switchTabInfo.url || '';
+        }
         var decision = Logic.confirmationDecision({
           action: action, target: target, mode: mode,
           origin: origin, currentUrl: tab.url, siteModes: runSettings.siteModes,
           createdTabIds: agentCreatedTabIds,
-          confirmPolicy: state.confirmPolicy
+          confirmPolicy: state.confirmPolicy,
+          targetTabUrl: switchTargetUrl
         });
         if (replay && (decision.confirm || decision.blocked)) {
           /* A cached step that now needs confirmation is not replayed
@@ -6397,7 +6453,9 @@ if (typeof globalThis !== 'undefined') {
         } else {
           result = await sendToTab(tab.id, {
             type: 'execute', action: action, snapshotId: snapshot.snapshotId,
-            runId: runId, deadline: deadline
+            runId: runId, deadline: deadline,
+            executeId: String(runId || 'run') + '-' + step + '-' +
+              snapshot.snapshotId + '-' + sig
           }, { beforeUrl: tab.url });
           if (stopped()) return;
           if (result && result.stopped) { log('থামানো হয়েছে।', 'err'); return; }
@@ -6709,6 +6767,14 @@ if (typeof globalThis !== 'undefined') {
    * action or null (caller falls back to bulk-key lanes). */
   async function askServerLane(messages, deadline) {
     if (!Nexus || !state.serverPairingId) return null;
+    /* Screenshots go only to the user's chosen provider lane,
+     * never to the developer server free lane. */
+    var hasImage = (messages || []).some(function (m) {
+      return m && Array.isArray(m.content) && m.content.some(function (part) {
+        return part && (part.type === 'image_url' || part.image_url);
+      });
+    });
+    if (hasImage) return null;
     var timeout = Logic.modelTimeoutMs(deadline, Date.now(), 30000);
     if (timeout <= 0) return null;
     var controller = new AbortController();
@@ -7382,6 +7448,12 @@ if (typeof globalThis !== 'undefined') {
             chunks.forEach(function (c) { merged.set(c, off); off += c.length; });
             text = new TextDecoder().decode(merged);
           } else { skipped.push(path); continue; }
+          /* CRC32 from the central directory must match the
+           * decompressed bytes (corrupt/crafted zip guard). */
+          if (typeof e.crc32 === 'number' && HY.crc32Of &&
+              HY.crc32Of(new TextEncoder().encode(text)) !== (e.crc32 >>> 0)) {
+            throw new Error('ZIP CRC মেলেনি: ' + path);
+          }
           if (text.length > 2 * 1024 * 1024) throw new Error('ফাইল ২MB-এর বেশি: ' + path);
           actualTotal += text.length;
           if (actualTotal > 50 * 1024 * 1024) throw new Error('সব ফাইল মিলিয়ে ৫০MB-এর বেশি।');
@@ -7404,21 +7476,74 @@ if (typeof globalThis !== 'undefined') {
       var repo = ($('gh-repo') || {}).value || cwState.repo;
       var branch = ($('gh-branch') || {}).value || cwState.branch || 'main';
       if (!repo) { hybridStatus('আগে উপরে GitHub repo বেছে নিন।'); return; }
-      if (!window.confirm(hybridFiles.length + 'টি ফাইল ' + repo + ' (' + branch + ')-এ push করবেন?')) return;
+      /* Diff preview first: new / changed / unchanged counts
+       * against the branch, shown before anything is pushed. */
       pushBtn2.disabled = true;
-      var done = 0;
+      hybridStatus('Diff দেখা হচ্ছে…');
+      var diffNew = 0, diffChanged = 0, diffSame = 0;
+      for (var di = 0; di < hybridFiles.length; di++) {
+        var df = hybridFiles[di];
+        var denc = df.path.split('/').map(encodeURIComponent).join('/');
+        var dcur = await sendBg({ type: 'github-api', method: 'GET', path: '/repos/' + repo + '/contents/' + denc + '?ref=' + encodeURIComponent(branch) });
+        if (!dcur.ok || !dcur.data || !dcur.data.content) { diffNew++; continue; }
+        var existing = '';
+        try { existing = GH.decodeBase64Utf8(String(dcur.data.content)); } catch (e) {}
+        if (existing === df.content) diffSame++; else diffChanged++;
+      }
+      var diffSummary = 'নতুন ' + diffNew + ' · বদলাবে ' + diffChanged +
+        ' · একই আছে ' + diffSame + ' (মোট ' + hybridFiles.length + ')';
+      if (!window.confirm(hybridFiles.length + 'টি ফাইল ' + repo + ' (' + branch + ')-এ এক কমিটে push করবেন?\n' + diffSummary)) {
+        pushBtn2.disabled = false;
+        hybridStatus('Push বাতিল। ' + diffSummary);
+        return;
+      }
+      /* Atomic push: blobs -> tree -> commit -> ref update.
+       * The branch ref moves only in the last step, so a
+       * failure midway leaves the repo untouched (no partial
+       * import). */
+      var refRes = await sendBg({ type: 'github-api', method: 'GET',
+        path: '/repos/' + repo + '/git/ref/heads/' + branch.split('/').map(encodeURIComponent).join('/') });
+      var baseSha = refRes.ok && refRes.data && refRes.data.object && refRes.data.object.sha;
+      if (!baseSha) { hybridStatus('Branch-এর HEAD পাওয়া যায়নি — push হয়নি, repo অপরিবর্তিত।'); pushBtn2.disabled = false; return; }
+      var treeEntries = [];
       for (var i = 0; i < hybridFiles.length; i++) {
         var f = hybridFiles[i];
-        var enc = f.path.split('/').map(encodeURIComponent).join('/');
-        var cur = await sendBg({ type: 'github-api', method: 'GET', path: '/repos/' + repo + '/contents/' + enc + '?ref=' + encodeURIComponent(branch) });
-        var payload = { message: 'Import website from external builder: ' + f.path, content: GH.encodeUtf8Base64(f.content), branch: branch };
-        if (cur.ok && cur.data && cur.data.sha) payload.sha = cur.data.sha;
-        var res = await sendBg({ type: 'github-api', method: 'PUT', path: '/repos/' + repo + '/contents/' + enc, body: payload });
-        if (!res.ok) { hybridStatus('Push থেমেছে ' + f.path + '-এ (' + done + '/' + hybridFiles.length + ' হয়েছে)। কারণ: ' + (res.status || res.error || 'অজানা')); pushBtn2.disabled = false; return; }
-        done++;
-        hybridStatus('Push চলছে… ' + done + '/' + hybridFiles.length);
+        var blob = await sendBg({ type: 'github-api', method: 'POST',
+          path: '/repos/' + repo + '/git/blobs',
+          body: { content: GH.encodeUtf8Base64(f.content), encoding: 'base64' } });
+        if (!blob.ok || !blob.data || !blob.data.sha) {
+          hybridStatus('Push থেমেছে ' + f.path + '-এ — branch অপরিবর্তিত (আংশিক push হয়নি)। কারণ: ' + (blob.status || blob.error || 'অজানা'));
+          pushBtn2.disabled = false; return;
+        }
+        treeEntries.push({ path: f.path, mode: '100644', type: 'blob', sha: blob.data.sha });
+        hybridStatus('Push তৈরি হচ্ছে… ' + (i + 1) + '/' + hybridFiles.length);
       }
-      hybridStatus('✓ Push শেষ: ' + done + ' ফাইল ' + repo + ' (' + branch + ')। এখন Actions/deploy দেখুন; fix লাগলে কোডিং মোডে বলুন।');
+      var baseCommit = await sendBg({ type: 'github-api', method: 'GET',
+        path: '/repos/' + repo + '/git/commits/' + baseSha });
+      var baseTree = baseCommit.ok && baseCommit.data && baseCommit.data.tree &&
+        baseCommit.data.tree.sha;
+      if (!baseTree) { hybridStatus('Base tree পাওয়া যায়নি — branch অপরিবর্তিত।'); pushBtn2.disabled = false; return; }
+      var treeRes = await sendBg({ type: 'github-api', method: 'POST',
+        path: '/repos/' + repo + '/git/trees',
+        body: { base_tree: baseTree, tree: treeEntries } });
+      if (!treeRes.ok || !treeRes.data || !treeRes.data.sha) {
+        hybridStatus('Tree তৈরি হয়নি — branch অপরিবর্তিত।'); pushBtn2.disabled = false; return;
+      }
+      var commitRes = await sendBg({ type: 'github-api', method: 'POST',
+        path: '/repos/' + repo + '/git/commits',
+        body: { message: 'Import website from external builder (' + hybridFiles.length + ' files)', tree: treeRes.data.sha, parents: [baseSha] } });
+      if (!commitRes.ok || !commitRes.data || !commitRes.data.sha) {
+        hybridStatus('Commit তৈরি হয়নি — branch অপরিবর্তিত।'); pushBtn2.disabled = false; return;
+      }
+      var updRes = await sendBg({ type: 'github-api', method: 'PATCH',
+        path: '/repos/' + repo + '/git/refs/heads/' + branch.split('/').map(encodeURIComponent).join('/'),
+        body: { sha: commitRes.data.sha, force: false } });
+      if (!updRes.ok) {
+        hybridStatus('Branch update হয়নি (অন্য কেউ push করে থাকতে পারে) — আবার চেষ্টা করুন।');
+        pushBtn2.disabled = false; return;
+      }
+      var done = hybridFiles.length;
+      hybridStatus('✓ Push শেষ (এক কমিট): ' + done + ' ফাইল ' + repo + ' (' + branch + ')। ' + diffSummary + '। এখন Actions/deploy দেখুন; fix লাগলে কোডিং মোডে বলুন।');
       log('✓ Hybrid import push শেষ: ' + repo, 'done');
     });
   }
@@ -7456,6 +7581,19 @@ if (typeof globalThis !== 'undefined') {
       cwState.connected = true;
       cwState.tokenMasked = GH ? GH.maskToken(tok) : '••••';
       updateGhStatus('✓ ' + me.data.login + ' (' + cwState.tokenMasked + ')');
+      /* Token lifecycle: warn on over-broad scopes / no expiry.
+       * Fine-grained, single-repo, expiring tokens are safest;
+       * logout here only removes the local copy — revoke on
+       * GitHub to kill the token itself. */
+      var scopes = String(me.scopes || '');
+      if (/(^|,\s*)(repo|admin:|delete_repo|workflow|user)(,|$)/.test(scopes)) {
+        log('⚠️ এই টোকেনের scope অনেক বড় (' + scopes + ')। শুধু দরকারি repo-তে সীমিত fine-grained টোকেন ব্যবহার করুন, মেয়াদসহ।', 'err');
+      }
+      if (me.tokenExpires) {
+        log('টোকেনের মেয়াদ শেষ: ' + me.tokenExpires, 'step');
+      } else {
+        log('টোকেনের মেয়াদ জানা যায়নি — GitHub-এ মেয়াদসহ টোকেন বানানো নিরাপদ। লগআউট শুধু এই ডিভাইস থেকে মুছে; টোকেন বাতিল করতে GitHub Settings থেকে revoke করুন।', 'step');
+      }
       log('✓ GitHub যুক্ত হয়েছে: ' + me.data.login, 'done');
       loadGithubRepos();
     });
@@ -7822,7 +7960,7 @@ if (typeof globalThis !== 'undefined') {
       state.serverPairingId = '';
       await storageSet({ baServerPairingId: '', baServerToken: '' }).catch(function () {});
       updatePairStatus();
-      log('সার্ভার থেকে লগআউট করা হয়েছে।', 'step');
+      log('সার্ভার থেকে লগআউট করা হয়েছে (এই ডিভাইসের টোকেন মুছে গেছে; সার্ভারের দিক থেকে টোকেন বাতিল করতে ওয়েবসাইটের সেটিংস থেকে pairing revoke করুন)।', 'step');
     });
     var guideDone = $('guide-done');
     if (guideDone) guideDone.addEventListener('click', function () {
@@ -8197,6 +8335,8 @@ if (typeof globalThis !== 'undefined') {
       if (msg && msg.type === 'voice-command' &&
           typeof msg.text === 'string') {
         handleVoiceText(msg.text, { autoStart: true });
+      } else if (msg && msg.type === 'mini-open-panel') {
+        bringPanelToFront();
       } else if (msg && msg.type === 'mini-stop') {
         /* Mini "বন্ধ" is the hard/safe boundary stop, like voice
          * থামো — never the থামুন pause. */
@@ -9361,7 +9501,8 @@ if (typeof globalThis !== 'undefined') {
   if (fastResearchEl) {
     fastResearchEl.addEventListener('change', function () {
       state.fastResearch = !!fastResearchEl.checked;
-      storageSet({ fastResearch: state.fastResearch }).catch(function () {});
+      storageSet({ fastResearch: state.fastResearch,
+        baFastResearchOptIn: true }).catch(function () {});
     });
   }
   var compactA11yEl = $('compactA11y');

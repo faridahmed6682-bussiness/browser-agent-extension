@@ -99,7 +99,7 @@ test('research notes deduplicate by URL, cap length, and feed into buildMessages
 
 test('Gemini Search Grounding builder keeps key in header and parses safe sources', () => {
   const req = Logic.buildGeminiSearchGroundingRequest(
-    { key: 'AIzaTestKey123456', model: 'gemini-2.5-flash' },
+    { key: 'AIzaTestKey123456', model: 'gemini-2.5-flash', verifiedGeminiKey: true },
     'সেরা ব্রাউজার অটোমেশন এক্সটেনশন তুলনা করো'
   );
   assert.ok(req.url.includes('generativelanguage.googleapis.com'));
@@ -124,8 +124,8 @@ test('Gemini Search Grounding builder keeps key in header and parses safe source
 });
 
 test('panel exposes fastResearch toggle and handles multi-tab + fetch_page', () => {
-  assert.match(panelHtml, /id="fastResearch" type="checkbox" checked/);
-  assert.match(panelJs, /fastResearch: true,/);
+  assert.doesNotMatch(panelHtml, /id="fastResearch" type="checkbox" checked/);
+  assert.match(panelJs, /fastResearch: false,/);
   assert.match(panelJs, /function fetchPublicPageSafe/);
   assert.match(panelJs, /function runGeminiGroundedResearch/);
   assert.match(panelJs, /action\.a === 'new_tab'/);

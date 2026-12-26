@@ -196,7 +196,7 @@ test('redirect error, legacy binding, captured expiry/reuse, host access, CI gat
   assert.match(panel, /\.catch\(function \(\) \{ return false; \}\)/, 'ensureHostAccess catch false');
   assert.ok(!ci.includes('grep -RIn'), 'CI secret gate never prints matched lines');
   assert.match(ci, /grep -Rq/);
-  assert.match(ci, /not pinned to a full/, 'action pinning note');
+  assert.match(ci, /pinned to full commit SHAs/, 'action pinning note');
   assert.match(panel, /res\.deadline \|\| Date\.now\(\) >= deadline\) return \{ ok: false, error: 'deadline' \}/,
     'deadline abort before cooldown');
   assert.match(panel, /clearKeyCooldown\(state\.cooldowns, bound, k\)/, 'key fix clears cooldown');

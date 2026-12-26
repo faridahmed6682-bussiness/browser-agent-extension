@@ -108,10 +108,13 @@ test('pause extends deadline, total extension capped', () => {
 test('failover budget: caps, lane skip on non-auth, key only on auth', () => {
   const d = (status, extra = {}) => Fix.failoverDecision(
     { status, kind: 'http', attempts: 1, laneKeyAttempts: 1, ...extra });
-  for (const s of [401, 403, 429]) {
+  for (const s of [401, 403]) {
     assert.equal(d(s).action, 'next-key', String(s));
     assert.equal(d(s).cooldown, 'key', String(s));
   }
+  /* 429 = per-project quota: cool the key, skip the lane. */
+  assert.equal(d(429).action, 'next-lane');
+  assert.equal(d(429).cooldown, 'key');
   for (const s of [0, 400, 404, 408, 422, 500, 503]) {
     assert.equal(d(s).action, 'next-lane', String(s));
     assert.equal(d(s).cooldown, 'lane', String(s));

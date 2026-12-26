@@ -524,19 +524,40 @@ if (typeof globalThis !== 'undefined') {
           return;
         }
         var winId = typeof msg.windowId === 'number' ? msg.windowId : null;
-        try {
-          var capP = winId != null
-            ? api.tabs.captureVisibleTab(winId, { format: 'jpeg', quality: 60 })
-            : api.tabs.captureVisibleTab({ format: 'jpeg', quality: 60 });
-          Promise.resolve(capP).then(function (dataUrl) {
-            var ok = typeof dataUrl === 'string' && /^data:image\/(jpeg|png);base64,/.test(dataUrl);
-            sendResponse(ok ? { ok: true, dataUrl: dataUrl } : { ok: false, error: 'bad-capture' });
-          }).catch(function () {
-            sendResponse({ ok: false, error: 'capture-failed' });
-          });
-        } catch (e) {
-          sendResponse({ ok: false, error: 'capture-failed' });
+        var capTabId = typeof msg.tabId === 'number' ? msg.tabId : null;
+        /* Wrong-tab guard: captureVisibleTab grabs whatever tab
+         * is active in the window. Require the exact work tab,
+         * verify it is the active web tab in that window before
+         * AND after capture; a switch mid-capture discards the
+         * image instead of sending another tab's screenshot. */
+        if (capTabId == null || winId == null || !api.tabs.get) {
+          sendResponse({ ok: false, error: 'capture-tab-required' });
+          return;
         }
+        var verifyTab = function () {
+          return Promise.resolve(api.tabs.get(capTabId)).then(function (t) {
+            return !!(t && t.active === true && t.windowId === winId &&
+              /^https?:\/\//.test(t.url || ''));
+          }).catch(function () { return false; });
+        };
+        verifyTab().then(function (beforeOk) {
+          if (!beforeOk) {
+            sendResponse({ ok: false, error: 'capture-wrong-tab' });
+            return null;
+          }
+          return Promise.resolve(api.tabs.captureVisibleTab(winId,
+            { format: 'jpeg', quality: 60 })).then(function (dataUrl) {
+            return verifyTab().then(function (afterOk) {
+              var ok = afterOk && typeof dataUrl === 'string' &&
+                /^data:image\/(jpeg|png);base64,/.test(dataUrl) &&
+                dataUrl.length < 4000000;
+              sendResponse(ok ? { ok: true, dataUrl: dataUrl }
+                : { ok: false, error: afterOk ? 'bad-capture' : 'capture-wrong-tab' });
+            });
+          });
+        }).catch(function () {
+          sendResponse({ ok: false, error: 'capture-failed' });
+        });
         return true;
       }
       if (msg.type === 'github-device-start' || msg.type === 'github-device-poll' || msg.type === 'github-device-status' || msg.type === 'github-device-cancel' || msg.type === 'github-api') {
@@ -548,6 +569,15 @@ if (typeof globalThis !== 'undefined') {
         var GH = globalThis.BrowserAgentGitHub;
         if (!GH) { sendResponse({ ok: false, error: 'missing-helper' }); return; }
         if (msg.type === 'github-device-start') {
+          if (ghDevice && ghDevice.status === 'pending' &&
+              Date.now() < (ghDevice.expiresAt || 0)) {
+            /* A flow is already pending: return it instead of
+             * racing a second device_code over the first. */
+            var pendingOut = ghDevicePublic();
+            pendingOut.ok = true;
+            sendResponse(pendingOut);
+            return;
+          }
           var startGeneration = ++ghDeviceGeneration;
           var cid = GH.DEFAULT_CLIENT_ID;
           if (!GH.isValidClientId(cid)) { sendResponse({ ok: false, error: 'bad-client-id' }); return; }
@@ -627,8 +657,20 @@ if (typeof globalThis !== 'undefined') {
           var getTok = ghStore
             ? Promise.resolve(ghStore.get(['baGithubToken'])).then(function (d) { return (d && d.baGithubToken) || ''; })
             : Promise.resolve('');
+          var bodyJson = '';
+          if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+            try { bodyJson = JSON.stringify(msg.body || {}); } catch (e) { bodyJson = ''; }
+            if (!bodyJson || bodyJson.length > 3000000) {
+              sendResponse({ ok: false, status: 413, error: 'body-too-large' });
+              return;
+            }
+          }
           getTok.then(function (tok) {
             if (!tok) { sendResponse({ ok: false, status: 401, error: 'not-connected' }); return; }
+            var apiController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            var apiTimer = apiController
+              ? setTimeout(function () { apiController.abort(); }, 30000) : null;
+            var clearApiTimer = function () { if (apiTimer) clearTimeout(apiTimer); };
             var isLogs = /\/actions\/jobs\/\d+\/logs$/.test(path);
             var headers = {
               'Accept': 'application/vnd.github+json',
@@ -640,11 +682,12 @@ if (typeof globalThis !== 'undefined') {
               headers: headers,
               credentials: 'omit',
               redirect: isLogs ? 'manual' : 'error',
-              referrerPolicy: 'no-referrer'
+              referrerPolicy: 'no-referrer',
+              signal: apiController ? apiController.signal : undefined
             };
-            if (method === 'POST' || method === 'PUT') {
+            if (bodyJson) {
               headers['Content-Type'] = 'application/json';
-              fetchOpts.body = JSON.stringify(msg.body || {});
+              fetchOpts.body = bodyJson;
             }
             return fetch(GH.API_ORIGIN + path, fetchOpts).then(function (r) {
               if (isLogs && (r.status === 301 || r.status === 302 || r.status === 303 || r.status === 307)) {
@@ -657,23 +700,32 @@ if (typeof globalThis !== 'undefined') {
                 } catch (e) { safeLogHost = false; }
                 if (!safeLogHost) { sendResponse({ ok: false, status: r.status, error: 'blocked-log-redirect' }); return; }
                 /* Never forward GitHub Authorization header to blob storage redirect. */
-                return fetch(loc, { method: 'GET', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' })
+                return fetch(loc, { method: 'GET', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: apiController ? apiController.signal : undefined })
                   .then(function (lr) {
                     return lr.text().then(function (txt) {
+                      clearApiTimer();
                       sendResponse({ ok: lr.ok, status: lr.status, text: GH.extractFailedLogSummary(txt, 50) });
                     });
                   });
               }
               if (isLogs) {
                 return r.text().then(function (txt) {
+                  clearApiTimer();
                   sendResponse({ ok: r.ok, status: r.status, text: GH.extractFailedLogSummary(txt, 50) });
                 });
               }
               return r.json().catch(function () { return null; }).then(function (data) {
+                clearApiTimer();
                 sendResponse({
                   ok: r.ok,
                   status: r.status,
                   data: data,
+                  /* Token lifecycle: surface scopes + expiry so
+                   * the panel can warn on over-broad PATs. */
+                  scopes: r.headers && r.headers.get
+                    ? (r.headers.get('x-oauth-scopes') || '') : '',
+                  tokenExpires: r.headers && r.headers.get
+                    ? (r.headers.get('github-authentication-token-expiration') || '') : '',
                   error: r.ok ? '' : ('http-' + r.status)
                 });
               });

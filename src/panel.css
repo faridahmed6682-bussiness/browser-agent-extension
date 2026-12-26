@@ -400,6 +400,13 @@ h2 {
 
 /* Confirmation / Pause / Choice Card */
 #card {
+  /* Sticky so the gate is never off-screen on a 360px phone;
+   * scrollable when destination text is long. */
+  position: sticky;
+  bottom: 8px;
+  z-index: 60;
+  max-height: 70vh;
+  overflow-y: auto;
   border: 1px solid var(--warn-border);
   border-radius: var(--radius-md);
   background: var(--warn-bg);
@@ -429,7 +436,8 @@ h2 {
 }
 
 #card button {
-  flex: 1 1 120px;
+  flex: 1 1 100px;
+  min-height: 44px;
   background: var(--bg-surface);
   border-color: var(--border-strong);
   color: var(--text);
@@ -2222,3 +2230,12 @@ html[data-theme="light"] .bottom-nav-btn.is-active {
   }
 }
 
+
+/* Bulk API keys are masked while pasting (never shown in plain
+ * text on screen / screenshots). */
+textarea[data-key="bulkKeys"] { -webkit-text-security: disc; }
+@media (max-width: 400px) {
+  #card { padding: 10px; }
+  #card .row { flex-wrap: wrap; }
+  #card button { flex: 1 1 45%; }
+}

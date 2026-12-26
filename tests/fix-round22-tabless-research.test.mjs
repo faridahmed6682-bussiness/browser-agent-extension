@@ -63,9 +63,9 @@ test('buildTablessResearchMessages forbids opening tabs or navigating and enforc
   assert.match(msgs[1].content, /প্রাপ্ত পাবলিক লিংক/);
 });
 
-test('panel defaults fastResearch ON, rotates grounding keys, and isolates tabless research from tab activation', () => {
-  assert.match(panelHtml, /id="fastResearch" type="checkbox" checked/);
-  assert.match(panelJs, /fastResearch: true,/);
+test('panel defaults fastResearch OFF (opt-in), rotates grounding keys, and isolates tabless research from tab activation', () => {
+  assert.doesNotMatch(panelHtml, /id="fastResearch" type="checkbox" checked/);
+  assert.match(panelJs, /fastResearch: false,/);
   assert.match(panelJs, /function runTablessFetchResearch/);
   assert.match(panelJs, /var tablessResearch = !localAction && state\.fastResearch/);
   assert.ok(panelJs.indexOf('if (tablessResearch) {') > 0);

@@ -18,7 +18,7 @@
 // crx_id = first 16 bytes of SHA-256(public_key DER).
 // Signed payload: "CRX3 SignedData\0" + uint32le len(signed_header_data)
 //   + signed_header_data + zip bytes.
-import { createHash, createSign, createVerify, generateKeyPairSync } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, createSign, createVerify, generateKeyPairSync } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -148,13 +148,24 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(2);
   }
   const zipBytes = readFileSync(zipPath);
-  // Ephemeral keypair: generated here, used once, never printed or saved.
-  const { crx, extensionId } = packCrx(zipBytes);
+  // Stable ID when CRX_SIGNING_KEY (PEM private key, CI secret)
+  // is set: same extension ID every release, update continuity.
+  // Without it, an ephemeral keypair is generated, used once,
+  // never printed or saved — and the ID changes every release.
+  let keyPair = null;
+  let stable = false;
+  if (process.env.CRX_SIGNING_KEY) {
+    const privateKey = createPrivateKey(process.env.CRX_SIGNING_KEY);
+    keyPair = { privateKey, publicKey: createPublicKey(privateKey) };
+    stable = true;
+  }
+  const { crx, extensionId } = packCrx(zipBytes, keyPair || undefined);
   if (!verifyCrx(crx)) {
     console.error('FAIL: packed crx does not verify');
     process.exit(1);
   }
   writeFileSync(outPath, crx);
   console.log(`packed ${outPath} (${crx.length} bytes, Cr24 v3, extension id ${extensionId}; ` +
-    'ephemeral key — id changes every release, no update continuity)');
+    (stable ? 'stable signing key — same id every release)'
+      : 'ephemeral key — id changes every release, no update continuity; set CRX_SIGNING_KEY secret for a stable id)'));
 }

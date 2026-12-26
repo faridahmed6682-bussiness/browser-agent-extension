@@ -4,7 +4,10 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const HOST = '0.0.0.0';
+/* Preview only: bind loopback by default. The panel shim holds
+ * API keys in page memory; serving it on the LAN over plain
+ * HTTP would expose them. HOST env override is explicit. */
+const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT = __dirname;
 const SRC_DIR = path.join(ROOT, 'src');
@@ -32,22 +35,15 @@ const EXT_SHIM_JS = `'use strict';
   var PREFIX = 'ba_ext_preview:';
   var memStore = Object.create(null);
 
+  /* Memory ONLY: preview must never persist keys/tokens to
+   * localStorage in plain text on an http origin. Reloading
+   * the preview clears settings by design. */
   function readKey(key) {
-    try {
-      var raw = globalThis.localStorage.getItem(PREFIX + key);
-      return raw === null ? undefined : JSON.parse(raw);
-    } catch (e) {
-      return memStore[key];
-    }
+    return memStore[key];
   }
 
   function writeKey(key, value) {
     memStore[key] = value;
-    try {
-      globalThis.localStorage.setItem(PREFIX + key, JSON.stringify(value));
-    } catch (e) {
-      /* fallback to in-memory store */
-    }
   }
 
   function readAllKeys() {
@@ -55,16 +51,6 @@ const EXT_SHIM_JS = `'use strict';
     for (var k in memStore) {
       if (Object.prototype.hasOwnProperty.call(memStore, k)) out[k] = memStore[k];
     }
-    try {
-      for (var i = 0; i < globalThis.localStorage.length; i++) {
-        var lk = globalThis.localStorage.key(i);
-        if (lk && lk.indexOf(PREFIX) === 0) {
-          var key = lk.slice(PREFIX.length);
-          var val = readKey(key);
-          if (val !== undefined) out[key] = val;
-        }
-      }
-    } catch (e) {}
     return out;
   }
 
@@ -178,6 +164,9 @@ function serveFile(res, filePath) {
     res.writeHead(200, {
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
     });
     res.end(data);
   });

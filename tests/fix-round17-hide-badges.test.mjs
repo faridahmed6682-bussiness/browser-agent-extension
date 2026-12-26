@@ -17,7 +17,7 @@ test('panel exposes opt-in showBadges setting defaulting to false', () => {
   assert.match(panelHtml, /id="showBadges" type="checkbox"/);
   assert.doesNotMatch(panelHtml, /id="showBadges"[^>]*checked/);
   assert.match(panelJs, /showBadges: false,/);
-  assert.match(panelJs, /storageGet\(\['longRunMode', 'visionFallback', 'showBadges', 'fastResearch'\]\)/);
+  assert.match(panelJs, /storageGet\(\['longRunMode', 'visionFallback', 'showBadges', 'fastResearch', 'baFastResearchOptIn'\]\)/);
   assert.match(panelJs, /type: 'set-show-badges', enabled: true/);
   assert.match(panelJs, /type: 'set-show-badges', enabled: state\.showBadges/);
 });

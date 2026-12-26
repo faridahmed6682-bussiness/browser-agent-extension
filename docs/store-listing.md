@@ -33,7 +33,7 @@ holds store-specific fields. Real screenshots are later
 - Summary (≤132 chars): from `docs/listing-text.md` §3খ verbatim
   (single source — do not maintain a second copy here).
 - Description: adapt `docs/listing-text.md` §4 English; mention side
-  panel, Chrome 121+, no developer server, no telemetry.
+  panel, Chrome 121+, optional pairing server (free lane/coding), no telemetry.
 - Category: Productivity. Language: Bengali + English.
 - Single purpose: user-instructed page actions with the user's own
   model provider/API key.

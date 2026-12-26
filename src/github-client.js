@@ -23,6 +23,13 @@
     { method: 'POST', re: /^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/git\/refs$/ },
     { method: 'PUT', re: /^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/contents\/[^?#]+$/ },
     { method: 'POST', re: /^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pulls$/ },
+    /* Atomic hybrid push: blobs -> tree -> commit -> ref update
+     * (single commit, ref moves only at the end). */
+    { method: 'POST', re: /^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/git\/blobs$/ },
+    { method: 'POST', re: /^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/git\/trees$/ },
+    { method: 'POST', re: /^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/git\/commits$/ },
+    { method: 'GET', re: /^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/git\/commits\/[a-f0-9]{40}$/ },
+    { method: 'PATCH', re: /^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/git\/refs\/heads\/[A-Za-z0-9._/-]+$/ },
     { method: 'GET', re: /^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/actions\/runs(\?.*)?$/ },
     { method: 'GET', re: /^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/actions\/runs\/\d+\/jobs(\?.*)?$/ },
     { method: 'GET', re: /^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/actions\/jobs\/\d+\/logs$/ }
@@ -63,7 +70,10 @@
     var m = String(method || 'GET').toUpperCase();
     var p = String(path || '');
     if (!p.startsWith('/') || p.indexOf('..') !== -1 || p.indexOf('\\') !== -1) return false;
-    if (/%(2e|5c)/i.test(p)) return false;
+    if (p.length > 600 || /[\x00-\x1f\x7f#]/.test(p)) return false;
+    /* Encoded separators/dots must not smuggle traversal past
+     * the allowlist regexes. */
+    if (/%(2e|5c|2f|00)/i.test(p)) return false;
     if (p.indexOf('//') !== -1) return false;
     return ALLOWED_API_PATTERNS.some(function (rule) {
       return rule.method === m && rule.re.test(p);

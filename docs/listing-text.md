@@ -9,7 +9,7 @@
 ## ১. GitHub Repo Description (এক লাইন)
 
 **English (প্রস্তাবিত):**
-> Browser agent extension for Lemur/Firefox Android & desktop Chrome — reads the current page and acts on it using your own AI provider and API key. No developer server; your API key stays on your device.
+> Browser agent extension for Lemur/Firefox Android & desktop Chrome — reads the current page and acts on it using your own AI provider and API key. Optional pairing server for free lane/coding; your API key stays on your device and is never sent to that server.
 
 **বাংলা:**
 > Lemur Android, Firefox Android ও ডেস্কটপ Chrome-এর জন্য ব্রাউজার এজেন্ট এক্সটেনশন — আপনার নিজের AI প্রোভাইডার ও API key দিয়ে পেজ পড়ে কাজ করে। ডেভেলপারের সার্ভার নেই; API key ডিভাইসে সেভ থাকে, যায় শুধু আপনার বেছে নেওয়া প্রোভাইডারের কাছে।
@@ -24,7 +24,7 @@ chrome-extension, webextension, manifest-v3, browser-agent, web-automation
 ## ৩. AMO Summary (সংক্ষিপ্ত বিবরণ — ২৫০ অক্ষরের মধ্যে রাখুন)
 
 **English:**
-> AI browser agent: reads the current page and clicks/types using your own model provider and API key. For Firefox Android, Lemur Android and desktop Chrome. No developer server; your API key stays on your device.
+> AI browser agent: reads the current page and clicks/types using your own model provider and API key. For Firefox Android, Lemur Android and desktop Chrome. Optional pairing server (free lane/coding); your API key stays on your device.
 
 **বাংলা:**
 > AI ব্রাউজার এজেন্ট: নিজের মডেল প্রোভাইডার ও API key দিয়ে পেজ পড়ে ক্লিক/টাইপ করে। Firefox Android, Lemur Android ও ডেস্কটপ Chrome-এর জন্য। ডেভেলপারের সার্ভার নেই; API key ডিভাইসেই থাকে।
@@ -41,8 +41,8 @@ chrome-extension, webextension, manifest-v3, browser-agent, web-automation
 
 **Why it is different**
 - **Your provider, your API key:** bring your own API key for the model provider you trust — one, or many at once (bulk paste per provider, masked count + last-4, test-all, rotation on 429/401). Nothing is locked to one vendor.
-- **No developer server:** the extension talks directly from your browser to your chosen provider. The developer collects and stores nothing.
-- **Your API key, your provider:** your API key is stored in your browser's local storage and sent only to the provider you choose (HTTPS enforced; the only http exception is a localhost dev endpoint you configure yourself), never to a developer server.
+- **Optional developer server:** by default the extension talks directly from your browser to your chosen provider. Only if you enter a pairing code do instructions/page summaries go to the developer's server for the free lane/coding modes (never your API keys, never screenshots). Open-tab titles/URLs (query stripped) go to the model for tab switching; optional screenshot fallback and fast-research search are off by default.
+- **Your API key, your provider:** your API key is stored in your browser's local storage (not encrypted by the browser — keep a device lock) and sent only to the provider you choose (HTTPS enforced; the only http exception is a localhost dev endpoint you configure yourself), never to the developer server.
 - **Phone paths (proof owed):** Lemur Browser on Android (install the android-lemur .crx or .zip; panel opens as a full tab) and Firefox Android signed XPI; also desktop Chrome (121+) and Firefox. Edge is unproven and no phone path is phone-proven yet.
 - **Voice, only when you tap:** panel/mini-overlay mic in Bengali (`bn-BD`, browser Web Speech — audio may go to your browser vendor's speech service) and **Gemini Live** voice using your saved bulk Gemini keys (microphone audio streams to Google; keys stay in `storage.local`). First use asks for microphone permission; say "থামো" to stop. Live model presets are editable names with a custom-name option — availability of any preset is Google's to change, not guaranteed. Typed instructions always work without a microphone.
 - **Safety gates:** password, OTP, and payment-card field values are excluded/redacted by heuristic detection, recognised payment/delete/submit actions ask for your explicit confirmation first (payment/delete even in Allow mode), and the agent pauses on secret steps for you to finish by hand, then resumes the rest. Logins and payments stay in your own hands.
@@ -82,6 +82,6 @@ chrome-extension, webextension, manifest-v3, browser-agent, web-automation
 
 ---
 
-Developer: faridahmed6682-bussiness · Firefox (Gecko) ID: `agent@farid.browseragent` · Minimum versions: Firefox desktop 140.0, Firefox Android 142.0, Chrome 121. Your API key is stored on your device and sent only to the provider you choose — there is no developer server. Privacy policy: https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
+Developer: faridahmed6682-bussiness · Firefox (Gecko) ID: `agent@farid.browseragent` · Minimum versions: Firefox desktop 140.0, Firefox Android 142.0, Chrome 121. Your API key is stored on your device and sent only to the provider you choose; the optional pairing server never receives it. Privacy policy: https://github.com/faridahmed6682-bussiness/browser-agent-extension/blob/main/docs/privacy-policy.md
 
 > **Optional server login:** entering a pairing code in Settings connects only to `https://website-builder-agent-1vp3.onrender.com` (free lane + coding/website modes); instructions/page snapshots then go to that server. Without pairing, data goes only to your chosen provider as before. Your own API keys are never sent to that server. Default confirmation policy is now **standard**.

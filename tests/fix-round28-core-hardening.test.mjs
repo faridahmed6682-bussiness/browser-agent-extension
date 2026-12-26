@@ -54,7 +54,7 @@ test('panel handles execute navigation message port closed safely, loading/hydra
 });
 
 test('content script uses composed:true events, contenteditable beforeinput/selection, and scrollable container fallback', async () => {
-  assert.match(contentSrc, /composed:\s*(?:true|false)/);
+  assert.match(contentSrc, /composed:\s*true/);
   assert.match(contentSrc, /selectNodeContents\(el\)/);
   assert.match(contentSrc, /beforeinput/);
   assert.match(contentSrc, /function findScrollableContainer/);
@@ -78,7 +78,6 @@ test('content script uses composed:true events, contenteditable beforeinput/sele
     clipPath: 'none', clip: 'auto', transform: 'none', overflowY: 'visible',
     setProperty(k, v) { this[k] = String(v); },
     getPropertyValue(k) { return this[k] || ''; },
-    getPropertyPriority() { return ''; },
     ...extra
   });
 
@@ -95,7 +94,7 @@ test('content script uses composed:true events, contenteditable beforeinput/sele
       ownerDocument: doc,
       style: makeStyle(extra.style),
       dataset: {},
-      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      classList: { add() {}, remove() {}, contains() { return false; } },
       appendChild(c) {
         c.parentElement = this;
         c.parentNode = this;
@@ -129,22 +128,10 @@ test('content script uses composed:true events, contenteditable beforeinput/sele
       scrollIntoView() {},
       matches(sel) {
         return sel.split(',').map(s => s.trim()).some(part => {
-          if (!part) return false;
           if (part === '*') return true;
-          if (part.toLowerCase() === this.tagName.toLowerCase()) return true;
-          const tagAttrMatch = part.match(/^([a-zA-Z0-9_-]+)\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
-          if (tagAttrMatch) {
-            const [, tag, k, v] = tagAttrMatch;
-            if (tag.toLowerCase() !== this.tagName.toLowerCase()) return false;
-            if (v === undefined) return this.hasAttribute(k);
-            return this.getAttribute(k) === v;
-          }
-          const attrMatch = part.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
-          if (attrMatch) {
-            const [, k, v] = attrMatch;
-            if (v === undefined) return this.hasAttribute(k);
-            return this.getAttribute(k) === v;
-          }
+          if (part === this.tagName.toLowerCase()) return true;
+          const m = part.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+          if (m) return m[2] === undefined ? this.hasAttribute(m[1]) : this.getAttribute(m[1]) === m[2];
           return false;
         });
       },
@@ -318,6 +305,7 @@ test('content script uses composed:true events, contenteditable beforeinput/sele
     action: { a: 'scroll', dir: 'down' }
   }, sender, resolve));
   assert.equal(scrollRes.ok, true);
+  assert.equal(scrollRes.change, 'scrolled');
   assert.ok(innerScrolledTo > 100);
 
   // 2. Shadow DOM role=button click dispatches composed: true

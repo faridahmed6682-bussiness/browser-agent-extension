@@ -12,16 +12,16 @@ const ci = read('.github/workflows/ci.yml');
 const readme = read('README.md');
 const changelog = read('CHANGELOG.md');
 
-test('CI: web-ext lint really runs on dist/firefox and can fail', () => {
+test('CI: web-ext lint really runs on the firefox build and can fail', () => {
   assert.ok(ci.includes(
-    'npx --yes web-ext@10.10.0 lint --source-dir dist/firefox'),
+    'npx --yes --ignore-scripts web-ext@10.10.0 lint --source-dir firefox-build'),
     'npx web-ext lint on the firefox build');
   assert.ok(!ci.includes('web-ext not available; skipping'),
     'no silent-skip lint step');
   assert.ok(!ci.includes('command -v web-ext'),
     'lint is not gated on a preinstalled binary');
   /* pipefail + tee: lint errors fail the step, lines captured. */
-  assert.match(ci, /lint --source-dir dist\/firefox 2>&1 \| tee lint\.log/);
+  assert.match(ci, /lint --source-dir firefox-build 2>&1 \| tee lint\.log/);
 });
 
 test('CI: failure summary shows exact failing lines from every log', () => {

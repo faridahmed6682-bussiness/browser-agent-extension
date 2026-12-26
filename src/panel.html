@@ -382,15 +382,17 @@
         </label>
         <label class="toggle-row" for="visionFallback">
           <input id="visionFallback" type="checkbox" aria-label="দরকারে স্ক্রিনশট ফলব্যাক">
-          <span>দরকারে স্ক্রিনশট ফলব্যাক (DOM খালি/আটকে গেলে; পাসওয়ার্ড/OTP/পেমেন্ট পেজে কখনো নয়)</span>
+          <span>দরকারে স্ক্রিনশট ফলব্যাক (ঐচ্ছিক: DOM খালি/আটকে গেলে পেজের স্ক্রিনশট আপনার বেছে নেওয়া AI প্রোভাইডারে পাঠানো হয় — ডেভেলপার সার্ভারে কখনো নয়; পাসওয়ার্ড/OTP/পেমেন্ট পেজে কখনো নয়)</span>
+        </label>
+        <p class="hint">মডেলকে কাজের পেজের পাশাপাশি খোলা ট্যাবগুলোর শিরোনাম ও ঠিকানাও (query/গোপন অংশ মুছে) পাঠানো হয়, যাতে ট্যাব বদলাতে পারে। পেয়ারিং করলে নির্দেশ ও পেজের সারাংশ ডেভেলপার সার্ভারেও যায় — বিস্তারিত গোপনীয়তা নীতিতে।
         </label>
         <label class="toggle-row" for="showBadges">
           <input id="showBadges" type="checkbox" aria-label="হলুদ নম্বর ব্যাজ দেখাও">
           <span>হলুদ নম্বর ব্যাজ দেখাও (বন্ধ রাখলে পেজ পরিষ্কার থাকবে; এজেন্ট তবুও পুরোপুরি কাজ করবে)</span>
         </label>
         <label class="toggle-row" for="fastResearch">
-          <input id="fastResearch" type="checkbox" checked aria-label="দ্রুত রিসার্চ মোড">
-          <span>দ্রুত রিসার্চ মোড (ট্যাব না খুলে Gemini Search Grounding ও ব্যাকগ্রাউন্ড fetch দিয়ে একাধিক সোর্স খোঁজা)</span>
+          <input id="fastResearch" type="checkbox" aria-label="দ্রুত রিসার্চ মোড">
+          <span>দ্রুত রিসার্চ মোড (ঐচ্ছিক, ডিফল্ট বন্ধ: চালু করলে গোপন তথ্য মুছে ফেলা অনুসন্ধান-শব্দ DuckDuckGo, Hacker News, Wikipedia ও প্রয়োজনে GitHub-এ পাঠানো হয়; Gemini Search Grounding-এ বিষয়টি Google-এ যায়)</span>
         </label>
         <label class="toggle-row" for="compactA11y">
           <input id="compactA11y" type="checkbox" checked aria-label="কম্প্যাক্ট অ্যাক্সেসিবিলিটি ট্রি (@eN)">

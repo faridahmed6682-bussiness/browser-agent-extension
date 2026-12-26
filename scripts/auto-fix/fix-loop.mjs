@@ -293,6 +293,12 @@ const CONTENT_DENYLIST = [
   { re: /url\(\s*['"]?https?:\/\//i, why: 'CSS url absolute' },
   { re: /\[\s*['"`](ev|Func)/, why: 'bracket eval/Function' },
   { re: /\bfetch\s*\(\s*[A-Za-z_$]/, why: 'fetch variable URL' },
+  // Origin changes: repointing a known endpoint constant or
+  // assigning location/href is a new network origin even
+  // without a literal fetch() call.
+  { re: /\b(SERVER_ORIGIN|API_ORIGIN|GITHUB_ORIGIN|baseUrl|BASE_URL)\s*[:=]/, why: 'endpoint origin assignment' },
+  { re: /\b(location|window\.location|document\.location)(\.href)?\s*=[^=]/, why: 'location assignment' },
+  { re: /https?:\/\/[A-Za-z0-9.-]+/, why: 'absolute URL in added line' },
   { re: /\b(curl|wget)\s+https?:\/\//, why: 'curl/wget command' },
   // Bidi / zero-width Unicode (Trojan-Source class).
   { re: /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/, why: 'bidi/zero-width Unicode' },

@@ -16,9 +16,8 @@ concurrency:
 
 # Read-only by default. Only the release job below may write, and only
 # to create the tag/release for this run.
-# NOTE: actions are referenced by major tag (v4), not pinned to a full
-# commit SHA. Pinning to verified SHAs is a later hardening step; do
-# not invent SHAs here. No npm install / package.json dependencies in
+# NOTE: actions are pinned to full commit SHAs (same verified
+# pins as auto-fix.yml), never floating major tags. No npm install / package.json dependencies in
 # CI; the ONE network fetch is `npx --yes web-ext@10.10.0` for the
 # Firefox lint below (free, no key). The version is pinned EXACTLY
 # (10.10.0, verified locally 2026-12-25: 0 errors, 0 warnings on
@@ -32,18 +31,19 @@ permissions:
 
 jobs:
   test-build:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - name: Checkout
         id: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Setup Node
         id: setup-node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
@@ -104,25 +104,15 @@ jobs:
           fi
           echo "secret gate ok (dist)" | tee -a secret.log
 
-      # Real Firefox lint, not a silent skip: web-ext is never
-      # preinstalled on the runner, so the old "only if available"
-      # step skipped on every run and proved nothing. npx fetches it
-      # free (no key); web-ext exits non-zero on lint ERRORS (warnings
-      # do not fail), and pipefail + tee keep that failure while
-      # capturing the exact lines to lint.log for the failure summary.
-      # Verified locally 2026-12-25 with web-ext 10.10.0: 0 errors,
-      # 0 warnings on dist/firefox.
-      - name: web-ext lint (Firefox build; lint errors fail CI)
-        shell: bash
-        run: |
-          set -o pipefail
-          npx --yes web-ext@10.10.0 lint --source-dir dist/firefox 2>&1 | tee lint.log
-
       # One naming story: browser-agent-extension-{chrome,firefox-unsigned,android-lemur}-v1.0.<run>.zip
       # The Firefox zip is UNSIGNED (AMO submission package), never a
       # directly installable .xpi.
       - name: Zip artifacts
         shell: bash
+        env:
+          # Optional stable Lemur .crx signing key (PEM). Unset =
+          # ephemeral key, extension ID changes every release.
+          CRX_SIGNING_KEY: ${{ secrets.CRX_SIGNING_KEY }}
         run: |
           set -o pipefail
           CHROME_ZIP="browser-agent-extension-chrome-v1.0.${{ github.run_number }}.zip"
@@ -157,7 +147,7 @@ jobs:
 
       - name: Upload artifacts
         id: upload-artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: browser-agent-dist
           # Default is warn: a missing asset would pass CI and only
@@ -211,8 +201,47 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  release:
+  # Isolated lint job: npx downloads web-ext code, so it runs
+  # in its own job with read-only permissions, no checkout of
+  # the source tree and no secrets — only the built artifact.
+  # The secret gate in test-build therefore never shares a job
+  # with downloaded code.
+  firefox-lint:
+    timeout-minutes: 10
     needs: test-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: browser-agent-dist
+      - name: web-ext lint (Firefox build; lint errors fail CI)
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p firefox-build
+          unzip -q "browser-agent-extension-firefox-unsigned-v1.0.${{ github.run_number }}.zip" -d firefox-build
+          npx --yes --ignore-scripts web-ext@10.10.0 lint --source-dir firefox-build 2>&1 | tee lint.log
+      - name: Lint failure summary (exact failing lines)
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## web-ext lint failure — exact failing lines"
+            echo '```'
+            if [ -f lint.log ]; then tail -n 80 lint.log; else echo "lint.log not created"; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    timeout-minutes: 10
+    needs: [test-build, firefox-lint]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -220,7 +249,7 @@ jobs:
     steps:
       - name: Download build artifacts
         id: download-artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: browser-agent-dist
 

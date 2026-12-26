@@ -54,6 +54,11 @@ agents request broad host access. Mitigations:
   values, URL query/fragment, and long digit runs are redacted
   before anything is sent to the provider.
 - No iframe content is read or entered (`all_frames: false`).
+- Open-tab titles/URLs (query/fragment stripped, max 10) are sent to
+  the model for tab switching. Screenshot fallback and fast-research
+  search (DuckDuckGo/HN/Wikipedia/GitHub, redacted query) are opt-in
+  settings, OFF by default; screenshots go only to the user's chosen
+  provider, never to the optional pairing server.
 - The API key is stored in `storage.local`, bound to the provider
   origin it was entered for (changing provider clears it), sent only
   to that provider over HTTPS (base URL must be https; the sole http

@@ -220,7 +220,7 @@ test('host access contains/request flow with Bengali guidance', () => {
 test('CI: read-only default, release job, no clobber, secret gate, names', () => {
   assert.match(ci, /^permissions:\n  contents: read/m);
   assert.match(ci, /persist-credentials: false/);
-  assert.match(ci, /release:\n    needs: test-build/);
+  assert.match(ci, /release:\n    timeout-minutes: 10\n    needs: \[test-build, firefox-lint\]/);
   assert.ok(ci.indexOf('contents: write') > ci.indexOf('release:'),
     'contents:write only in release job');
   assert.ok(!ci.includes('--clobber'));

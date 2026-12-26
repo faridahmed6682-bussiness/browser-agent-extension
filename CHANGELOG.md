@@ -8,6 +8,32 @@ asset names always agree).
 
 ## [Unreleased]
 
+### Security / audit round 36 (2026-12-26)
+- Restored safety logic deleted by the 22f16a3 refactor (21 failing
+  tests back to green) while keeping the dark-mode/chat UI commits.
+- Privacy truth: optional developer pairing server disclosed
+  everywhere (no more "no developer server"); open-tab titles/URLs,
+  optional screenshot fallback (never to the developer server) and
+  optional fast-research search (DuckDuckGo/HN/Wikipedia/GitHub,
+  redacted query) disclosed; fast research is now opt-in (default
+  OFF). Personal screenshots with EXIF removed from the repo.
+- Gates: per-site Block covers click/type/switch_tab; relaxed
+  confirm policies still confirm hard-red destinations; type/select
+  autosave in consequential contexts confirms; empty form action
+  gates the current URL; confirm revalidation hashes hidden/sibling
+  form fields; mini overlay cannot blind-approve red-tier actions;
+  random card IDs; content execute mutex + idempotency keys.
+- Hybrid ZIP: CRC32 verification, local/central name match, ext_
+  secret scan, diff preview and atomic single-commit push
+  (blobs/tree/commit/ref). GitHub proxy: timeout, body cap, stricter
+  path validation, PAT scope/expiry warning. Gemini grounding
+  requires key-origin binding. Workflow export rejects token paths.
+- CI: actions pinned to SHAs, job timeouts, web-ext lint isolated
+  in its own read-only job; optional stable Lemur .crx signing key
+  via CRX_SIGNING_KEY secret. Preview server binds loopback and
+  keeps shim storage in memory only. Long-run worker: https-only,
+  DNS private-address check, redirect landing check.
+
 ### Added
 - Pairing-code redemption to the website-builder server (fixed origin):
   6-digit code redeemed via `/api/auth/pair` for a `pairingId`, sent in
