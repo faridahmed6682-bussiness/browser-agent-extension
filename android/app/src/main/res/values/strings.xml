@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ব্রাউজার এজেন্ট</string>
+    <string name="tab_panel">এজেন্ট প্যানেল</string>
+    <string name="tab_browser">ব্রাউজার</string>
+    <string name="url_hint">https:// ঠিকানা লিখুন…</string>
+    <string name="go">যান</string>
+    <string name="resume_agent">এজেন্ট চালু করুন</string>
+    <string name="pause_agent">বিরতি</string>
+    <string name="takeover_paused">আপনি নিজে চালাচ্ছেন — কাজ বিরতিতে আছে</string>
+    <string name="mic_denied">মাইক্রোফোনের অনুমতি দেওয়া হয়নি — লিখে নির্দেশ দিন।</string>
+</resources>

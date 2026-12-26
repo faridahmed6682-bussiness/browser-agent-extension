@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootContainer"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/ba_bg"
+    android:orientation="vertical">
+
+    <!-- Compact top tab switcher between Agent Panel and real Browser WebView -->
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:background="@color/ba_surface"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp">
+
+        <Button
+            android:id="@+id/btnTabPanel"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:backgroundTint="@color/ba_accent"
+            android:minHeight="36dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="@string/tab_panel"
+            android:textAllCaps="false"
+            android:textColor="@color/ba_text"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnTabBrowser"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:backgroundTint="@color/ba_surface_alt"
+            android:minHeight="36dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="@string/tab_browser"
+            android:textAllCaps="false"
+            android:textColor="@color/ba_text"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- Browser URL & Takeover Bar (shown when Browser tab is visible) -->
+    <LinearLayout
+        android:id="@+id/browserToolbar"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:background="@color/ba_surface"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:visibility="gone">
+
+        <EditText
+            android:id="@+id/urlInput"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:background="@color/ba_bg"
+            android:hint="@string/url_hint"
+            android:imeOptions="actionGo"
+            android:inputType="textUri"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:singleLine="true"
+            android:textColor="@color/ba_text"
+            android:textColorHint="@color/ba_muted"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnGoUrl"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginStart="6dp"
+            android:backgroundTint="@color/ba_accent"
+            android:minWidth="48dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:text="@string/go"
+            android:textAllCaps="false"
+            android:textColor="@color/ba_text"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- Takeover status banner when user touches or interacts directly with the browser page -->
+    <LinearLayout
+        android:id="@+id/takeoverBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/ba_amber"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="6dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/takeoverText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/takeover_paused"
+            android:textColor="@color/ba_bg"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnResumeAgent"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:backgroundTint="@color/ba_bg"
+            android:minHeight="34dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:text="@string/resume_agent"
+            android:textAllCaps="false"
+            android:textColor="@color/ba_text"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- Dual WebView container: panel stays alive while user switches to browser tab -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <WebView
+            android:id="@+id/panelWebView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <WebView
+            android:id="@+id/browserWebView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+    </FrameLayout>
+
+</LinearLayout>

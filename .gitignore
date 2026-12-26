@@ -7,3 +7,19 @@ node_modules/
 .env.*
 *.crx
 *.pem
+
+# Android build outputs, caches, and secrets
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/captures/
+android/*.iml
+android/app/*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+android/app/src/main/assets/ext/
+

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ba_bg">#FF0F172A</color>
+    <color name="ba_surface">#FF1E293B</color>
+    <color name="ba_surface_alt">#FF334155</color>
+    <color name="ba_text">#FFF8FAFC</color>
+    <color name="ba_muted">#FF94A3B8</color>
+    <color name="ba_accent">#FF2563EB</color>
+    <color name="ba_amber">#FFD97706</color>
+</resources>
