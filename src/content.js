@@ -18,6 +18,12 @@
 
   var state = { snapshotId: 0, refs: new Map(), stoppedRunId: null, activeRunId: null, openRoots: [] };
 
+  var rAF = typeof requestAnimationFrame === 'function'
+    ? requestAnimationFrame
+    : (window && typeof window.requestAnimationFrame === 'function')
+    ? window.requestAnimationFrame.bind(window)
+    : function (cb) { setTimeout(function () { cb(Date.now()); }, 16); };
+
   /* Password-ness memory: once an element is seen as
    * type=password (or password autocomplete), it stays
    * password-like even after a show-password toggle flips it
@@ -128,8 +134,7 @@
 
   var mini = {
     host: null, root: null, box: null, bubble: null, panel: null,
-    step: null, micBtn: null, actionRow: null, actionMode: 'none',
-    actionMeta: null, guard: null, visible: false,
+    step: null, micBtn: null, guard: null, visible: false,
     userHidden: false, pos: null, drag: null, suppressClick: false,
     recognition: null, listening: false
   };
@@ -356,13 +361,9 @@
     'content-visibility': 'visible', contain: 'none'
   };
   function assertOverlayStyle(host) {
-    if (!host || !host.style || typeof host.style.setProperty !== 'function') return;
-    var hasGetVal = typeof host.style.getPropertyValue === 'function';
-    var hasGetPrio = typeof host.style.getPropertyPriority === 'function';
     Object.keys(OVERLAY_STYLE).forEach(function (prop) {
-      var curVal = hasGetVal ? host.style.getPropertyValue(prop) : '';
-      var curPrio = hasGetPrio ? host.style.getPropertyPriority(prop) : '';
-      if (curVal !== OVERLAY_STYLE[prop] || curPrio !== 'important') {
+      if (host.style.getPropertyValue(prop) !== OVERLAY_STYLE[prop] ||
+          host.style.getPropertyPriority(prop) !== 'important') {
         host.style.setProperty(prop, OVERLAY_STYLE[prop], 'important');
       }
     });
@@ -463,12 +464,7 @@
     cursor.el.dataset.state = cursor.state;
     cursor.label.textContent = Logic.cursorLabel(cursor.state);
     var wrap = cursor.root.querySelector('.wrap');
-    if (wrap && wrap.classList) {
-      var on = cursor.state !== 'hidden';
-      if (typeof wrap.classList.toggle === 'function') wrap.classList.toggle('on', on);
-      else if (on && typeof wrap.classList.add === 'function') wrap.classList.add('on');
-      else if (!on && typeof wrap.classList.remove === 'function') wrap.classList.remove('on');
-    }
+    wrap.classList.toggle('on', cursor.state !== 'hidden');
     if (cursor.state === 'hidden') {
       cursor.ring.classList.remove('on');
       clearTimeout(cursor.watchdog);
@@ -584,90 +580,22 @@
     });
   }
 
-  function toggleClass(el, cls, on) {
-    if (!el || !el.classList) return;
-    if (typeof el.classList.toggle === 'function') el.classList.toggle(cls, !!on);
-    else if (on && typeof el.classList.add === 'function') el.classList.add(cls);
-    else if (!on && typeof el.classList.remove === 'function') el.classList.remove(cls);
-  }
   function setMiniCollapsed(collapsed) {
     if (!mini.box) return;
-    toggleClass(mini.box, 'collapsed', !!collapsed);
+    mini.box.classList.toggle('collapsed', !!collapsed);
     clampMini();
     reportMiniState();
   }
 
-  function setMiniAction(mode, meta) {
-    mini.actionMode = mode || 'none';
-    mini.actionMeta = meta || null;
-    if (!mini.actionRow || !mini.bubble) return;
-    mini.actionRow.textContent = '';
-    var m = mini.actionMode;
-    var hasAlert = (m === 'pause' || m === 'confirm' || m === 'stopped');
-    toggleClass(mini.bubble, 'alert', hasAlert);
-    if (hasAlert) toggleClass(mini.bubble, 'running', false);
-    if (!hasAlert) {
-      mini.actionRow.hidden = true;
-      if (mini.panel) mini.panel.classList.remove('has-action');
-      return;
-    }
-    mini.actionRow.hidden = false;
-    if (mini.panel) mini.panel.classList.add('has-action');
-    var makeBtn = function (label, cls, ariaLabel, onClick) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.className = cls;
-      b.textContent = label;
-      b.setAttribute('aria-label', ariaLabel);
-      b.addEventListener('click', onClick);
-      mini.actionRow.appendChild(b);
-      return b;
-    };
-    if (m === 'pause') {
-      makeBtn('▶ আবার শুরু', 'resume-btn', 'এই পেজ থেকেই কাজ আবার শুরু করুন', function () {
-        setMiniAction('none', null);
-        setMiniStepText('আবার শুরু হচ্ছে…');
-        sendMini('mini-resume');
-      });
-    } else if (m === 'stopped') {
-      makeBtn('▶ চালিয়ে যান', 'resume-btn', 'যেখান থেকে থেমেছিল সেখান থেকে আবার চালান', function () {
-        setMiniAction('none', null);
-        setMiniStepText('আবার চালু হচ্ছে…');
-        sendMini('mini-resume-last');
-      });
-    } else if (m === 'confirm') {
-      var cardId = meta && meta.cardId != null ? meta.cardId : null;
-      makeBtn('✓ হ্যাঁ', 'confirm-yes', 'এই কাজটি করার অনুমতি দিন', function () {
-        setMiniAction('none', null);
-        setMiniStepText('অনুমতি দেওয়া হলো — কাজ চলছে…');
-        sendMini('mini-confirm', null, { decision: true, cardId: cardId });
-      });
-      if (meta && meta.allowSessionApprove && meta.tier === 'yellow') {
-        makeBtn('মনে রাখো', 'confirm-session', 'এই কাজের জন্য অনুমতি মনে রাখুন', function () {
-          setMiniAction('none', null);
-          setMiniStepText('এই কাজের জন্য মনে রাখা হলো — কাজ চলছে…');
-          sendMini('mini-confirm', null, { decision: 'session', cardId: cardId });
-        });
-      }
-      makeBtn('✕ না', 'confirm-no', 'এই কাজটি করবেন না', function () {
-        setMiniAction('none', null);
-        setMiniStepText('বাতিল করা হলো…');
-        sendMini('mini-confirm', null, { decision: false, cardId: cardId });
-      });
-    }
-    clampMini();
-  }
-
   /* collapsed: true = bubble, false = expanded panel, omitted =
    * keep whatever state the overlay is already in. */
-  function showMini(text, collapsed, mode, actionMeta) {
+  function showMini(text, collapsed) {
     ensureMini();
     mini.visible = true;
     mini.userHidden = false;
     mini.box.classList.remove('off');
     if (typeof collapsed === 'boolean') setMiniCollapsed(collapsed);
     if (text != null) setMiniStepText(text);
-    if (typeof mode === 'string') setMiniAction(mode, actionMeta);
     clampMini();
     reportMiniState();
   }
@@ -676,7 +604,6 @@
     stopMiniVoice();
     mini.visible = false;
     if (byUser) mini.userHidden = true;
-    if (mini.bubble) toggleClass(mini.bubble, 'running', false);
     if (mini.box) mini.box.classList.add('off');
     reportMiniState();
   }
@@ -735,38 +662,8 @@
    * (bn-BD). "থামো" stops the run; anything else is sent to the
    * panel as a voice-command. Unsupported browsers say so in
    * Bengali in the step line instead of failing silently. */
-  /* Fail closed: the mini mic must not start page-context
-   * recognition before the voice data-collection consent is
-   * positively verified (background checks permissions.getAll;
-   * a stale stored flag alone is not proof — consent can be
-   * revoked). No answer / not granted -> panel-mic fallback,
-   * which runs its own consent gate and asks first. */
-  function miniVoiceConsentOk() {
-    return new Promise(function (resolve) {
-      var settled = false;
-      var done = function (v) { if (!settled) { settled = true; resolve(!!v); } };
-      setTimeout(function () { done(false); }, 3000);
-      try {
-        var p = api.runtime.sendMessage({ type: 'voice-consent-check' });
-        if (p && typeof p.then === 'function') {
-          p.then(function (res) { done(res && res.ok === true); },
-                 function () { done(false); });
-        } else done(false);
-      } catch (e) { done(false); }
-    });
-  }
-
-  async function startMiniVoice() {
+  function startMiniVoice() {
     if (mini.listening) { stopMiniVoice(); return; }
-    if (!(await miniVoiceConsentOk())) {
-      setMiniCollapsed(false);
-      setMiniStepText('মাইকের অনুমতি প্যানেলে দিন — প্যানেলের মাইকে শুনছি…');
-      sendMini('mini-mic', null, { fallback: true });
-      return;
-    }
-    startMiniVoiceConsented();
-  }
-  function startMiniVoiceConsented() {
     sendMini('mini-mic');
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
@@ -850,56 +747,31 @@
       'z-index:2147483647}' +
       '.mini.off{display:none}' +
       '.panel{pointer-events:auto;width:min(260px,calc(100vw - 24px));' +
-      'background:#fff;color:#1a1a1a;border:1px solid #ccc;border-radius:24px;' +
+      'background:#fff;color:#1a1a1a;border:1px solid #ccc;border-radius:14px;' +
       'box-shadow:0 4px 18px rgba(0,0,0,.28);padding:10px}' +
       '.mini.collapsed .panel{display:none}' +
       '.bubble{display:none;pointer-events:auto;width:52px;height:52px;' +
-      'border-radius:50%;border:1px solid #6847e8;background:#6847e8;' +
+      'border-radius:50%;border:1px solid #1e6eff;background:#1e6eff;' +
       'color:#fff;font-size:22px;cursor:grab;touch-action:none;' +
-      'box-shadow:0 4px 14px rgba(0,0,0,.3);position:relative;' +
-      'transition:transform 140ms cubic-bezier(.16,1,.3,1),background-color 140ms ease}' +
-      '.bubble.running::after{content:"";position:absolute;inset:-5px;' +
-      'border-radius:50%;border:2px solid rgba(104,71,232,.55);pointer-events:none;' +
-      'opacity:0;transform:scale(.94);animation:ba-mini-glow 1.8s ease-out infinite}' +
-      '.bubble.alert{background:#188038;border-color:#fff;box-shadow:0 0 0 4px rgba(24,128,56,.35),0 4px 14px rgba(0,0,0,.3)}' +
-      '.bubble:active{transform:scale(.95)}' +
+      'box-shadow:0 4px 14px rgba(0,0,0,.3)}' +
       '.mini.collapsed .bubble{display:block}' +
       '.head{display:flex;align-items:center;gap:4px;cursor:grab;' +
       'touch-action:none}' +
       '.title{flex:1;font-size:13px;font-weight:700}' +
-      '.icon{pointer-events:auto;width:44px;height:44px;min-width:44px;min-height:44px;border:0;' +
+      '.icon{pointer-events:auto;width:36px;height:36px;border:0;' +
       'background:transparent;color:inherit;font-size:17px;cursor:pointer;' +
-      'border-radius:999px;transition:transform 140ms cubic-bezier(.16,1,.3,1),background-color 140ms ease}' +
-      '.icon:hover{background:rgba(104,71,232,.12)}' +
-      '.icon:active,.action-row button:active,.row button:active{transform:scale(.97)}' +
-      '.icon:focus-visible,.bubble:focus-visible,.action-row button:focus-visible,.row button:focus-visible{outline:2px solid #6847e8;outline-offset:2px}' +
+      'border-radius:8px}' +
       '.step{margin:4px 0 8px;font-size:13px;line-height:1.45;' +
       'overflow-wrap:anywhere;max-height:74px;overflow:auto}' +
-      '.action-row{display:flex;gap:6px;margin-bottom:6px}' +
-      '.action-row[hidden]{display:none}' +
-      '.action-row button{pointer-events:auto;flex:1;min-height:44px;' +
-      'border-radius:999px;border:0;font-size:13px;font-weight:700;padding:6px 8px;cursor:pointer;' +
-      'transition:transform 140ms cubic-bezier(.16,1,.3,1),opacity 140ms ease}' +
-      '.action-row .resume-btn,.action-row .confirm-yes{background:#188038;color:#fff}' +
-      '.action-row .confirm-session{background:#6847e8;color:#fff;font-size:12px}' +
-      '.action-row .confirm-no{background:#b3261e;color:#fff}' +
-      '.panel.has-action{border-color:#188038;border-width:2px}' +
       '.row{display:flex;gap:6px}' +
-      '.row button{pointer-events:auto;flex:1;min-height:44px;' +
-      'border-radius:999px;border:1px solid #888;background:transparent;' +
-      'color:inherit;font-size:13px;padding:6px 4px;cursor:pointer;white-space:nowrap;' +
-      'transition:transform 140ms cubic-bezier(.16,1,.3,1),background-color 140ms ease}' +
+      '.row button{pointer-events:auto;flex:1;min-height:40px;' +
+      'border-radius:9px;border:1px solid #888;background:transparent;' +
+      'color:inherit;font-size:13px;padding:6px 2px;cursor:pointer}' +
       '.row .stop{background:#b3261e;border-color:#b3261e;color:#fff;' +
       'font-weight:700}' +
-      '.row .mic{position:relative}' +
-      '.row .mic.listening{background:#6847e8;border-color:#6847e8;color:#fff}' +
-      '.row .mic.listening::after{content:"";position:absolute;inset:-4px;border-radius:999px;' +
-      'border:2px solid rgba(104,71,232,.52);pointer-events:none;opacity:0;transform:scale(.95);' +
-      'animation:ba-mini-glow 1.8s ease-out infinite}' +
-      '@keyframes ba-mini-glow{0%{opacity:.78;transform:scale(.95)}70%{opacity:.16;transform:scale(1.07)}100%{opacity:0;transform:scale(1.1)}}' +
-      '@media (prefers-reduced-motion:reduce){.bubble.running::after,.row .mic.listening::after{animation:none!important;opacity:.45;transform:none}}' +
+      '.row .mic.listening{background:#1e6eff;border-color:#1e6eff;color:#fff}' +
       '@media (prefers-color-scheme:dark){.panel{background:#17181c;' +
-      'color:#ececec;border-color:#444}.row button{border-color:#52525b}}' +
+      'color:#ececec;border-color:#444}}' +
       '@media (max-width:400px){.mini{right:8px;bottom:8px}' +
       '.panel{width:min(232px,calc(100vw - 16px));padding:8px}' +
       '.step{font-size:12.5px}.bubble{width:48px;height:48px}}' +
@@ -912,10 +784,8 @@
       '<button class="icon collapse" type="button" aria-label="ছোট করুন">–</button>' +
       '<button class="icon hide" type="button" aria-label="লুকান">×</button></div>' +
       '<p class="step" role="status" aria-live="polite">প্রস্তুত</p>' +
-      '<div class="action-row" hidden></div>' +
       '<div class="row">' +
       '<button class="stop" type="button" aria-label="কাজ বন্ধ করুন">বন্ধ</button>' +
-      '<button class="pause" type="button" aria-label="কাজে বিরতি দিন বা আবার শুরু করুন">⏸ বিরতি</button>' +
       '<button class="mic" type="button" aria-label="ভয়েসে বলুন">🎤 বলুন</button>' +
       '<button class="expand" type="button" aria-label="বড় প্যানেল খুলুন">⛶ বড় করুন</button>' +
       '</div></div></div>';
@@ -926,7 +796,6 @@
     mini.bubble = root.querySelector('.bubble');
     mini.panel = root.querySelector('.panel');
     mini.step = root.querySelector('.step');
-    mini.actionRow = root.querySelector('.action-row');
     mini.micBtn = root.querySelector('.mic');
     guardMini();
     makeMiniDraggable(mini.bubble);
@@ -945,10 +814,6 @@
       stopMiniVoice();
       setMiniStepText('থামানো হচ্ছে…');
       sendMini('mini-stop');
-    });
-    root.querySelector('.pause').addEventListener('click', function () {
-      setMiniStepText('বিরতি/আবার শুরু — প্যানেলে জানানো হলো…');
-      sendMini('mini-pause');
     });
     mini.micBtn.addEventListener('click', startMiniVoice);
     root.querySelector('.expand').addEventListener('click', function () {
@@ -1079,10 +944,10 @@
         if (start === null) start = now;
         var t = Math.min(1, (now - start) / duration);
         placeCursor(Logic.interpolatePoint(from, to, t));
-        if (t < 1) requestFrame(frame);
+        if (t < 1) rAF(frame);
         else done(true);
       };
-      requestFrame(frame);
+      rAF(frame);
     });
   }
 
@@ -1248,14 +1113,6 @@
     };
   }
 
-  function requestFrame(cb) {
-    var fn = (typeof requestAnimationFrame === 'function' && requestAnimationFrame) ||
-      (window && typeof window.requestAnimationFrame === 'function' &&
-        function (f) { return window.requestAnimationFrame(f); });
-    if (fn) return fn(cb);
-    return setTimeout(function () { cb(Date.now()); }, 16);
-  }
-
   /* Wait until scrolling (window or nested scroller) stops moving the
    * element, bounded so a busy page cannot stall the agent. */
   function waitScrollSettle(el) {
@@ -1269,9 +1126,9 @@
         else stable = 0;
         lastTop = top;
         if (stable >= 2 || Date.now() > deadline) resolve();
-        else requestFrame(check);
+        else rAF(check);
       };
-      requestFrame(check);
+      rAF(check);
     });
   }
 
@@ -2284,56 +2141,6 @@
     return Logic.hashString(t.length + '|' + t.slice(0, 2000) + '|' +
       t.slice(mid, mid + 2000) + '|' + t.slice(-2000));
   }
-  function findScrollableContainer() {
-    var best = null;
-    var bestScore = 0;
-    var roots = [];
-    try {
-      var dialogs = findDialogs();
-      if (dialogs && dialogs.length) {
-        for (var di = dialogs.length - 1; di >= 0; di--) {
-          if (isVisible(dialogs[di])) roots.push(dialogs[di]);
-        }
-      }
-    } catch (e) {}
-    if (document.body) roots.push(document.body);
-    if (state.openRoots && state.openRoots.length) {
-      for (var ri = 0; ri < state.openRoots.length && ri < 20; ri++) {
-        roots.push(state.openRoots[ri]);
-      }
-    }
-    var seen = new Set();
-    for (var rIdx = 0; rIdx < roots.length; rIdx++) {
-      var root = roots[rIdx];
-      if (!root || typeof root.querySelectorAll !== 'function') continue;
-      var nodes;
-      try { nodes = root.querySelectorAll('*'); } catch (e) { continue; }
-      for (var i = 0; i < nodes.length && i < 1200; i++) {
-        var el = nodes[i];
-        if (!el || seen.has(el) || isOverlayNode(el)) continue;
-        seen.add(el);
-        var sh = Number(el.scrollHeight) || 0;
-        var ch = Number(el.clientHeight) || 0;
-        if (sh <= ch + 20 || ch < 80) continue;
-        var view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-        var st = null;
-        try { st = view.getComputedStyle(el); } catch (e) { continue; }
-        var oy = st ? String(st.overflowY || st.overflow || '') : '';
-        if (!/(auto|scroll|overlay)/i.test(oy)) continue;
-        var rect = null;
-        try { rect = el.getBoundingClientRect(); } catch (e) { continue; }
-        if (!rect || rect.width < 120 || rect.height < 80) continue;
-        var score = rect.width * rect.height + (sh - ch) * 0.1;
-        if (score > bestScore) {
-          bestScore = score;
-          best = el;
-        }
-      }
-      if (best && rIdx === 0 && roots[0] !== document.body) break;
-    }
-    return best;
-  }
-
   function pageState() {
     var text = document.body ? (document.body.innerText || '') : '';
     var html = document.documentElement ? document.documentElement.innerHTML : '';
@@ -2355,11 +2162,9 @@
       }
       if (extraHtml.length) html += '\n<!--openRoots-->\n' + extraHtml.join('|');
     }
-    var scroller = findScrollableContainer();
-    var totalScrollY = (Number(window.scrollY) || 0) + (scroller ? (Number(scroller.scrollTop) || 0) : 0);
     return {
       url: location.href,
-      scrollY: totalScrollY,
+      scrollY: window.scrollY,
       textHash: sampledHash(text),
       domHash: sampledHash(html)
     };
@@ -2499,27 +2304,10 @@
     var native = /^(a|button|input|select|summary|label)$/.test(tag);
     if (native && typeof el.click === 'function') { el.click(); return; }
     var r = el.getBoundingClientRect();
-    var cx = r.left + r.width / 2;
-    var cy = r.top + r.height / 2;
+    var opts = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
     ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (name) {
-      var isPtr = name.indexOf('pointer') === 0;
-      var Ev = isPtr && typeof view.PointerEvent !== 'undefined'
+      var Ev = name.indexOf('pointer') === 0 && typeof view.PointerEvent !== 'undefined'
         ? view.PointerEvent : (view.MouseEvent || MouseEvent);
-      var opts = {
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-        view: view,
-        button: 0,
-        buttons: (name === 'pointerdown' || name === 'mousedown') ? 1 : 0,
-        clientX: cx,
-        clientY: cy
-      };
-      if (isPtr) {
-        opts.pointerId = 1;
-        opts.pointerType = 'mouse';
-        opts.isPrimary = true;
-      }
       el.dispatchEvent(new Ev(name, opts));
     });
   }
@@ -2579,16 +2367,16 @@
     var Ev = view.Event || Event;
     var KeyEv = view.KeyboardEvent || KeyboardEvent;
     if (el.isContentEditable) {
-      var ok = false;
       try {
-        var sel = typeof view.getSelection === 'function' ? view.getSelection() : null;
+        var sel = view.getSelection && view.getSelection();
         if (sel && typeof doc.createRange === 'function') {
           var range = doc.createRange();
           range.selectNodeContents(el);
-          if (typeof sel.removeAllRanges === 'function') sel.removeAllRanges();
-          if (typeof sel.addRange === 'function') sel.addRange(range);
+          sel.removeAllRanges();
+          sel.addRange(range);
         }
       } catch (e) {}
+      var ok = false;
       try {
         if (typeof doc.execCommand === 'function') {
           doc.execCommand('selectAll', false, null);
@@ -2596,20 +2384,13 @@
         }
       } catch (e) { ok = false; }
       if (!ok) {
-        var beforeOk = true;
         try {
-          beforeOk = el.dispatchEvent(new InputEv('beforeinput', {
-            bubbles: true, cancelable: true, composed: true,
-            inputType: 'insertText', data: text
+          el.dispatchEvent(new InputEv('beforeinput', {
+            bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: text
           }));
-        } catch (e) { beforeOk = true; }
-        if (beforeOk !== false) {
-          el.textContent = text;
-        }
-        el.dispatchEvent(new InputEv('input', {
-          bubbles: true, composed: true, inputType: 'insertText', data: text
-        }));
-        el.dispatchEvent(new Ev('change', { bubbles: true, composed: true }));
+        } catch (e) {}
+        el.textContent = text;
+        el.dispatchEvent(new InputEv('input', { bubbles: true, composed: true, data: text }));
       }
     } else if (el.tagName.toLowerCase() === 'select') {
       var matched = false;
@@ -2628,9 +2409,7 @@
         : (view.HTMLInputElement || HTMLInputElement).prototype;
       var setter = Object.getOwnPropertyDescriptor(proto, 'value');
       if (setter && setter.set) setter.set.call(el, text); else el.value = text;
-      el.dispatchEvent(new InputEv('input', {
-        bubbles: true, composed: true, inputType: 'insertText', data: text
-      }));
+      el.dispatchEvent(new InputEv('input', { bubbles: true, composed: true, data: text }));
       el.dispatchEvent(new Ev('change', { bubbles: true, composed: true }));
     }
     /* Wait/recheck: two checkpoints (~90ms, ~240ms) so a value
@@ -2676,12 +2455,50 @@
       } else {
         ['keydown', 'keypress', 'keyup'].forEach(function (name) {
           el.dispatchEvent(new KeyEv(name, {
-            bubbles: true, cancelable: true, composed: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13
+            bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13
           }));
         });
       }
     }
     return true;
+  }
+
+  function findScrollableContainer(dir) {
+    var best = null;
+    var bestArea = 0;
+    var canScrollInDir = function (el) {
+      if (!el || el.clientHeight < 80 || el.scrollHeight <= el.clientHeight + 8) return false;
+      return dir === 'up'
+        ? el.scrollTop > 2
+        : (el.scrollTop + el.clientHeight < el.scrollHeight - 2);
+    };
+    var roots = [document].concat(state.openRoots || []);
+    for (var ri = 0; ri < roots.length; ri++) {
+      var root = roots[ri];
+      if (!root || typeof root.querySelectorAll !== 'function') continue;
+      var list;
+      try { list = root.querySelectorAll('main, section, div, ul, [role="main"], [role="region"]'); }
+      catch (e) { continue; }
+      for (var i = 0; i < list.length && i < 600; i++) {
+        var el = list[i];
+        if (!el || el === document.body || el === document.documentElement || isOverlayNode(el)) continue;
+        if (!canScrollInDir(el)) continue;
+        var doc = el.ownerDocument || document;
+        var view = doc.defaultView || window;
+        var st;
+        try { st = view.getComputedStyle(el); } catch (e) { continue; }
+        if (!st || !/(auto|scroll|overlay)/.test(st.overflowY || '')) continue;
+        if (st.display === 'none' || st.visibility === 'hidden') continue;
+        var r = viewportRect(el);
+        if (r.width < 120 || r.height < 80 || r.bottom <= 0 || r.top >= window.innerHeight) continue;
+        var area = Math.min(r.width, window.innerWidth) * Math.min(r.height, window.innerHeight);
+        if (area > bestArea) {
+          bestArea = area;
+          best = el;
+        }
+      }
+    }
+    return best;
   }
 
   async function execute(action, snapshotId, opts) {
@@ -2711,32 +2528,38 @@
         } else {
           ensureOverlay();
           setCursorState('wait');
-          var beforeWinY = Number(window.scrollY) || 0;
-          var scrollDelta = (action.dir === 'up' ? -1 : 1) * Math.round((window.innerHeight || 800) * 0.8);
-          var behavior = Logic.scrollBehavior(reducedMotion());
-          try {
-            window.scrollBy({ top: scrollDelta, behavior: behavior });
-          } catch (e) {}
+          var scrollDirSign = action.dir === 'up' ? -1 : 1;
+          var innerScrollDelta = 0;
+          window.scrollBy({
+            top: scrollDirSign * Math.round(window.innerHeight * 0.8),
+            behavior: Logic.scrollBehavior(reducedMotion())
+          });
           await waitScrollSettle(null);
-          if (Math.abs((Number(window.scrollY) || 0) - beforeWinY) <= 2) {
-            var scroller = findScrollableContainer();
-            if (scroller) {
+          if (Math.abs(window.scrollY - (before.scrollY || 0)) <= 4) {
+            var scContainer = findScrollableContainer(action.dir);
+            if (scContainer) {
+              var prevTop = scContainer.scrollTop;
+              var stepPx = scrollDirSign * Math.round(scContainer.clientHeight * 0.8);
               try {
-                if (typeof scroller.scrollBy === 'function') {
-                  scroller.scrollBy({ top: scrollDelta, behavior: behavior });
+                if (typeof scContainer.scrollBy === 'function') {
+                  scContainer.scrollBy({ top: stepPx, behavior: Logic.scrollBehavior(reducedMotion()) });
                 } else {
-                  scroller.scrollTop = (Number(scroller.scrollTop) || 0) + scrollDelta;
+                  scContainer.scrollTop = prevTop + stepPx;
                 }
-              } catch (e) {
-                scroller.scrollTop = (Number(scroller.scrollTop) || 0) + scrollDelta;
-              }
-              await waitScrollSettle(null);
+              } catch (e) { scContainer.scrollTop = prevTop + stepPx; }
+              await waitScrollSettle(scContainer);
+              innerScrollDelta = scContainer.scrollTop - prevTop;
             }
           }
         }
         await settle();
         scheduleCursorHide();
-        return { ok: true, change: Logic.classifyChange(before, pageState()) };
+        var scrollAfter = pageState();
+        if (typeof innerScrollDelta === 'number' && Math.abs(innerScrollDelta) > 4 &&
+            Math.abs((scrollAfter.scrollY || 0) - (before.scrollY || 0)) <= 4) {
+          scrollAfter.scrollY = (before.scrollY || 0) + innerScrollDelta;
+        }
+        return { ok: true, change: Logic.classifyChange(before, scrollAfter) };
       }
       if (action.a === 'wait') {
         ensureOverlay();
@@ -2858,34 +2681,13 @@
       /* Restore the panel-remembered collapse/expand state
        * (default expanded for a first show). */
       showMini(typeof msg.text === 'string' ? msg.text : null,
-        typeof msg.collapsed === 'boolean' ? msg.collapsed : false,
-        typeof msg.mode === 'string' ? msg.mode : undefined,
-        msg.actionMeta || null);
-      sendResponse({ ok: true });
-      return;
-    }
-    if (msg.type === 'mini-action') {
-      ensureMini();
-      if (typeof msg.text === 'string') setMiniStepText(msg.text);
-      if (!mini.userHidden) {
-        showMini(null, typeof msg.collapsed === 'boolean' ? msg.collapsed : false,
-          typeof msg.mode === 'string' ? msg.mode : 'none', msg.actionMeta || null);
-      } else {
-        setMiniAction(typeof msg.mode === 'string' ? msg.mode : 'none', msg.actionMeta || null);
-      }
+        typeof msg.collapsed === 'boolean' ? msg.collapsed : false);
       sendResponse({ ok: true });
       return;
     }
     if (msg.type === 'mini-step') {
       ensureMini();
       if (typeof msg.text === 'string') setMiniStepText(msg.text);
-      if (typeof msg.mode === 'string') setMiniAction(msg.mode, msg.actionMeta || null);
-      if (mini.bubble) {
-        var stepText = typeof msg.text === 'string' ? msg.text : '';
-        var isEnded = /কাজ শেষ|কাজ থেমেছে|থামানো হয়েছে/.test(stepText) ||
-          msg.mode === 'pause' || msg.mode === 'stopped' || msg.mode === 'confirm';
-        toggleClass(mini.bubble, 'running', !isEnded);
-      }
       /* Live steps keep the bubble/panel up, but never resurrect
        * one the user hid with × (mini-show clears that). The mic
        * stays available: collapsed bubble is one tap from it. */
@@ -2899,7 +2701,6 @@
       return;
     }
     if (msg.type === 'mini-hide') {
-      setMiniAction('none', null);
       hideMini(false);
       sendResponse({ ok: true });
       return;
