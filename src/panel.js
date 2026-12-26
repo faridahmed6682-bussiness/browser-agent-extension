@@ -1177,7 +1177,7 @@ var BrowserAgentPanelFix = (function () {
     if (kind === 'pause') {
       return { bringPanel: false, activateWork: true,
         returnToWork: true,
-        miniText: 'গোপন ধাপটা এই পেজেই নিজে করুন — শেষ হলে নিচের "আবার শুরু" চাপুন, বা বলুন "আবার শুরু"' };
+        miniText: 'ধাপটা এই পেজেই নিজে করুন — শেষ হলে নিজে থেকে এগোব, না বুঝলে নিচের "আমি শেষ করেছি" চাপুন, বা বলুন "আবার শুরু"' };
     }
     return { bringPanel: true, activateWork: false,
       returnToWork: kind !== 'permission', miniText: '' };
@@ -1429,6 +1429,12 @@ if (typeof globalThis !== 'undefined') {
     lastPersistOutcome: null,
     testLeaseLost: false,
     pauseCardOpen: false,
+    /* Active handover watch (pauseCard): content events call
+     * handoverCheckNow; Done/voice/mini resume goes through
+     * handoverDoneRequest so it is verified before resuming. */
+    handoverWatchId: null,
+    handoverCheckNow: null,
+    handoverDoneRequest: null,
     miniDeadNotified: false,
     remoteRefreshQueued: false,
     remoteRenderPending: false,
@@ -4148,8 +4154,8 @@ if (typeof globalThis !== 'undefined') {
         activateWorkTab(state.pinnedTabId != null
           ? state.pinnedTabId : state.lastTabId);
         miniAction('pause', plan.miniText, null, false);
-        log('গোপন ধাপের জন্য কাজের পেজটাই সামনে রাখা হলো — ' +
-          'নিজে শেষ করে এই পেজের মিনি প্যানেলেই "আবার শুরু" চাপুন, বা বলুন "আবার শুরু"।', 'step');
+        log('নিজে করার ধাপের জন্য কাজের পেজটাই সামনে রাখা হলো — ' +
+          'শেষ হলে নিজে থেকে এগোব; না বুঝলে মিনি প্যানেলে "আমি শেষ করেছি" চাপুন, বা বলুন "আবার শুরু"।', 'step');
       }
     });
   }
@@ -4219,29 +4225,242 @@ if (typeof globalThis !== 'undefined') {
     }, 60000);
   }
 
-  function pauseCard(reasons) {
+  /* Handover pause: baseline BEFORE handing over, then watch the
+   * page (content MutationObserver/URL/input events + 1s snapshot
+   * polling fallback) and auto-continue only at high confidence
+   * after a stability re-check. Mid confidence surfaces the
+   * "আমি শেষ করেছি" Done button with a Bengali reason; low
+   * confidence stays. Timeout (5 min) NEVER auto-continues.
+   * Resolves {resumed:true, auto, kind, confidence, signals} or
+   * false (stop/timeout). Secret values are never read here —
+   * Logic.evaluateHandover sees booleans/counts only. */
+  function pauseCard(reasons, ctx) {
+    ctx = ctx || {};
     state.cardKind = 'pause';
     state.pauseExtendsDeadline = true;
+    var baseline = ctx.snapshot
+      ? Logic.handoverBaseline(ctx.snapshot, {
+          forcedKind: ctx.forcedKind || null,
+          autoAttempts: ctx.autoAttempts || 0,
+          manualOnly: !!ctx.manualOnly
+        })
+      : null;
+    var kindBn = baseline
+      ? (Logic.HANDOVER_KIND_BN[baseline.kind] || 'নিজে করার ধাপ')
+      : 'নিজে করার ধাপ';
+    var watchId = 'handover-' + Date.now().toString(36) + '-' +
+      Math.random().toString(36).slice(2, 10);
+    var settledLocal = false;
+    var checking = false;
+    var candidateAt = 0;
+    var candidateKey = '';
+    var chainCount = 0;
+    var verifyArmed = false;
+    var lastStatus = '';
+    var pollTimer = null;
+    var stabilityTimer = null;
+    var statusEl = null;
+    var doneBtn = null;
+    var cardDone = null;
+
+    var updateStatus = function (text) {
+      if (!text || text === lastStatus) return;
+      lastStatus = text;
+      if (statusEl) statusEl.textContent = text;
+      /* Mirror on the work page mini overlay, where the user
+       * actually is; re-rendering its Done button each change. */
+      miniAction('pause', text, null, false);
+    };
+    var cleanup = function () {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (stabilityTimer) { clearTimeout(stabilityTimer); stabilityTimer = null; }
+      if (state.handoverWatchId === watchId) {
+        state.handoverWatchId = null;
+        state.handoverCheckNow = null;
+        state.handoverDoneRequest = null;
+      }
+      if (ctx.tabId != null) {
+        sendToTab(ctx.tabId, { type: 'handover-watch-stop' })
+          .catch(function () {});
+      }
+    };
+    var finish = function (value, answeredByUser) {
+      if (settledLocal || !cardDone) return;
+      settledLocal = true;
+      cleanup();
+      cardDone(value, answeredByUser);
+    };
+    var freshSnapshot = async function () {
+      if (ctx.tabId == null) return null;
+      var res = await sendToTab(ctx.tabId, { type: 'snapshot' })
+        .catch(function () { return null; });
+      return res && res.ok && res.snapshot ? res.snapshot : null;
+    };
+    var checkNow = async function () {
+      if (settledLocal || checking || !baseline || ctx.tabId == null) return;
+      if (state.stopRequested) return;
+      checking = true;
+      try {
+        var snapshot = await freshSnapshot();
+        if (settledLocal) return;
+        if (!snapshot) {
+          /* Navigation in flight / content script gone: stay
+           * paused, the next poll retries (sendToTab re-injects
+           * on a web tab). Never guess a finish. */
+          updateStatus(kindBn + ' ধাপের পেজটা আবার পড়ছি — শেষ হলে ' +
+            'নিজে থেকে এগোব, বা "আমি শেষ করেছি" চাপুন।');
+          return;
+        }
+        var ev = Logic.evaluateHandover(baseline, snapshot, {});
+        if (ev.newStep && chainCount < 3) {
+          /* Login -> OTP style chain: re-baseline inside the
+           * same handover and keep watching. */
+          chainCount++;
+          baseline = Logic.handoverBaseline(snapshot, {
+            forcedKind: ev.newKind,
+            autoAttempts: ctx.autoAttempts || 0,
+            manualOnly: !!ctx.manualOnly
+          });
+          kindBn = Logic.HANDOVER_KIND_BN[baseline.kind] || kindBn;
+          candidateAt = 0; candidateKey = '';
+          log('একটা ধাপ শেষ, নতুন ধাপ এসেছে (' + kindBn +
+            ') — একই বিরতিতেই সেটা শেষ করার অপেক্ষা করছি।', 'step');
+          updateStatus(ev.reasonBn);
+          return;
+        }
+        if (ev.decision === 'auto') {
+          var key = ev.kind + '|' + ev.signals.join(',');
+          var now = Date.now();
+          if (key !== candidateKey || !candidateAt) {
+            candidateKey = key;
+            candidateAt = now;
+            updateStatus(kindBn + ' ধাপ শেষ হয়েছে মনে হচ্ছে — ' +
+              'একটু স্থির থাকলে নিজে থেকে এগিয়ে যাব।');
+            if (stabilityTimer) clearTimeout(stabilityTimer);
+            stabilityTimer = setTimeout(function () { checkNow(); },
+              Logic.HANDOVER_STABILITY_MS + 100);
+            return;
+          }
+          if (now - candidateAt < Logic.HANDOVER_STABILITY_MS) return;
+          /* Stability held: re-snapshot already done above, now
+           * the goal/site guard on this fresh page. */
+          var tab = api.tabs && api.tabs.get
+            ? await tabOp(api.tabs.get(ctx.tabId), 'tabs.get')
+                .catch(function () { return null; })
+            : null;
+          if (settledLocal) return;
+          var guard = Logic.handoverResumeGuard(baseline, snapshot, {
+            restricted: !!(tab && Logic.isRestrictedTabUrl(tab.url)),
+            siteMode: tab ? Logic.siteModeFor(
+              (state.runSettings && state.runSettings.siteModes) ||
+                state.siteModes, Logic.originOf(tab.url)) : 'ask'
+          });
+          if (!guard.ok) {
+            candidateAt = 0; candidateKey = '';
+            updateStatus(guard.reasonBn);
+            return;
+          }
+          log(kindBn + ' ধাপ শেষ বুঝে নিজে থেকে এগিয়ে যাচ্ছি ' +
+            '(নিশ্চয়তা ' + Math.round(ev.confidence * 100) + '%)।', 'step');
+          finish({ resumed: true, auto: true, kind: ev.kind,
+            confidence: ev.confidence, signals: ev.signals }, false);
+          return;
+        }
+        candidateAt = 0; candidateKey = '';
+        updateStatus((ev.warnBn ? ev.warnBn + ' ' : '') + ev.reasonBn);
+      } finally {
+        checking = false;
+      }
+    };
+    /* Done fallback ("আমি শেষ করেছি" / voice "আবার শুরু"):
+     * verify on a fresh snapshot first. Unclear — above all an
+     * uncertain payment — warns and needs a second press. */
+    var doneRequest = async function () {
+      if (settledLocal) return;
+      if (!baseline || ctx.tabId == null) {
+        finish({ resumed: true, auto: false, kind: 'manual',
+          confidence: 0, signals: ['done-unverified'] }, true);
+        return;
+      }
+      var snapshot = await freshSnapshot();
+      if (settledLocal) return;
+      if (!snapshot) {
+        if (verifyArmed) {
+          finish({ resumed: true, auto: false, kind: baseline.kind,
+            confidence: 0, signals: ['done-page-unreadable'] }, true);
+        } else {
+          verifyArmed = true;
+          if (doneBtn) doneBtn.textContent = 'তবুও চালিয়ে যান';
+          updateStatus('পেজটা এখন পড়া যাচ্ছে না (লোড হচ্ছে হতে পারে) — ' +
+            'ধাপ শেষ হয়ে থাকলে আবার "তবুও চালিয়ে যান" চাপুন।');
+        }
+        return;
+      }
+      var verify = Logic.handoverDoneVerify(baseline, snapshot, {});
+      if (verify.ok || verifyArmed) {
+        if (!verify.ok) {
+          log('সতর্কতা সত্ত্বেও আপনার সিদ্ধান্তে এগিয়ে যাচ্ছি।', 'step');
+        }
+        finish({ resumed: true, auto: false,
+          kind: verify.evaluation.kind,
+          confidence: verify.evaluation.confidence,
+          signals: verify.evaluation.signals }, true);
+        return;
+      }
+      verifyArmed = true;
+      if (doneBtn) doneBtn.textContent = 'তবুও চালিয়ে যান';
+      log(verify.warnBn, 'err');
+      updateStatus(verify.warnBn);
+    };
+
     var shown = showCard(function (card, done) {
+      cardDone = done;
       var p = document.createElement('p');
-      p.textContent = 'এই ধাপটা আপনি নিজে করুন — পেজে পাসওয়ার্ড / যাচাইকরণ কোড / কার্ড / CAPTCHA আছে। ' +
-        'এজেন্ট গোপন ঘরে লিখবে না। কাজের পেজটাই সামনে থাকবে — নিজে শেষ করে ওই পেজের মিনি প্যানেলেই "আবার শুরু" চাপুন, বা বলুন "আবার শুরু" — তারপর এজেন্ট বাকি কাজ এগিয়ে নেবে।';
+      p.textContent = 'এই ধাপটা আপনি নিজে করুন — ' + kindBn + '। ' +
+        'এজেন্ট গোপন ঘরে (পাসওয়ার্ড/OTP/কার্ড) লিখবে না, পেমেন্টও নিজে পাঠাবে না। ' +
+        'কাজের পেজটাই সামনে থাকবে — ধাপ শেষ হলে এজেন্ট নিজে বুঝে এগিয়ে যাবে; ' +
+        'না বুঝলে ওই পেজের মিনি প্যানেলে বা এখানে "আমি শেষ করেছি" চাপুন, ' +
+        'বা বলুন "আবার শুরু"।';
+      statusEl = document.createElement('p');
+      statusEl.textContent = kindBn + ' ধাপের অপেক্ষায় আছি — শেষ হলে নিজে থেকে এগোব।';
       var row = document.createElement('div');
       row.className = 'row';
-      var resume = document.createElement('button');
-      resume.type = 'button'; resume.textContent = 'আবার শুরু';
+      doneBtn = document.createElement('button');
+      doneBtn.type = 'button'; doneBtn.textContent = 'আমি শেষ করেছি';
       var stop = document.createElement('button');
       stop.type = 'button'; stop.textContent = 'থামুন';
-      resume.addEventListener('click', function () { done(true, true); });
-      stop.addEventListener('click', function () { done(false, true); });
-      row.appendChild(resume); row.appendChild(stop);
-      card.appendChild(p); card.appendChild(row);
+      doneBtn.addEventListener('click', function () { doneRequest(); });
+      stop.addEventListener('click', function () {
+        settledLocal = true;
+        cleanup();
+        done(false, true);
+      });
+      row.appendChild(doneBtn); row.appendChild(stop);
+      card.appendChild(p); card.appendChild(statusEl); card.appendChild(row);
+      /* Start watching: content observer/URL events for instant
+       * notice + snapshot polling fallback (0.5-1.5s band). */
+      if (baseline && ctx.tabId != null) {
+        state.handoverWatchId = watchId;
+        state.handoverCheckNow = checkNow;
+        state.handoverDoneRequest = doneRequest;
+        sendToTab(ctx.tabId,
+          { type: 'handover-watch-start', watchId: watchId })
+          .catch(function () {});
+        pollTimer = setInterval(function () { checkNow(); },
+          Logic.HANDOVER_POLL_MS);
+      }
     }, 5 * 60 * 1000);
     return shown.then(function (value) {
+      /* Timeout/stop also land here: watchers always die with
+       * the card, and a timeout value is false — never auto. */
+      settledLocal = true;
+      cleanup();
       state.pauseExtendsDeadline = false;
       state.pauseCardOpen = false;
       return value;
     }, function (err) {
+      settledLocal = true;
+      cleanup();
       state.pauseExtendsDeadline = false;
       throw err;
     });
@@ -4470,8 +4689,15 @@ if (typeof globalThis !== 'undefined') {
      * directly instead of queueing behind the gate. */
     if (state.pauseCardOpen && state.cardResolve &&
         classified.intent === 'resume') {
-      log('গোপন ধাপ শেষ — আবার শুরু করছি, কাজের পেজেই থাকুন।', 'step');
-      state.cardResolve(true, true);
+      /* Done fallback is verified on a fresh snapshot first
+       * (uncertain payment warns, needs a second press). */
+      if (state.handoverDoneRequest) {
+        log('শেষ বলেছেন — পেজ যাচাই করে আবার শুরু করছি, কাজের পেজেই থাকুন।', 'step');
+        state.handoverDoneRequest();
+      } else {
+        log('গোপন ধাপ শেষ — আবার শুরু করছি, কাজের পেজেই থাকুন।', 'step');
+        state.cardResolve(true, true);
+      }
       return true;
     }
     if (classified.intent === 'new-task' &&
@@ -5436,6 +5662,12 @@ if (typeof globalThis !== 'undefined') {
      * task instead of pausing again on the same page, while typing
      * into a secret field stays forbidden (checked per action). */
     var safetyAcknowledged = new Set();
+    /* Handover loop break: auto-resumes per origin+kind and
+     * ask/upload handovers per kind are capped per run; past
+     * the cap the Done button is the only way forward. */
+    var handoverAutoByKind = {};
+    var handoverAskByKind = {};
+    var uploadHandoverDone = new Set();
     var sessionAllowedYellow = new Set();
     var localAction = Logic.parseLocalCommand(goal);
     var localDone = false;
@@ -5681,6 +5913,42 @@ if (typeof globalThis !== 'undefined') {
         break;
       }
       return { stop: state.stopRequested, acted: acted };
+    };
+
+    /* One handover: baseline is the snapshot taken BEFORE the
+     * pause; pauseCard watches and auto-continues at high
+     * confidence, else the verified Done button. Returns the
+     * resume object or false (stop/timeout — never auto). */
+    var runHandover = async function (snapshotNow, tabNow, originNow,
+        forcedKind, reasonsNow) {
+      var kind = forcedKind ||
+        Logic.handoverKinds(snapshotNow, reasonsNow, null)[0];
+      var autoKey = originNow + '|' + kind;
+      routeCacheable = false; /* a route through a manual step is never cached */
+      persistRunState('paused');
+      var resumed = await pauseCard(reasonsNow || [], {
+        snapshot: snapshotNow, tabId: tabNow.id,
+        forcedKind: forcedKind || null,
+        autoAttempts: handoverAutoByKind[autoKey] || 0
+      });
+      deadline = state.deadline; /* paused time extended it */
+      persistRunState('running');
+      if (resumed && resumed.auto) {
+        handoverAutoByKind[autoKey] =
+          (handoverAutoByKind[autoKey] || 0) + 1;
+      }
+      return resumed;
+    };
+    var handoverNotice = function (resumed) {
+      var kindBn = Logic.HANDOVER_KIND_BN[resumed.kind] || 'নিজে করার ধাপ';
+      return 'ব্যবহারকারীর ' + kindBn + ' ধাপ শেষ হয়েছে' +
+        (resumed.auto ? ' (এজেন্ট নিজে বুঝে এগিয়েছে)' : ' (ব্যবহারকারী জানিয়েছেন)') +
+        '। নতুন snapshot দেখে লক্ষ্যের বাকি অংশ যাচাই করে এগোও; ' +
+        'ওই ধাপ আবার করো না, গোপন ঘরে (পাসওয়ার্ড/OTP/কার্ড) কখনো লিখো না' +
+        (resumed.kind === 'payment'
+          ? ', পেমেন্ট আবার পাঠিও/জমা দিও না — লেনদেন হয়ে গেছে ধরে বাকি কাজ করো'
+          : '') +
+        '। না পারলে ask দাও।';
     };
 
     try {
@@ -5989,16 +6257,14 @@ if (typeof globalThis !== 'undefined') {
           var safetyKey = Logic.safetyAckKey(snapshot, origin);
           routeCacheable = false; /* a route through a secret step is never cached */
           if (!safetyAcknowledged.has(safetyKey)) {
-            log('সংবেদনশীল ধাপ পাওয়া গেছে (' + safety.reasons.join(', ') + ') — থামলাম।', 'step');
-            persistRunState('paused');
-            var resumed = await pauseCard(safety.reasons);
-            deadline = state.deadline; /* paused time extended it */
-            persistRunState('running');
+            log('নিজে করার ধাপ পাওয়া গেছে (' + safety.reasons.join(', ') +
+              ') — থামলাম, শেষ হলে নিজে থেকে এগোব।', 'step');
+            var resumed = await runHandover(snapshot, tab, origin,
+              null, safety.reasons);
             if (!resumed || stopped()) { log('থামানো হয়েছে।', 'err'); return; }
             safetyAcknowledged.add(safetyKey);
-            notice = 'পেজে গোপন ঘর (পাসওয়ার্ড/OTP/কার্ড) আছে, ব্যবহারকারী নিজে সেই ধাপ করেছেন। ' +
-              'গোপন ঘরে কখনো লিখো না; বাকি কাজ এগিয়ে নাও, না পারলে ask দাও।';
-            step--; /* pausing does not consume a step */
+            notice = handoverNotice(resumed);
+            step--; /* pausing does not consume a step; re-snapshot next */
             continue;
           }
           notice = notice || 'পেজে গোপন ঘর আছে — সেখানে লিখো না, বাকি কাজ করো।';
@@ -6142,6 +6408,28 @@ if (typeof globalThis !== 'undefined') {
           return;
         }
         if (action.a === 'ask') {
+          /* An ask that is really a manual step (upload, form,
+           * CAPTCHA, login, OTP, payment) becomes a handover
+           * with auto-resume instead of ending the run. Capped
+           * per kind so a repeating ask cannot loop forever. */
+          var askKind = Logic.handoverAskKind(action.note || '');
+          if (askKind && (handoverAskByKind[askKind] || 0) < 3 &&
+              !localAction) {
+            handoverAskByKind[askKind] =
+              (handoverAskByKind[askKind] || 0) + 1;
+            log(action.note || 'এই ধাপটা নিজে করুন।', 'step');
+            var askResumed = await runHandover(snapshot, tab, origin,
+              askKind, []);
+            if (!askResumed || stopped()) {
+              log('থামানো হয়েছে।', 'err');
+              return;
+            }
+            history.push({ summary: 'নিজে করার ধাপ (' +
+              (Logic.HANDOVER_KIND_BN[askKind] || askKind) + ') শেষ' });
+            notice = handoverNotice(askResumed);
+            step--; /* re-snapshot + goal check on the next pass */
+            continue;
+          }
           runOutcome = 'ask';
           log(action.note || 'আরও তথ্য লাগবে।', 'done');
           return;
@@ -6154,6 +6442,37 @@ if (typeof globalThis !== 'undefined') {
         if ((action.a === 'type' || action.a === 'click') && target && Logic.isSecretElement(target)) {
           notice = 'ওই ঘরটা গোপন (পাসওয়ার্ড/OTP/কার্ড) — সেখানে লেখা যাবে না। অন্য পথ নাও বা ask দাও।';
           history.push({ summary: summary + ' → গোপন ঘরে লেখা আটকানো হয়েছে' });
+          continue;
+        }
+
+        /* File inputs: the agent cannot choose a local file, and
+         * clicking would open a picker it cannot drive. Hand
+         * over instead; file-selected/upload-complete signals
+         * auto-resume, Done is the fallback. Once handed over
+         * for this exact input, a repeat click is skipped with
+         * a notice instead of looping the handover. */
+        if (action.a === 'click' && target &&
+            String(target.type || '').toLowerCase() === 'file') {
+          var uploadKey = origin + '|' +
+            (target.fingerprint || Logic.fingerprint(target));
+          if (uploadHandoverDone.has(uploadKey)) {
+            notice = 'ফাইল আপলোডের ধাপ আগেই ব্যবহারকারী করেছেন — ' +
+              'ফাইল ঘরে আবার ক্লিক করো না; বাকি কাজ করো বা ask দাও।';
+            history.push({ summary: summary + ' → ফাইল ঘরে আবার ক্লিক আটকানো হয়েছে' });
+            continue;
+          }
+          uploadHandoverDone.add(uploadKey);
+          log('ফাইল বাছাইয়ের ধাপটা নিজে করুন — ফাইল বাছা/আপলোড শেষ হলে নিজে থেকে এগোব।', 'step');
+          var uploadResumed = await runHandover(snapshot, tab, origin,
+            'upload', []);
+          if (!uploadResumed || stopped()) {
+            log('থামানো হয়েছে।', 'err');
+            return;
+          }
+          history.push({ summary: 'ফাইল আপলোডের ধাপ শেষ' });
+          notice = handoverNotice(uploadResumed) +
+            ' ফাইল ঘরে আবার ক্লিক করো না।';
+          step--;
           continue;
         }
 
@@ -8344,10 +8663,27 @@ if (typeof globalThis !== 'undefined') {
         else log('কোনো কাজ চলছে না।', 'step');
       } else if (msg && msg.type === 'mini-pause') {
         togglePause('mini');
+      } else if (msg && msg.type === 'handover-changed') {
+        /* Content MutationObserver/URL/input event: check now
+         * instead of waiting for the 1s polling fallback. Only
+         * the watched work tab may trigger it. */
+        var handoverTabOk = senderTabId == null ||
+          state.pinnedTabId == null || senderTabId === state.pinnedTabId;
+        if (handoverTabOk && state.pauseCardOpen &&
+            state.handoverWatchId &&
+            msg.watchId === state.handoverWatchId &&
+            state.handoverCheckNow) {
+          state.handoverCheckNow();
+        }
       } else if (msg && msg.type === 'mini-resume') {
         if (state.pauseCardOpen && state.cardResolve) {
-          log('গোপন ধাপ শেষ — এই পেজ থেকেই আবার শুরু করছি।', 'step');
-          state.cardResolve(true, true);
+          if (state.handoverDoneRequest) {
+            log('শেষ বলেছেন — পেজ যাচাই করে এই পেজ থেকেই আবার শুরু করছি।', 'step');
+            state.handoverDoneRequest();
+          } else {
+            log('গোপন ধাপ শেষ — এই পেজ থেকেই আবার শুরু করছি।', 'step');
+            state.cardResolve(true, true);
+          }
         } else if (state.running && state.interrupt.status === 'paused') {
           handleInterrupt('আবার শুরু', 'mini');
         } else if (!state.running) {

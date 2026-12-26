@@ -10,7 +10,7 @@ test('content mini overlay renders in-page resume, confirm, and stopped action b
   assert.match(content, /class="action-row" hidden/);
   assert.match(content, /function setMiniAction\(mode, meta\)/);
   assert.match(content, /msg\.type === 'mini-action'/);
-  assert.match(content, /▶ আবার শুরু/);
+  assert.match(content, /✓ আমি শেষ করেছি/);
   assert.match(content, /▶ চালিয়ে যান/);
   assert.match(content, /✓ হ্যাঁ/);
   assert.match(content, /✕ না/);

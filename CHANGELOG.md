@@ -8,6 +8,25 @@ asset names always agree).
 
 ## [Unreleased]
 
+### Added — handover auto-resume
+- Manual steps (CAPTCHA, login, OTP, payment, upload, manual form)
+  now auto-resume: a baseline is taken before handover, then the
+  page is watched via MutationObserver + URL/input events + 1s
+  snapshot polling. Confidence >= 0.85 (payment >= 0.95, only with
+  a fresh success message AND a transaction/order reference)
+  continues by itself after a 0.9s stability re-check and a fresh
+  re-snapshot/goal guard; mid confidence surfaces the Bengali
+  "আমি শেষ করেছি" Done button (verified on press, uncertain
+  payment warns and needs a second press); low confidence stays
+  paused with a Bengali reason. Timeout never auto-continues.
+  Login->OTP style chains re-baseline inside one handover;
+  auto-resumes are capped per origin+kind (loop break). Model
+  asks that are manual steps and file-input clicks become
+  handovers instead of ending/opening a picker. CAPTCHA token,
+  OTP, transaction id and file name/path are never read — only
+  filled/present/selected booleans and counts. The agent still
+  never types into secret fields and never submits a payment.
+
 ### Security / audit round 36 (2026-12-26)
 - Restored safety logic deleted by the 22f16a3 refactor (21 failing
   tests back to green) while keeping the dark-mode/chat UI commits.

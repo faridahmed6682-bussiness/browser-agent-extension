@@ -1215,6 +1215,500 @@ var Logic = (function () {
       safety.reasons.join(',') + '|' + safety.detail.join(',');
   }
 
+  /* ---------- handover auto-resume ----------
+   * When the run pauses for a step only the user can do (CAPTCHA,
+   * login, OTP, payment, upload, a manual form), the panel takes a
+   * BASELINE of the page BEFORE handing over, then watches for the
+   * step to finish so it can continue by itself. This section is
+   * the pure decision core; content.js supplies boolean/count
+   * signals and panel.js owns the watching loop.
+   *
+   * Hard rules, enforced here and in the callers:
+   * - Secret VALUES are never read, copied or compared. A CAPTCHA
+   *   token and an OTP only ever appear as "filled / gone"
+   *   booleans; a transaction id only as "present" (never its
+   *   text); a chosen file only as a count (never its name/path).
+   * - Confidence >= 0.85 auto-continues (payment >= 0.95, and
+   *   only with BOTH a success message AND a transaction/order
+   *   reference that were not already on the baseline page).
+   * - Mid confidence asks with the Bengali "আমি শেষ করেছি" Done
+   *   button; low confidence stays paused with a Bengali reason.
+   * - A timeout NEVER auto-continues (panel keeps done(false)).
+   * - The agent never submits a payment itself: resuming only
+   *   re-plans from a fresh snapshot, and every payment/delete
+   *   action still passes the confirmation gate. */
+  var HANDOVER_AUTO_CONFIDENCE = 0.85;
+  var HANDOVER_PAYMENT_CONFIDENCE = 0.95;
+  var HANDOVER_ASK_CONFIDENCE = 0.55;
+  var HANDOVER_POLL_MS = 1000; /* within the 0.5-1.5s fallback band */
+  var HANDOVER_STABILITY_MS = 900; /* within the 0.6-1.2s band */
+  var HANDOVER_MAX_AUTO_PER_KIND = 3; /* loop break per origin+kind */
+  var HANDOVER_KIND_BN = {
+    captcha: 'CAPTCHA যাচাই', login: 'লগইন', otp: 'যাচাইকরণ কোড (OTP)',
+    payment: 'পেমেন্ট', upload: 'ফাইল আপলোড',
+    'manual-form': 'ফর্ম পূরণ', secret: 'গোপন ধাপ', manual: 'নিজে করার ধাপ'
+  };
+
+  /* Whitelist-sanitise the boolean/count signals content.js sends.
+   * Anything else (a stray value, name or token) is dropped here,
+   * so a baseline can never carry a secret by accident. */
+  function handoverSignalsOf(snapshot) {
+    var s = (snapshot && snapshot.handover) || {};
+    var bool = function (v) { return v === true; };
+    var count = function (v) {
+      var n = parseInt(v, 10);
+      return isFinite(n) && n > 0 ? Math.min(n, 999) : 0;
+    };
+    return {
+      captchaTokenFilled: bool(s.captchaTokenFilled),
+      captchaChallengeVisible: bool(s.captchaChallengeVisible),
+      submitEnabled: bool(s.submitEnabled),
+      submitDisabled: bool(s.submitDisabled),
+      fileInputCount: count(s.fileInputCount),
+      fileSelectedCount: count(s.fileSelectedCount),
+      uploadComplete: bool(s.uploadComplete),
+      uploadListed: bool(s.uploadListed),
+      requiredTotal: count(s.requiredTotal),
+      requiredFilled: count(s.requiredFilled),
+      formValid: bool(s.formValid),
+      formPresent: bool(s.formPresent),
+      focusedField: bool(s.focusedField),
+      successText: bool(s.successText),
+      verifiedText: bool(s.verifiedText),
+      txnPresent: bool(s.txnPresent),
+      logoutPresent: bool(s.logoutPresent),
+      accountPresent: bool(s.accountPresent),
+      errorText: bool(s.errorText)
+    };
+  }
+
+  function handoverElementText(el) {
+    return [el.labelFull || el.label || '', el.ariaLabel || '',
+      el.placeholder || '', el.title || '', el.alt || '',
+      el.contextText || '',
+      identWords([el.name, el.id, el.className].join(' '))].join(' ');
+  }
+
+  /* Counts only — descriptor values are deliberately never read
+   * here, secret or not. Filled-ness of ordinary fields arrives
+   * as the requiredFilled count from content.js. */
+  function handoverCounts(snapshot) {
+    var elements = ((snapshot && snapshot.safetyElements) || [])
+      .concat((snapshot && snapshot.elements) || []);
+    var counts = { secret: 0, password: 0, otp: 0, card: 0, file: 0,
+      captcha: 0, loginField: 0, inputLike: 0 };
+    var seenFp = {};
+    elements.forEach(function (el) {
+      if (!el) return;
+      var fp = el.fingerprint || fingerprint(el);
+      if (seenFp[fp]) return;
+      seenFp[fp] = 1;
+      var type = String(el.type || '').toLowerCase();
+      var ac = String(el.autocomplete || '').toLowerCase();
+      var text = handoverElementText(el);
+      if (isInputLike(el)) counts.inputLike++;
+      if (isSecretElement(el)) counts.secret++;
+      if (type === 'password' || el.passwordLike ||
+          /(current-password|new-password)/.test(ac)) counts.password++;
+      if (/one-time-code/.test(ac) ||
+          /\b(otp|totp|one[- ]?time|verification code|verify code|auth code|security code)\b/i.test(text) ||
+          /ওটিপি|যাচাইকরণ কোড/.test(text)) counts.otp++;
+      if (/(cc-number|cc-csc|cc-exp)/.test(ac) ||
+          /(card number|cvv|cvc|কার্ড নম্বর|কার্ডের নম্বর)/i.test(text)) counts.card++;
+      if (type === 'file') counts.file++;
+      if (el.robotCheckbox || ROBOT_RE.test(text)) counts.captcha++;
+      if (/(username|user name|user id|e-?mail|login id|ইমেইল|ব্যবহারকারীর নাম)/i.test(text) ||
+          type === 'email') counts.loginField++;
+    });
+    ((snapshot && snapshot.captchaElements) || []).forEach(function (sig) {
+      if (sig && sig.visible !== false) counts.captcha++;
+    });
+    var sig = handoverSignalsOf(snapshot);
+    if (sig.fileInputCount > counts.file) counts.file = sig.fileInputCount;
+    return counts;
+  }
+
+  function handoverKinds(snapshot, reasons, forcedKind) {
+    var counts = handoverCounts(snapshot);
+    var rs = reasons || classifySafety(snapshot).reasons;
+    var url = String((snapshot && snapshot.url) || '');
+    var kinds = [];
+    var add = function (k) { if (kinds.indexOf(k) === -1) kinds.push(k); };
+    if (counts.card > 0 || rs.indexOf('payment') !== -1 ||
+        rs.indexOf('payment-iframe') !== -1) add('payment');
+    if (counts.otp > 0 || rs.indexOf('secret-iframe') !== -1) add('otp');
+    if (counts.captcha > 0 || rs.indexOf('captcha') !== -1) add('captcha');
+    if (counts.password > 0 ||
+        (isAuthishPath(url) && counts.loginField > 0)) add('login');
+    if (counts.file > 0 && forcedKind === 'upload') add('upload');
+    if (forcedKind && HANDOVER_KIND_BN[forcedKind]) add(forcedKind);
+    if (!kinds.length && counts.secret > 0) add('secret');
+    if (!kinds.length) add('manual');
+    /* Primary kind: the riskiest unfinished step decides the
+     * threshold (payment first, then OTP, CAPTCHA, login). */
+    var order = ['payment', 'otp', 'captcha', 'login', 'upload',
+      'manual-form', 'secret', 'manual'];
+    kinds.sort(function (a, b) { return order.indexOf(a) - order.indexOf(b); });
+    return kinds;
+  }
+
+  /* Baseline taken BEFORE the handover card is shown. Stores only
+   * counts, booleans, hashes and redacted URL — never a value. */
+  function handoverBaseline(snapshot, opts) {
+    opts = opts || {};
+    snapshot = snapshot || {};
+    var safety = classifySafety(snapshot);
+    var kinds = handoverKinds(snapshot, safety.reasons, opts.forcedKind);
+    var secretFps = [];
+    ((snapshot.safetyElements || []).concat(snapshot.elements || []))
+      .forEach(function (el) {
+        if (el && isSecretElement(el)) {
+          var fp = el.fingerprint || fingerprint(el);
+          if (secretFps.indexOf(fp) === -1) secretFps.push(fp);
+        }
+      });
+    return {
+      kind: kinds[0], kinds: kinds,
+      reasons: safety.reasons.slice(), detail: safety.detail.slice(),
+      origin: originOf(snapshot.url || ''),
+      urlKey: redactUrl(snapshot.url || ''),
+      titleHash: hashString(String(snapshot.title || '')),
+      counts: handoverCounts(snapshot),
+      signals: handoverSignalsOf(snapshot),
+      secretFingerprints: secretFps,
+      autoAttempts: Math.max(0, parseInt(opts.autoAttempts, 10) || 0),
+      manualOnly: !!opts.manualOnly,
+      startedAt: typeof opts.now === 'number' ? opts.now : Date.now()
+    };
+  }
+
+  function handoverPathOf(url) {
+    try {
+      var u = new URL(String(url || ''));
+      return u.origin + u.pathname;
+    } catch (e) { return redactUrl(url || ''); }
+  }
+
+  /* Decide whether the handed-over step looks finished.
+   * Returns {kind, confidence, decision: 'auto'|'ask-done'|'stay',
+   * signals:[...], reasonBn, warnBn, newStep, loopBreak}. */
+  function evaluateHandover(baseline, snapshot, opts) {
+    opts = opts || {};
+    baseline = baseline || handoverBaseline(snapshot, opts);
+    snapshot = snapshot || {};
+    var kind = baseline.kind || 'manual';
+    var base = baseline.signals || handoverSignalsOf({});
+    var baseCounts = baseline.counts || {};
+    var sig = handoverSignalsOf(snapshot);
+    var counts = handoverCounts(snapshot);
+    var safety = classifySafety(snapshot);
+    var signals = [];
+    var urlChanged = redactUrl(snapshot.url || '') !== baseline.urlKey;
+    var pathChanged = handoverPathOf(snapshot.url || '') !==
+      handoverPathOf(baseline.urlKey || '');
+    if (pathChanged) signals.push('url-path-changed');
+    else if (urlChanged) signals.push('url-changed');
+    var safetyCleared = !safety.pause;
+    if (safetyCleared && (baseline.reasons || []).length) {
+      signals.push('safety-cleared');
+    }
+    /* Success/verified/txn only count as NEW evidence: the same
+     * banner that was already on the baseline page (an old order,
+     * a previous login) proves nothing about this step. A page
+     * change makes them fresh again. */
+    var fresh = function (now, was) { return !!now && (!was || pathChanged); };
+    var success = fresh(sig.successText, base.successText);
+    var verified = fresh(sig.verifiedText, base.verifiedText);
+    var txn = fresh(sig.txnPresent, base.txnPresent);
+    if (success) signals.push('success-text');
+    if (verified) signals.push('verified-text');
+    if (txn) signals.push('txn-present');
+    if (sig.errorText && !base.errorText) signals.push('error-text');
+
+    /* A chained next step (login done -> OTP appears, CAPTCHA
+     * done -> payment appears): not a finish, not a failure. The
+     * panel re-baselines and keeps watching inside the same
+     * handover instead of resuming into an immediate re-pause. */
+    var nowKinds = handoverKinds(snapshot, safety.reasons, null);
+    var chained = ['otp', 'payment', 'captcha'].filter(function (k) {
+      return nowKinds.indexOf(k) !== -1 &&
+        (baseline.kinds || []).indexOf(k) === -1;
+    });
+    var newStep = chained.length > 0 && safety.pause &&
+      (pathChanged || success || verified ||
+        (kind === 'login' && counts.password === 0) ||
+        (kind === 'captcha' && counts.captcha === 0));
+    if (newStep) signals.push('new-step:' + chained[0]);
+
+    var confidence = 0;
+    var warnBn = '';
+    if (kind === 'payment') {
+      var paymentGone = counts.card === 0 &&
+        safety.reasons.indexOf('payment') === -1 &&
+        safety.reasons.indexOf('payment-iframe') === -1;
+      if (success && txn) {
+        confidence = (paymentGone || pathChanged) ? 0.97 : 0.96;
+        signals.push('payment-success+txn');
+      } else if (success || txn) {
+        confidence = 0.65;
+        warnBn = 'সাবধান: পেমেন্ট সফল হয়েছে কিনা নিশ্চিত নয় — ' +
+          (success ? 'সফল বার্তা আছে, কিন্তু লেনদেন/অর্ডার নম্বর দেখা যাচ্ছে না।'
+            : 'লেনদেন/অর্ডার নম্বর আছে, কিন্তু সফল বার্তা দেখা যাচ্ছে না।') +
+          ' আবার পেমেন্ট করবেন না; আগে নিজে যাচাই করুন।';
+      } else if (paymentGone && pathChanged) {
+        confidence = 0.6;
+        warnBn = 'সাবধান: পেমেন্টের পেজ থেকে সরে গেছে, কিন্তু সফল বার্তা ' +
+          'বা লেনদেন নম্বর পাওয়া যায়নি — পেমেন্ট হয়েছে কিনা নিশ্চিত নয়। ' +
+          'আবার পেমেন্ট করবেন না; আগে নিজে যাচাই করুন।';
+      } else if (paymentGone) {
+        confidence = 0.4;
+      }
+    } else if (kind === 'captcha') {
+      var tokenNew = sig.captchaTokenFilled && !base.captchaTokenFilled;
+      var challengeGone = counts.captcha === 0 &&
+        !sig.captchaChallengeVisible &&
+        ((baseCounts.captcha || 0) > 0 || base.captchaChallengeVisible);
+      if (tokenNew) { confidence += 0.7; signals.push('captcha-token-filled'); }
+      if (challengeGone) { confidence += 0.35; signals.push('captcha-gone'); }
+      if (sig.submitEnabled && (tokenNew || challengeGone)) {
+        confidence += base.submitEnabled ? 0.2 : 0.3;
+        signals.push('submit-enabled');
+      }
+      if (pathChanged && challengeGone) confidence += 0.25;
+      if (safetyCleared && challengeGone) confidence += 0.15;
+      if (!tokenNew && !challengeGone && pathChanged && safetyCleared) {
+        confidence = Math.max(confidence, 0.88);
+      }
+      /* Invisible CAPTCHA already solved before the baseline:
+       * token filled + submit enabled is a finish, not a wait. */
+      if (base.captchaTokenFilled && sig.captchaTokenFilled &&
+          sig.submitEnabled) {
+        confidence = Math.max(confidence, 0.88);
+        signals.push('captcha-already-solved');
+      }
+    } else if (kind === 'otp') {
+      /* The code itself is never read — only that the OTP step is
+       * gone and the page moved on / confirmed. */
+      var otpGone = counts.otp === 0 && (baseCounts.otp || 0) > 0;
+      if (otpGone) { confidence += 0.45; signals.push('otp-gone'); }
+      if (pathChanged && otpGone) confidence += 0.3;
+      if ((success || verified) && otpGone) confidence += 0.3;
+      if (safetyCleared && otpGone) confidence += 0.15;
+      if (!otpGone && (success || verified) && pathChanged) {
+        confidence = Math.max(confidence, 0.7);
+      }
+    } else if (kind === 'login') {
+      var passwordGone = counts.password === 0 &&
+        (baseCounts.password || 0) > 0;
+      var leftAuth = pathChanged && !isAuthishPath(snapshot.url || '');
+      var accountMarker = fresh(sig.logoutPresent, base.logoutPresent) ||
+        fresh(sig.accountPresent, base.accountPresent);
+      if (passwordGone) { confidence += 0.45; signals.push('password-gone'); }
+      if (leftAuth && passwordGone) { confidence += 0.3; signals.push('left-login-page'); }
+      if (accountMarker && passwordGone) { confidence += 0.25; signals.push('account-marker'); }
+      if (safetyCleared && passwordGone) confidence += 0.15;
+      if ((success || verified) && passwordGone) confidence += 0.2;
+    } else if (kind === 'upload') {
+      var fileNew = sig.fileSelectedCount > (base.fileSelectedCount || 0);
+      if (fileNew) { confidence += 0.55; signals.push('file-selected'); }
+      if (sig.uploadComplete && (fileNew || sig.uploadListed)) {
+        confidence += 0.35; signals.push('upload-complete');
+      }
+      if (sig.uploadListed && fileNew) confidence += 0.15;
+      if (sig.submitEnabled && fileNew) {
+        confidence += 0.2; signals.push('submit-enabled');
+      }
+      if ((success || pathChanged) && (fileNew || sig.uploadComplete)) {
+        confidence += 0.25;
+      }
+      if ((base.fileSelectedCount || 0) > 0 &&
+          sig.fileSelectedCount >= (base.fileSelectedCount || 0) &&
+          sig.uploadComplete) {
+        confidence = Math.max(confidence, 0.9);
+        signals.push('upload-already-complete');
+      }
+    } else if (kind === 'manual-form') {
+      var requiredDone = sig.requiredTotal > 0 &&
+        sig.requiredFilled >= sig.requiredTotal &&
+        sig.requiredFilled > (base.requiredFilled || 0);
+      var formGone = base.formPresent && !sig.formPresent;
+      if (requiredDone) { confidence += 0.5; signals.push('required-filled'); }
+      if (sig.formValid && requiredDone) { confidence += 0.25; signals.push('form-valid'); }
+      if (sig.submitEnabled && requiredDone) {
+        confidence += 0.15; signals.push('submit-enabled');
+      }
+      if ((success || verified) && (requiredDone || formGone || pathChanged)) {
+        confidence += 0.4;
+      }
+      if (formGone && pathChanged) confidence += 0.45;
+      if (sig.requiredTotal > 0 &&
+          sig.requiredFilled >= sig.requiredTotal &&
+          sig.formValid && sig.submitEnabled && !sig.focusedField) {
+        confidence = Math.max(confidence, 0.88);
+      }
+      /* Still typing in a field: never auto-resume mid-form. */
+      if (sig.focusedField) confidence = Math.min(confidence, 0.7);
+    } else { /* secret / manual (incl. cross-origin iframe) */
+      var secretGone = counts.secret === 0 && (baseCounts.secret || 0) > 0;
+      if (secretGone) { confidence += 0.5; signals.push('secret-gone'); }
+      if (pathChanged && (secretGone || safetyCleared)) confidence += 0.3;
+      if (safetyCleared && secretGone) confidence += 0.2;
+      if ((success || verified) && (secretGone || pathChanged)) {
+        confidence += 0.25;
+      }
+      if (kind === 'manual' && safetyCleared && pathChanged &&
+          (baseline.reasons || []).length) {
+        confidence = Math.max(confidence, 0.88);
+      } else if (kind === 'manual' && safetyCleared &&
+          (baseline.reasons || []).length) {
+        confidence = Math.max(confidence, 0.65);
+      }
+    }
+    /* Combined steps (CAPTCHA on a login form, OTP beside a
+     * card form): finishing the primary kind while another
+     * baseline kind is still visibly unfinished is mid
+     * confidence at best — the Done button decides. */
+    var otherUnfinished =
+      ((baseline.kinds || []).indexOf('login') !== -1 &&
+        kind !== 'login' && counts.password > 0) ||
+      ((baseline.kinds || []).indexOf('otp') !== -1 &&
+        kind !== 'otp' && kind !== 'payment' && counts.otp > 0) ||
+      ((baseline.kinds || []).indexOf('captcha') !== -1 &&
+        kind !== 'captcha' && kind !== 'payment' &&
+        counts.captcha > 0 && !sig.captchaTokenFilled);
+    if (otherUnfinished) {
+      confidence = Math.min(confidence, 0.7);
+      signals.push('other-step-unfinished');
+    }
+    /* Ask-triggered handover where the step was already done
+     * (no password field, account marker present): that is a
+     * finish, not a stuck pause. */
+    if (kind === 'login' && (baseCounts.password || 0) === 0 &&
+        counts.password === 0 &&
+        (sig.logoutPresent || sig.accountPresent)) {
+      confidence = Math.max(confidence, 0.9);
+      signals.push('already-logged-in');
+    }
+    confidence = Math.max(0, Math.min(0.99, Math.round(confidence * 100) / 100));
+
+    /* A fresh error (wrong password/code, declined payment) caps
+     * confidence: the step was attempted, not finished. */
+    var errorNow = sig.errorText && !base.errorText;
+    if (errorNow) confidence = Math.min(confidence, 0.45);
+
+    var threshold = kind === 'payment'
+      ? HANDOVER_PAYMENT_CONFIDENCE : HANDOVER_AUTO_CONFIDENCE;
+    var attempts = typeof opts.autoAttempts === 'number'
+      ? opts.autoAttempts : (baseline.autoAttempts || 0);
+    var loopBreak = !!baseline.manualOnly || !!opts.manualOnly ||
+      attempts >= HANDOVER_MAX_AUTO_PER_KIND;
+    var decision;
+    if (newStep) decision = 'stay';
+    else if (confidence >= threshold && !loopBreak) decision = 'auto';
+    else if (confidence >= HANDOVER_ASK_CONFIDENCE) decision = 'ask-done';
+    else decision = 'stay';
+
+    var kindBn = HANDOVER_KIND_BN[kind] || HANDOVER_KIND_BN.manual;
+    var reasonBn;
+    if (newStep) {
+      reasonBn = 'একটা ধাপ শেষ হয়ে নতুন ধাপ এসেছে (' +
+        (HANDOVER_KIND_BN[chained[0]] || chained[0]) +
+        ') — সেটাও নিজে শেষ করুন, আমি দেখছি।';
+    } else if (errorNow) {
+      reasonBn = 'পেজে ভুল/ব্যর্থ বার্তা দেখা যাচ্ছে — ' + kindBn +
+        ' ধাপটা আবার নিজে ঠিক করে শেষ করুন। শেষ হলে "আমি শেষ করেছি" চাপুন।';
+    } else if (decision === 'auto') {
+      reasonBn = kindBn + ' ধাপ শেষ হয়েছে বুঝতে পেরেছি — নিজে থেকে এগিয়ে যাচ্ছি।';
+    } else if (decision === 'ask-done') {
+      reasonBn = kindBn + ' ধাপ সম্ভবত শেষ — নিশ্চিত হতে "আমি শেষ করেছি" চাপুন, ' +
+        'না হলে ধাপটা শেষ করে তারপর চাপুন।';
+      if (loopBreak && confidence >= threshold) {
+        reasonBn = 'একই ধাপে বারবার থামতে হচ্ছে বলে এবার নিজে থেকে এগোব না — ' +
+          kindBn + ' শেষ হলে "আমি শেষ করেছি" চাপুন।';
+      }
+    } else if (kind === 'payment') {
+      reasonBn = 'পেমেন্ট শেষ হয়েছে কিনা এখনো নিশ্চিত নয় — সফল বার্তা ও ' +
+        'লেনদেন/অর্ডার নম্বর দুটোই দেখা গেলে নিজে থেকে এগোব। ' +
+        'শেষ হলে "আমি শেষ করেছি" চাপুন।';
+    } else {
+      reasonBn = kindBn + ' ধাপ এখনো শেষ হয়নি মনে হচ্ছে — নিজে শেষ করুন, ' +
+        'শেষ হলে নিজে থেকে এগোব, বা "আমি শেষ করেছি" চাপুন।';
+    }
+    return {
+      kind: kind, kinds: baseline.kinds || [kind],
+      confidence: confidence, threshold: threshold,
+      decision: decision, signals: signals,
+      reasonBn: reasonBn, warnBn: warnBn,
+      newStep: newStep, newKind: newStep ? chained[0] : null,
+      loopBreak: loopBreak, errorNow: errorNow,
+      safetyCleared: safetyCleared, pathChanged: pathChanged
+    };
+  }
+
+  /* The user pressed "আমি শেষ করেছি" (Done fallback): verify
+   * against a fresh snapshot before resuming. A clear finish
+   * resumes at once; an unclear one — above all an uncertain
+   * payment — warns in Bengali and needs a second, explicit
+   * press. The user's word is never silently overridden, and
+   * never silently trusted on a payment either. */
+  function handoverDoneVerify(baseline, snapshot, opts) {
+    var ev = evaluateHandover(baseline, snapshot, opts);
+    if (ev.kind === 'payment' && ev.confidence < HANDOVER_PAYMENT_CONFIDENCE) {
+      return { ok: false, needsConfirm: true, evaluation: ev,
+        warnBn: (ev.warnBn ||
+          'সাবধান: পেমেন্ট সফল হয়েছে কিনা নিশ্চিত নয় — সফল বার্তা ও ' +
+          'লেনদেন/অর্ডার নম্বর দুটোই পাওয়া যায়নি। আবার পেমেন্ট করবেন না।') +
+          ' নিজে যাচাই করে নিশ্চিত হলে আবার "তবুও চালিয়ে যান" চাপুন।' };
+    }
+    if (ev.errorNow || ev.confidence < 0.35) {
+      return { ok: false, needsConfirm: true, evaluation: ev,
+        warnBn: ev.errorNow
+          ? 'পেজে ভুল/ব্যর্থ বার্তা দেখা যাচ্ছে — ধাপটা শেষ নাও হতে পারে। ' +
+            'তবুও এগোতে চাইলে আবার "তবুও চালিয়ে যান" চাপুন।'
+          : 'ধাপটা শেষ হয়েছে এমন লক্ষণ এখনো দেখা যাচ্ছে না। ' +
+            'শেষ করে থাকলে আবার "তবুও চালিয়ে যান" চাপুন।' };
+    }
+    return { ok: true, needsConfirm: false, evaluation: ev, warnBn: '' };
+  }
+
+  /* Re-snapshot + goal guard before an auto-resume: the fresh
+   * page must still be a page the agent may work on, and a
+   * payment must be certain. The model then re-plans against
+   * the goal from the fresh snapshot (panel notice), so a
+   * finished handover never replays the secret step. */
+  function handoverResumeGuard(baseline, snapshot, opts) {
+    opts = opts || {};
+    if (opts.restricted) {
+      return { ok: false, reasonBn: 'পেজটা এখন ব্রাউজারের স্টোর/সিস্টেম পেজ — এখানে এগোনো যাবে না।' };
+    }
+    if (opts.siteMode === 'block') {
+      return { ok: false, reasonBn: 'এই সাইটে (Block) এজেন্ট চলবে না।' };
+    }
+    var ev = evaluateHandover(baseline, snapshot, opts);
+    if (ev.newStep) return { ok: false, evaluation: ev, reasonBn: ev.reasonBn };
+    if (ev.decision !== 'auto') {
+      return { ok: false, evaluation: ev, reasonBn: ev.reasonBn };
+    }
+    return { ok: true, evaluation: ev, reasonBn: ev.reasonBn };
+  }
+
+  /* A model "ask" that is really a manual step (upload a file,
+   * fill a form, solve CAPTCHA, log in, enter a code, pay)
+   * becomes a handover instead of ending the run. A genuine
+   * information question returns null and stays an ask. */
+  function handoverAskKind(note) {
+    var t = String(note || '');
+    if (/(আপলোড|upload|ফাইল (বেছে|দিন|যোগ)|choose (a )?file|select (a )?file)/i.test(t)) return 'upload';
+    if (/(পেমেন্ট (করুন|করো|দিন)|payment|pay (now|the|with)|কার্ডে পেমেন্ট|(বিকাশ|নগদ|bkash|nagad).{0,20}(পেমেন্ট|টাকা পাঠান|pay))/i.test(t)) return 'payment';
+    if (/(otp|ওটিপি|যাচাইকরণ কোড|verification code|one[- ]?time code)/i.test(t)) return 'otp';
+    if (/(captcha|ক্যাপচা|রোবট নই|not a robot)/i.test(t)) return 'captcha';
+    if (/(লগইন (করুন|করো)|লগ ইন (করুন|করো)|log ?in|sign ?in|পাসওয়ার্ড (দিন|বসান|লিখুন))/i.test(t)) return 'login';
+    if (/(ফর্ম|form).{0,40}(পূরণ|fill|নিজে|manually|manual)|নিজে (পূরণ|লিখুন|করুন)|fill (in|out).{0,30}(form|yourself|manually)/i.test(t)) {
+      return 'manual-form';
+    }
+    return null;
+  }
+
   var CONSEQUENTIAL_RE = /\b(place (?:your |a |the )?bid|make (?:your |a |the )?bid|submit (?:your |a |the )?bid|bid now|bid on|go[- ]?live|start live(?: stream| streaming)?|start streaming|start stream|ban|kick|send|post|publish|share|delete|remove|erase|discard|revoke|buy|pay|payment|order|subscribe|unsubscribe|transfer|submit|confirm|checkout|purchase|complete purchase|complete order|place order|confirm order|proceed|yes|agree|accept|save|sign up|register|log[- ]?in|sign[- ]?in|verify|authenticate|log[- ]?out|sign[- ]?out|deactivate|disable|enable|activate|close account|book|booking|reserve|reservation|donate|donation|approve|authorize|authorise|allow|grant|deny|reject|decline|withdraw|withdrawal|cancel|block|unblock|unfollow|leave|terminate|refund|charge|upload|invite|join|follow|apply|create|update|report|archive|mute|wipe|destroy|purge|disconnect|unlink|clear all|empty trash|reset pass[-_ ]?word|change pass[-_ ]?word|move to trash|trash|end membership|end subscription|stop subscription|stop membership|upgrade|renew|downgrade|exit group|exit|unfriend)\b/i;
   /* Auth / reveal-secret actions confirm even in Allow mode, like
    * payment/delete: a JS Log in / Verify button (no form, no href)
@@ -5740,6 +6234,20 @@ var Logic = (function () {
     hashString: hashString, fingerprint: fingerprint,
     isSecretElement: isSecretElement, isSensitiveValueElement: isSensitiveValueElement,
     classifySafety: classifySafety, safetyAckKey: safetyAckKey,
+    HANDOVER_AUTO_CONFIDENCE: HANDOVER_AUTO_CONFIDENCE,
+    HANDOVER_PAYMENT_CONFIDENCE: HANDOVER_PAYMENT_CONFIDENCE,
+    HANDOVER_ASK_CONFIDENCE: HANDOVER_ASK_CONFIDENCE,
+    HANDOVER_POLL_MS: HANDOVER_POLL_MS,
+    HANDOVER_STABILITY_MS: HANDOVER_STABILITY_MS,
+    HANDOVER_MAX_AUTO_PER_KIND: HANDOVER_MAX_AUTO_PER_KIND,
+    HANDOVER_KIND_BN: HANDOVER_KIND_BN,
+    handoverSignalsOf: handoverSignalsOf,
+    handoverCounts: handoverCounts, handoverKinds: handoverKinds,
+    handoverBaseline: handoverBaseline,
+    evaluateHandover: evaluateHandover,
+    handoverDoneVerify: handoverDoneVerify,
+    handoverResumeGuard: handoverResumeGuard,
+    handoverAskKind: handoverAskKind,
     isKnownEmbedFrame: isKnownEmbedFrame,
     isConsequentialLabel: isConsequentialLabel, isAuthElement: isAuthElement,
     effectiveFormAction: effectiveFormAction, clickDestination: clickDestination,

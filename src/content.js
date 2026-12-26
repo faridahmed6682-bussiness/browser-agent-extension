@@ -625,9 +625,9 @@
       return b;
     };
     if (m === 'pause') {
-      makeBtn('▶ আবার শুরু', 'resume-btn', 'এই পেজ থেকেই কাজ আবার শুরু করুন', function () {
+      makeBtn('✓ আমি শেষ করেছি', 'resume-btn', 'নিজের ধাপ শেষ — যাচাই করে কাজ আবার শুরু করুন', function () {
         setMiniAction('none', null);
-        setMiniStepText('আবার শুরু হচ্ছে…');
+        setMiniStepText('যাচাই করে আবার শুরু করছি…');
         sendMini('mini-resume');
       });
     } else if (m === 'stopped') {
@@ -2118,6 +2118,266 @@
     return Logic.cleanText(parts.join(' '), maxLen);
   }
 
+  /* ---------- handover auto-resume signals ----------
+   * Boolean/count ONLY. The CAPTCHA token value, the OTP, a
+   * transaction id and a chosen file's name/path are never read
+   * out, copied, logged or sent — only "filled / present /
+   * selected (count)" facts leave this function. Logic
+   * whitelist-sanitises again on receipt. */
+  function handoverSignals() {
+    var out = {
+      captchaTokenFilled: false, captchaChallengeVisible: false,
+      submitEnabled: false, submitDisabled: false,
+      fileInputCount: 0, fileSelectedCount: 0,
+      uploadComplete: false, uploadListed: false,
+      requiredTotal: 0, requiredFilled: 0,
+      formValid: false, formPresent: false, focusedField: false,
+      successText: false, verifiedText: false, txnPresent: false,
+      logoutPresent: false, accountPresent: false, errorText: false
+    };
+    try {
+      /* CAPTCHA token: filled-ness only, the value is never
+       * assigned, measured beyond empty/non-empty, or sent. */
+      var tokenEls = document.querySelectorAll(
+        'textarea[name="g-recaptcha-response"],' +
+        'textarea[name="h-captcha-response"],' +
+        'input[name="cf-turnstile-response"],' +
+        'textarea[name="cf-turnstile-response"]');
+      for (var ti = 0; ti < tokenEls.length; ti++) {
+        if (tokenEls[ti].value) { out.captchaTokenFilled = true; break; }
+      }
+    } catch (e) {}
+    try {
+      var caps = document.querySelectorAll(CAPTCHA_SELECTOR);
+      for (var ci = 0; ci < caps.length && ci < 20; ci++) {
+        if (!isOverlayNode(caps[ci]) && isVisible(caps[ci])) {
+          out.captchaChallengeVisible = true; break;
+        }
+      }
+      if (!out.captchaChallengeVisible) {
+        var frames = document.querySelectorAll('iframe');
+        for (var fi = 0; fi < frames.length && fi < 20; fi++) {
+          var src = frames[fi].getAttribute('src') || '';
+          if (/(recaptcha|hcaptcha|turnstile|challenges\.cloudflare\.com)/i.test(src) &&
+              isVisible(frames[fi])) {
+            out.captchaChallengeVisible = true; break;
+          }
+        }
+      }
+    } catch (e) {}
+    try {
+      var submits = document.querySelectorAll(
+        'input[type="submit"], input[type="image"], button[type="submit"],' +
+        'form button:not([type])');
+      for (var si = 0; si < submits.length && si < 50; si++) {
+        if (isOverlayNode(submits[si]) || !isVisible(submits[si])) continue;
+        var disabled = !!submits[si].disabled ||
+          (submits[si].getAttribute &&
+            submits[si].getAttribute('aria-disabled') === 'true');
+        if (disabled) out.submitDisabled = true;
+        else out.submitEnabled = true;
+      }
+    } catch (e) {}
+    try {
+      var files = document.querySelectorAll('input[type="file"]');
+      out.fileInputCount = files.length;
+      for (var ui = 0; ui < files.length && ui < 20; ui++) {
+        /* Count only — file names/paths never leave the page. */
+        out.fileSelectedCount += files[ui].files ? files[ui].files.length : 0;
+      }
+      var progress = document.querySelectorAll('progress, [role="progressbar"]');
+      for (var pi = 0; pi < progress.length && pi < 20; pi++) {
+        var pv = Number(progress[pi].value != null ? progress[pi].value
+          : progress[pi].getAttribute && progress[pi].getAttribute('aria-valuenow'));
+        var pm = Number(progress[pi].max != null ? progress[pi].max
+          : progress[pi].getAttribute && progress[pi].getAttribute('aria-valuemax')) || 100;
+        if (isFinite(pv) && pm > 0 && pv >= pm) out.uploadComplete = true;
+      }
+      var listed = document.querySelectorAll(
+        '[class*="uploaded" i], [class*="file-list" i],' +
+        '[class*="attachment" i], [class*="upload-item" i]');
+      for (var li = 0; li < listed.length && li < 20; li++) {
+        if (!isOverlayNode(listed[li]) && isVisible(listed[li]) &&
+            (listed[li].innerText || '').trim()) {
+          out.uploadListed = true; break;
+        }
+      }
+    } catch (e) {}
+    try {
+      out.formPresent = !!document.querySelector('form');
+      var required = document.querySelectorAll(
+        'input[required], select[required], textarea[required],' +
+        'input[aria-required="true"], select[aria-required="true"],' +
+        'textarea[aria-required="true"]');
+      var formsToCheck = [];
+      for (var ri = 0; ri < required.length && ri < 100; ri++) {
+        var el = required[ri];
+        var type = (el.type || '').toLowerCase();
+        if (isOverlayNode(el) || type === 'hidden' || type === 'file' ||
+            !isVisible(el)) continue;
+        /* Secret required fields are excluded entirely: their
+         * filled-ness is not counted and never read. */
+        var ac = (el.getAttribute && el.getAttribute('autocomplete')) || '';
+        var ident = String(el.name || '') + ' ' + String(el.id || '');
+        if (type === 'password' || rememberPasswordLike(el) ||
+            /(one-time-code|cc-number|cc-csc|current-password|new-password)/.test(ac) ||
+            /(otp|password|passwd|cvv|cvc|pin)/i.test(ident)) continue;
+        out.requiredTotal++;
+        var filled = (type === 'checkbox' || type === 'radio')
+          ? !!el.checked : !!String(el.value || '').trim();
+        if (filled) out.requiredFilled++;
+        if (el.form && formsToCheck.indexOf(el.form) === -1) {
+          formsToCheck.push(el.form);
+        }
+      }
+      if (out.requiredTotal > 0 && formsToCheck.length) {
+        /* :valid matching only — checkValidity() would fire
+         * 'invalid' events into page handlers. */
+        out.formValid = formsToCheck.every(function (form) {
+          try { return form.matches(':valid'); } catch (e) { return false; }
+        });
+      }
+      var active = deepActiveElement(document);
+      if (active && active !== document.body) {
+        var atag = (active.tagName || '').toLowerCase();
+        out.focusedField = atag === 'input' || atag === 'textarea' ||
+          atag === 'select' || !!active.isContentEditable;
+      }
+    } catch (e) {}
+    try {
+      var root = document.querySelector('main') || document.body;
+      var text = root ? String(root.innerText || '').slice(0, 30000) : '';
+      out.successText =
+        /(payment (successful|complete|completed|received)|order (confirmed|placed|successful)|successfully (paid|completed|submitted|registered|uploaded|verified)|thank you for your (order|payment)|পেমেন্ট সফল|সফলভাবে (সম্পন্ন|পেমেন্ট|জমা)|অর্ডার নিশ্চিত|সম্পন্ন হয়েছে)/i
+          .test(text);
+      out.verifiedText =
+        /(verification (successful|complete|completed)|successfully verified|account verified|যাচাই সফল|সফলভাবে যাচাই)/i
+          .test(text);
+      /* Presence only — the id text itself is never captured. */
+      out.txnPresent =
+        /((transaction|txn|trx|order|payment|reference|invoice)\s*(id|no\.?|number|#|:)|লেনদেন\s*(নম্বর|আইডি)|অর্ডার\s*নম্বর|ট্রানজেকশন\s*(নম্বর|আইডি))/i
+          .test(text);
+      out.logoutPresent = /(log ?out|sign ?out|লগ ?আউট|লগআউট)/i.test(text);
+      out.accountPresent =
+        /(my account|dashboard|আমার অ্যাকাউন্ট|ড্যাশবোর্ড)/i.test(text);
+      out.errorText =
+        /(incorrect (password|code|otp|pin)|invalid (password|code|otp|pin|credentials)|wrong password|payment (failed|declined)|card declined|verification failed|ভুল (পাসওয়ার্ড|কোড)|পেমেন্ট ব্যর্থ|যাচাই ব্যর্থ)/i
+          .test(text);
+      if (!out.uploadComplete &&
+          /(upload (complete|completed|successful)|uploaded successfully|আপলোড (সম্পন্ন|সফল))/i
+            .test(text)) {
+        out.uploadComplete = true;
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  /* Watch a handed-over page: MutationObserver + input/change +
+   * URL changes notify the panel at once; a 750ms cheap-signal
+   * poll inside the page covers value-only changes (CAPTCHA
+   * token filled, file chosen, submit enabled) that mutations
+   * miss. The panel additionally polls snapshots every 1s as
+   * the fallback for navigations that kill this script.
+   * Notifications carry only the watch id and a urlChanged
+   * boolean — never page content. */
+  var handoverWatch = null;
+  function stopHandoverWatch() {
+    if (!handoverWatch) return;
+    var w = handoverWatch;
+    handoverWatch = null;
+    try { if (w.observer) w.observer.disconnect(); } catch (e) {}
+    clearInterval(w.pollTimer);
+    clearTimeout(w.notifyTimer);
+    clearTimeout(w.expiryTimer);
+    try {
+      document.removeEventListener('input', w.onEvent, true);
+      document.removeEventListener('change', w.onEvent, true);
+      window.removeEventListener('popstate', w.onEvent);
+      window.removeEventListener('hashchange', w.onEvent);
+    } catch (e) {}
+  }
+  function startHandoverWatch(watchId) {
+    stopHandoverWatch();
+    var w = {
+      id: String(watchId || ''), observer: null, pollTimer: null,
+      notifyTimer: null, expiryTimer: null, lastUrl: location.href,
+      lastCheap: '', onEvent: null
+    };
+    /* Cheap subset only (no page-text scan): value-only changes
+     * mutations miss. Text changes arrive via the observer. */
+    var cheapKey = function () {
+      var token = false;
+      var tokenEls = document.querySelectorAll(
+        'textarea[name="g-recaptcha-response"],' +
+        'textarea[name="h-captcha-response"],' +
+        'input[name="cf-turnstile-response"],' +
+        'textarea[name="cf-turnstile-response"]');
+      for (var i = 0; i < tokenEls.length; i++) {
+        if (tokenEls[i].value) { token = true; break; }
+      }
+      var files = 0;
+      var fileEls = document.querySelectorAll('input[type="file"]');
+      for (var f = 0; f < fileEls.length && f < 20; f++) {
+        files += fileEls[f].files ? fileEls[f].files.length : 0;
+      }
+      var submitDisabled = document.querySelectorAll(
+        'input[type="submit"]:disabled, button[type="submit"]:disabled,' +
+        'form button:not([type]):disabled').length;
+      return [location.href, token, files, submitDisabled].join('|');
+    };
+    var notify = function () {
+      if (handoverWatch !== w) return;
+      clearTimeout(w.notifyTimer);
+      w.notifyTimer = setTimeout(function () {
+        if (handoverWatch !== w) return;
+        var urlChanged = location.href !== w.lastUrl;
+        w.lastUrl = location.href;
+        try {
+          var p = api.runtime.sendMessage({
+            type: 'handover-changed', watchId: w.id, urlChanged: urlChanged
+          });
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        } catch (e) { /* panel closed: polling fallback covers it */ }
+      }, 350);
+    };
+    w.onEvent = notify;
+    try { w.lastCheap = cheapKey(); } catch (e) {}
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      try {
+        w.observer = new MutationObserver(function (mutations) {
+          /* Our own overlays mutating must not self-notify. */
+          var relevant = mutations.some(function (m) {
+            return !isOverlayNode(m.target) &&
+              !(m.target && m.target.closest && isOverlayNode(m.target));
+          });
+          if (relevant) notify();
+        });
+        w.observer.observe(document.documentElement, {
+          childList: true, subtree: true, attributes: true,
+          attributeFilter: ['disabled', 'aria-disabled', 'class', 'style',
+            'hidden', 'aria-hidden']
+        });
+      } catch (e) { w.observer = null; }
+    }
+    try {
+      document.addEventListener('input', w.onEvent, true);
+      document.addEventListener('change', w.onEvent, true);
+      window.addEventListener('popstate', w.onEvent);
+      window.addEventListener('hashchange', w.onEvent);
+    } catch (e) {}
+    w.pollTimer = setInterval(function () {
+      if (handoverWatch !== w) return;
+      var key;
+      try { key = cheapKey(); } catch (e) { return; }
+      if (key !== w.lastCheap) { w.lastCheap = key; notify(); }
+    }, 750);
+    /* A forgotten watch dies by itself; the pause card times
+     * out at 5 minutes and never auto-resumes. */
+    w.expiryTimer = setTimeout(stopHandoverWatch, 6 * 60 * 1000);
+    handoverWatch = w;
+    return true;
+  }
+
   function takeSnapshot() {
     state.snapshotId += 1;
     var snapshotId = state.snapshotId;
@@ -2308,6 +2568,8 @@
       snapshotTruncated: snapshotTruncated,
       iframes: iframes,
       excerpt: excerpt,
+      /* Handover auto-resume signals: booleans/counts only. */
+      handover: handoverSignals(),
       omitted: omitted
     };
   }
@@ -3043,6 +3305,18 @@
       showBadgesEnabled = !!msg.enabled;
       if (!showBadgesEnabled) hideBadges();
       sendResponse({ ok: true, enabled: showBadgesEnabled });
+      return;
+    }
+    if (msg.type === 'handover-watch-start') {
+      try {
+        startHandoverWatch(msg.watchId);
+        sendResponse({ ok: true });
+      } catch (err) { sendResponse({ ok: false }); }
+      return;
+    }
+    if (msg.type === 'handover-watch-stop') {
+      stopHandoverWatch();
+      sendResponse({ ok: true });
       return;
     }
     if (msg.type === 'snapshot') {
