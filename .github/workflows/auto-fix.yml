@@ -225,7 +225,7 @@ jobs:
       # this job, and no credential is persisted.
       - name: Checkout failing commit (read-only context)
         if: steps.src.outputs.skip != 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.src.outputs.head_sha }}
           persist-credentials: false
@@ -361,7 +361,7 @@ jobs:
       green: ${{ steps.retest.outputs.green }}
     steps:
       - name: Checkout base commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.propose.outputs.head_sha }}
           persist-credentials: false
@@ -438,7 +438,7 @@ jobs:
       GH_TOKEN: ${{ secrets.AUTO_FIX_PAT || github.token }}
     steps:
       - name: Checkout base commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.propose.outputs.head_sha }}
           token: ${{ secrets.AUTO_FIX_PAT || github.token }}
